@@ -252,10 +252,11 @@ def test_skills_whole_words_and_explicit_levels_only() -> None:
                     "Python (Expert), Docker (3 years), React Native, Quuxworks",
                     "Expert: Terraform",
                     "Familiar: Rust",
+                    "Messaging: Kafka",
                     "EXPERIENCE", "Engineer, Example Co.   2020 – 2021", "• Used Kubernetes and go-to-market data in Excel"])
     skills = {s.value["name"]: s for s in parsed.skills}
     assert {"Java", "JavaScript", "Go", "C++", "C#", "SQL", "PostgreSQL", "MySQL", "Python", "Docker", "React Native",
-            "Quuxworks", "Terraform", "Rust", "Kubernetes"} == set(skills)
+            "Quuxworks", "Terraform", "Rust", "Kafka", "Kubernetes"} == set(skills)
     assert "React" not in skills and "Excel" not in skills  # no substring or plain-word matches
     assert skills["Python"].value["proficiency"] == "expert" and skills["Docker"].value["years_experience"] == 3
     assert skills["Terraform"].value["proficiency"] == "expert" and skills["Terraform"].status == "found"
@@ -264,6 +265,7 @@ def test_skills_whole_words_and_explicit_levels_only() -> None:
     assert all(skills[n].value["proficiency"] is None and skills[n].value["years_experience"] is None
                for n in ("Java", "SQL", "PostgreSQL", "React Native"))
     assert skills["Quuxworks"].status == "needs_review" and skills["Kubernetes"].status == "needs_review"
+    assert skills["Kafka"].status == "found" and skills["Kafka"].value["category"] == "Data and Analytics"  # shared vocabulary
     assert skills["Java"].value["category"] == "Programming Languages" and skills["MySQL"].value["category"] == "Databases"
 
 

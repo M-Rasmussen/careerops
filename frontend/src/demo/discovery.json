@@ -509,7 +509,7 @@
       "seniority": "mid",
       "technologies": [
         "Java",
-        "Spring",
+        "Spring Boot",
         "Kafka",
         "AWS"
       ],

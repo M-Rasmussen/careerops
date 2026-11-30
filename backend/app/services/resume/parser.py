@@ -11,6 +11,7 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 from app.schemas import _phone
+from app.services import technologies as vocab
 from app.services.resume import skills as skilldb
 from app.services.resume.files import ExtractedText, Line
 
@@ -651,10 +652,10 @@ def parse_education(section: Section) -> tuple[list[Suggestion], list[str]]:
 
 PROFICIENCY = {"beginner": "beginner", "basic": "beginner", "familiar": "beginner", "intermediate": "intermediate",
                "proficient": "advanced", "advanced": "advanced", "expert": "expert"}
-CATEGORY_LABELS = {"languages": skilldb.LANG, "programming languages": skilldb.LANG, "programming": skilldb.LANG,
-                   "frameworks": skilldb.FW, "libraries": skilldb.FW, "frameworks and libraries": skilldb.FW,
-                   "databases": skilldb.DB, "cloud": skilldb.CLOUD, "cloud and infrastructure": skilldb.CLOUD,
-                   "devops": skilldb.DEVOPS, "testing": skilldb.TEST, "tools": skilldb.TOOLS}
+CATEGORY_LABELS = {"languages": vocab.LANG, "programming languages": vocab.LANG, "programming": vocab.LANG,
+                   "frameworks": vocab.FW, "libraries": vocab.FW, "frameworks and libraries": vocab.FW,
+                   "databases": vocab.DB, "cloud": vocab.CLOUD, "cloud and infrastructure": vocab.CLOUD,
+                   "devops": vocab.DEVOPS, "testing": vocab.TEST, "tools": vocab.TOOLS}
 
 
 def parse_skills(section: Section, seen: set[str]) -> tuple[list[Suggestion], list[str]]:
@@ -750,7 +751,7 @@ class RuleBasedParser:
                 if name.lower() not in seen_skills:
                     seen_skills.add(name.lower())
                     evidence = next(line.text for line in s.lines if name.lower() in line.text.lower()
-                                    or any(a in line.text.lower() for a in skilldb.ALIASES if skilldb.ALIASES[a] == name))
+                                    or any(a in line.text.lower() for a in vocab.ALIASES if vocab.ALIASES[a] == name))
                     result.skills.append(Suggestion(
                         {"name": name, "category": skilldb.category(name), "proficiency": None, "years_experience": None},
                         _excerpt(evidence), s.label, "needs_review", [f"Mentioned under {s.label}, not in a skills list."]))
