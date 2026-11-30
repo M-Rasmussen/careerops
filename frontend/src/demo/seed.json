@@ -20,5 +20,8 @@
     { "job": "j6", "status": "applied", "applied_days_ago": 12, "follow_up_in_days": 9, "notes": null },
     { "job": "j7", "status": "withdrawn", "applied_days_ago": 8, "follow_up_in_days": null, "notes": "Role required relocation." },
     { "job": "j8", "status": "interviewing", "applied_days_ago": 4, "follow_up_in_days": 4, "notes": "Recruiter call scheduled." }
+  ],
+  "drafts": [
+    { "job": "j10", "started_days_ago": 2 }
   ]
 }

@@ -6,3 +6,4 @@ SQLAlchemy==2.1.9
 alembic==1.20.1
 psycopg[binary]==3.3.9
 openpyxl==3.1.5
+pypdf==7.2.0  # BSD-3-Clause; resume import (text-based PDFs). DOCX uses the standard library.

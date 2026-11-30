@@ -38,7 +38,7 @@ CareerOps is a local-first, Dockerized job-application tracker that will progres
 - Ask before adding any paid service or broadening scope materially.
 
 ## Current milestone
-Phases 1–4B are complete: tracker foundation, applications and Excel export, React dashboard with offline demo, optional AI job matching (local Ollama or an OpenAI-compatible provider), and **Phase 4B employer-sourced job discovery** (migrations up to 0012).
+Phases 1–4B and application-workflow Stages 1, 2A and 2A.1 are complete: tracker foundation, applications and Excel export, React dashboard with offline demo, optional AI job matching (local Ollama or an OpenAI-compatible provider), and **Phase 4B employer-sourced job discovery** (migrations up to 0012).
 
 Phase 4B, as built:
 - Job discovery imports postings from employers' own ATS boards (Greenhouse, Lever, Lever EU, Ashby) through their official public APIs. A board is imported only after **ownership** is verified: the employer's official site (verified domain or a user-approved careers domain) names it, or the user confirmed it, and the provider's own board name / JSON-LD hiring organization doesn't contradict it.
@@ -50,7 +50,13 @@ Phase 4B, as built:
 Known limitations / not started:
 - **Workday ingestion is not implemented.** A sitemap + schema.org JobPosting approach looks technically feasible, but the applicable terms and permission for automated retrieval must be clarified first. Embark's Workday board is recorded (ownership verified) with ingestion disabled.
 - iCIMS, Oracle Recruiting, Phenom, Eightfold and similar platforms are recorded but not supported; companies with no verified domain need one entered manually (no search provider).
-- Do not implement AI resume generation, cover letters, application preparation, the Application Workspace, or automatic application submission without an explicit new phase.
+Application workflow (branch `feature/application-workflow`, migrations 0013–0015), as built:
+- **Stage 1 — application drafts:** "Start application" on a saved job creates (or reopens) one `preparing` draft and opens its Preparation page. Drafts have no submission date and never count as Applied; Unsave keeps drafts.
+- **Stage 2A — Applicant Profile** (`/profile`, API `/api/applicant-profile`; `/api/profile` remains the AI-matching résumé): single-row profile (id = 1) with contact details, links, education, employment, skills and common application questions (tri-state, never defaulted). Completeness indicator (X of 6). The live profile starts empty; nothing is inferred.
+- **Stage 2A.1 — resume import:** PDF (pypdf) or DOCX (stdlib zip/XML) parsed locally by a deterministic rule-based parser in an isolated, time/memory-limited child process; no AI, no network, file never stored or logged. Preview returns suggestions with source evidence and "needs review" flags compared against the saved profile; only `POST /resume/import` writes, all-or-nothing, with an idempotency key (`applicant_profile_imports`). Common application questions are never imported. Upload limit `RESUME_MAX_BYTES` (5 MiB). `ResumeParser` is the seam for a future AI-assisted parser.
+- No authentication: the profile is readable by anyone who can reach 127.0.0.1. No OCR for scanned PDFs.
+
+- Do not implement Stage 2B (assisted autofill), AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase.
 
 ## Workflow with Claude Code / Ponytail / Graphify
 - For multi-file work, propose a concise plan, then implement only the accepted phase.

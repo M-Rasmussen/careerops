@@ -135,3 +135,8 @@ def get_discovery_env() -> DiscoverySettingsEnv:
         min_resync_minutes=_int_env("DISCOVERY_MIN_RESYNC_MINUTES", 60, minimum=0),
         max_verifications_per_run=_int_env("DISCOVERY_MAX_VERIFICATIONS_PER_RUN", 5, minimum=0),
     )
+
+
+def get_resume_max_bytes() -> int:
+    """Largest resume upload accepted for import (RESUME_MAX_BYTES, default 5 MiB)."""
+    return _int_env("RESUME_MAX_BYTES", 5 * 1024 * 1024)

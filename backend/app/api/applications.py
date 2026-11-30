@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import Application, ApplicationStatus
-from app.schemas import ApplicationCreate, ApplicationRead, ApplicationUpdate
+from app.schemas import ApplicationCreate, ApplicationPreparation, ApplicationRead, ApplicationUpdate
 from app.services import applications as service
 from app.services.excel import applications_to_xlsx
 
@@ -71,7 +71,8 @@ def list_applications(
 def export_applications(
     stmt: Select[tuple[Application]] = Depends(_filters), session: Session = Depends(get_db)
 ) -> Response:
-    """All applications matching the filters (no pagination) as an .xlsx workbook."""
+    """All submitted applications matching the filters (no pagination) as an .xlsx workbook. Never includes drafts."""
+    stmt = stmt.where(Application.status != ApplicationStatus.PREPARING.value)
     content = applications_to_xlsx(service.list_applications(session, stmt))
     filename = f"applications_{datetime.now(timezone.utc):%Y%m%d}.xlsx"
     return Response(
@@ -86,6 +87,15 @@ def get_application(application_id: uuid.UUID, session: Session = Depends(get_db
     return ApplicationRead.model_validate(_get_or_404(session, application_id))
 
 
+@router.get("/{application_id}/preparation", response_model=ApplicationPreparation)
+def get_preparation(application_id: uuid.UUID, session: Session = Depends(get_db)) -> ApplicationPreparation:
+    """The application (usually a 'preparing' draft) with its saved job and the employer posting it came from."""
+    prep = service.get_preparation(session, application_id)
+    if prep is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found")
+    return prep
+
+
 @router.patch("/{application_id}", response_model=ApplicationRead)
 def update_application(
     application_id: uuid.UUID, payload: ApplicationUpdate, session: Session = Depends(get_db)
@@ -95,6 +105,11 @@ def update_application(
         updated = service.update_application(session, application, payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except service.DraftNotEditableError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This application is still being prepared. Record it as submitted once you've actually applied.",
+        ) from None
     return ApplicationRead.model_validate(updated)
 
 

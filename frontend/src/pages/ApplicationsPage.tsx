@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
@@ -34,6 +34,7 @@ export function ApplicationsPage() {
     () => data.listApplications(filters, PAGE_SIZE + 1, page * PAGE_SIZE),
     [data, filters, page],
   );
+  const drafts = useAsync(() => fetchAll((l, o) => data.listApplications({ status: "preparing" }, l, o)), [data]);
   const hasNext = (rows?.length ?? 0) > PAGE_SIZE;
   const apps = rows?.slice(0, PAGE_SIZE) ?? [];
   const filtersActive = Object.values(filters).some(Boolean);
@@ -97,9 +98,30 @@ export function ApplicationsPage() {
         <CreateApplicationForm
           initialJobId={recordJobId ?? ""}
           onCancel={closeCreate}
-          onCreated={() => { closeCreate(); setPage(0); reload(); }}
+          onCreated={() => { closeCreate(); setPage(0); reload(); drafts.reload(); }}
         />
       )}
+
+      {drafts.error ? <ErrorBox message={`Couldn't load drafts: ${drafts.error}`} onRetry={drafts.reload} /> :
+        drafts.data && drafts.data.length > 0 && (
+          <section className="card" aria-labelledby="preparing-h">
+            <div className="card-head"><h2 id="preparing-h">Preparing</h2></div>
+            <p className="muted small">Applications you've started preparing. They aren't submitted and aren't counted below.</p>
+            <ul className="list">
+              {drafts.data.map((d) => (
+                <li key={d.id}>
+                  <span className="list-main"><strong>{d.job.company}</strong><span className="muted">{d.job.title}</span></span>
+                  <span className="list-meta">
+                    <StatusBadge status={d.status} />
+                    <Link className="btn btn-small" to={`/applications/drafts/${d.id}`}>
+                      Continue application<span className="sr-only"> for {d.job.title} at {d.job.company}</span>
+                    </Link>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
       <form className="toolbar" onSubmit={applyFilters} aria-label="Filter applications">
         <label>
@@ -205,8 +227,9 @@ function ApplicationRow({ app, onChanged }: { app: Application; onChanged: () =>
 
 function EditApplicationForm({ app, onDone }: { app: Application; onDone: (changed: boolean) => void }) {
   const data = useData();
-  const [status, setStatus] = useState(app.status);
-  const [applied, setApplied] = useState(app.applied_date);
+  // Only submitted applications reach this form; drafts are listed under Preparing.
+  const [status, setStatus] = useState(app.status as ApplicationStatus);
+  const [applied, setApplied] = useState(app.applied_date ?? "");
   const [followUp, setFollowUp] = useState(app.follow_up_date ?? "");
   const [notes, setNotes] = useState(app.notes ?? "");
   const [error, setError] = useState<string | null>(null);

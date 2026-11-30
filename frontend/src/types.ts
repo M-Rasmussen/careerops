@@ -1,7 +1,10 @@
 // Mirrors backend/app/schemas.py. UUIDs and timestamps arrive as strings; dates as YYYY-MM-DD.
 
+/** Submitted statuses. A draft ("preparing") is not a submission and is never one of these. */
 export const STATUSES = ["applied", "interviewing", "offer", "rejected", "withdrawn"] as const;
 export type ApplicationStatus = (typeof STATUSES)[number];
+/** Any application record's status, including a draft being prepared. */
+export type RecordStatus = ApplicationStatus | "preparing";
 
 export interface Job {
   id: string;
@@ -29,13 +32,27 @@ export interface JobCreate {
 export interface Application {
   id: string;
   job_id: string;
-  status: ApplicationStatus;
-  applied_date: string;
+  status: RecordStatus;
+  /** Null only while preparing. */
+  applied_date: string | null;
+  preparation_started_at: string | null;
   follow_up_date: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
   job: Job;
+}
+
+/** An application (usually a draft) with its saved job and the discovered posting it came from, if any. */
+export interface ApplicationPreparation extends Application {
+  posting: DiscoveredJobDetail | null;
+  experience_required: string[];
+}
+
+export interface ApplicationDraftStart {
+  created: boolean;
+  preparation_url: string;
+  application: Application;
 }
 
 export interface ApplicationCreate {
@@ -55,7 +72,8 @@ export interface ApplicationUpdate {
 }
 
 export interface ApplicationFilters {
-  status?: ApplicationStatus | "";
+  /** Omitted: submitted applications only. "preparing": drafts only. */
+  status?: RecordStatus | "";
   company?: string;
   applied_from?: string;
   applied_to?: string;
@@ -274,6 +292,8 @@ export interface DiscoveredJobDetail extends DiscoveredJob {
   description: string | null;
   review_history: { action: string; at: string }[];
   requirements: { sections_found: boolean; required: string[]; preferred: string[]; experience: string[]; technologies: string[] } | null;
+  /** When its employer stopped listing it (kept for history and saved jobs). Absent in older demo data. */
+  closed_at?: string | null;
 }
 
 export interface DiscoverySummary {
@@ -432,6 +452,161 @@ export interface DiscoveryCoverage {
   warnings: string[];
 }
 
+// --- Applicant profile (/api/applicant-profile). Generic, ATS-neutral names; null = not provided / not answered. ---
+
+export interface ApplicantProfileFields {
+  first_name: string | null;
+  middle_name: string | null;
+  last_name: string | null;
+  preferred_name: string | null;
+  email: string | null;
+  phone: string | null;
+  street_address: string | null;
+  city: string | null;
+  region: string | null;
+  postal_code: string | null;
+  country: string | null;
+  work_authorized_us: boolean | null;
+  requires_sponsorship: boolean | null;
+  willing_to_relocate: boolean | null;
+  preferred_workplace: "remote" | "hybrid" | "onsite" | "flexible" | null;
+  preferred_employment_type: string | null;
+  earliest_start_date: string | null;
+  notice_period: string | null;
+  desired_compensation: string | null;
+  preferred_locations: string[];
+}
+
+interface ProfileRecordBase {
+  id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProfileLink extends ProfileRecordBase {
+  position: number;
+  kind: "linkedin" | "github" | "portfolio" | "website" | "other";
+  label: string | null;
+  url: string;
+}
+
+interface DateRange {
+  start_year: number | null;
+  start_month: number | null;
+  /** Education: graduation (expected or actual). */
+  end_year: number | null;
+  end_month: number | null;
+}
+
+export interface ProfileEducation extends ProfileRecordBase, DateRange {
+  position: number;
+  institution: string;
+  degree: string | null;
+  field_of_study: string | null;
+  currently_attending: boolean;
+  location: string | null;
+  notes: string | null;
+}
+
+export interface ProfileExperience extends ProfileRecordBase, DateRange {
+  position: number;
+  employer: string;
+  title: string;
+  employment_type: string | null;
+  is_current: boolean;
+  location: string | null;
+  workplace_type: "remote" | "hybrid" | "onsite" | null;
+  /** Responsibilities and accomplishments, multiline. */
+  description: string | null;
+  technologies: string[];
+}
+
+export interface ProfileSkill extends ProfileRecordBase {
+  name: string;
+  category: string;
+  proficiency: "beginner" | "intermediate" | "advanced" | "expert" | null;
+  years_experience: number | null;
+}
+
+export const PROFILE_SECTIONS = ["contact", "links", "education", "experience", "skills", "questions"] as const;
+export type ProfileSection = (typeof PROFILE_SECTIONS)[number];
+
+export interface ApplicantProfile extends ApplicantProfileFields {
+  /** Null until something has been saved. */
+  updated_at: string | null;
+  links: ProfileLink[];
+  education: ProfileEducation[];
+  experience: ProfileExperience[];
+  skills: ProfileSkill[];
+  completeness: { sections: Record<ProfileSection, boolean>; completed: number; total: number };
+}
+
+export type ProfileCollection = "links" | "education" | "experience" | "skills";
+export type ProfileRecord = ProfileLink | ProfileEducation | ProfileExperience | ProfileSkill;
+
+// --- Resume import (/api/applicant-profile/resume). Suggestions only; nothing is saved until the import is confirmed. ---
+
+export const RESUME_CONTACT_FIELDS = ["first_name", "middle_name", "last_name", "email", "phone", "city", "region", "country"] as const;
+export type ResumeContactField = (typeof RESUME_CONTACT_FIELDS)[number];
+/** Rule-based, not a probability: "found" = the rules matched cleanly. */
+export type SuggestionStatus = "found" | "needs_review";
+
+interface ResumeEvidence {
+  /** The resume text the suggestion came from. */
+  evidence: string;
+  section: string | null;
+  status: SuggestionStatus;
+  notes: string[];
+}
+
+export interface ResumeContactSuggestion extends ResumeEvidence {
+  field: ResumeContactField;
+  value: string;
+  existing: string | null;
+  same: boolean;
+}
+
+export interface ResumeRecordSuggestion extends ResumeEvidence {
+  key: string;
+  record: Record<string, unknown>;
+  /** A saved record this probably duplicates (never decided by employer or school name alone). */
+  match: { id: string; summary: string; identical: boolean } | null;
+}
+
+export interface ResumePreview {
+  parser: string;
+  file: { kind: "pdf" | "docx"; size_bytes: number; pages: number | null; characters: number };
+  text: string;
+  warnings: string[];
+  contact: ResumeContactSuggestion[];
+  links: ResumeRecordSuggestion[];
+  education: ResumeRecordSuggestion[];
+  experience: ResumeRecordSuggestion[];
+  skills: ResumeRecordSuggestion[];
+  unrecognized: { section: string; text: string }[];
+}
+
+export interface ResumeRecordImport { action: "add" | "update"; target_id?: string; record: Record<string, unknown> }
+
+export interface ResumeImportRequest {
+  /** Same key on a retry, so a request repeated after a timeout can't import twice. */
+  idempotency_key: string;
+  contact: Partial<Record<ResumeContactField, string>>;
+  links: ResumeRecordImport[];
+  education: ResumeRecordImport[];
+  experience: ResumeRecordImport[];
+  skills: ResumeRecordImport[];
+}
+
+export interface ResumeImportResult {
+  contact_fields: string[];
+  added: Record<ProfileCollection, number>;
+  updated: Record<ProfileCollection, number>;
+  skipped_duplicates: Record<ProfileCollection, number>;
+  replayed: boolean;
+  profile: ApplicantProfile;
+}
+
 /** One data-access contract shared by the live API and the browser-only demo. */
 export interface DataAdapter {
   mode: "live" | "demo";
@@ -470,11 +645,26 @@ export interface DataAdapter {
   /** Counts over all discovered jobs (not just one page) for the same filters. */
   getDiscoverySummary(query: DiscoveredJobQuery): Promise<DiscoverySummary>;
   getDiscoveredJob(id: string): Promise<DiscoveredJobDetail>;
-  /** Removes a job from Saved Jobs without deleting it. Refused if an application is recorded. */
+  /** Starts (or returns the existing) "preparing" draft for a saved job. Never records a submission. */
+  startApplicationDraft(jobId: string): Promise<ApplicationDraftStart>;
+  getApplicationPreparation(id: string): Promise<ApplicationPreparation>;
+  /** Removes a job from Saved Jobs without deleting it. Refused if a submitted application is recorded (drafts are kept). */
   unsaveJob(jobId: string): Promise<Job>;
   reviewDiscoveredJob(id: string, status: "new" | "skipped" | "later"): Promise<DiscoveredJob>;
   /** Adds the lead to Saved Jobs (idempotent). Never records an application. */
   saveDiscoveredJob(id: string): Promise<DiscoveredJob>;
+  getApplicantProfile(): Promise<ApplicantProfile>;
+  /** Partial update: omitted fields are unchanged, null clears. Returns the whole profile. */
+  updateApplicantProfile(patch: Partial<ApplicantProfileFields>): Promise<ApplicantProfile>;
+  createProfileRecord(collection: ProfileCollection, body: Record<string, unknown>): Promise<ProfileRecord>;
+  updateProfileRecord(collection: ProfileCollection, id: string, patch: Record<string, unknown>): Promise<ProfileRecord>;
+  deleteProfileRecord(collection: ProfileCollection, id: string): Promise<void>;
+  /** Every record id of the collection, in the new order (links, education, experience). */
+  reorderProfileRecords(collection: Exclude<ProfileCollection, "skills">, ids: string[]): Promise<ProfileRecord[]>;
+  /** Reads a PDF/DOCX resume locally and returns suggestions. Changes nothing. */
+  previewResume(file: File): Promise<ResumePreview>;
+  /** Applies only the confirmed selections, all or nothing. */
+  importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */
   reset?(): void;
 }

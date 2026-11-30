@@ -75,6 +75,7 @@ main:focus { outline: none; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; color: var(--muted); background: var(--surface-alt); border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 1.75rem 1.25rem; text-align: center; }
 .card .empty { padding: 1.25rem 1rem; }
 .badge { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; border: 1px solid currentColor; background: var(--surface); }
+.badge-preparing { color: var(--primary); border-style: dashed; }
 .badge-applied { color: var(--applied); }
 .badge-interviewing { color: var(--interviewing); }
 .badge-offer { color: var(--offer); }
@@ -254,3 +255,36 @@ label.inline-check { flex-direction: row; align-items: center; gap: 0.5rem; font
   .list li { flex-direction: column; align-items: flex-start; gap: 0.35rem; }
   .list-meta { flex-direction: row; align-items: center; gap: 0.5rem; }
 }
+
+/* My profile */
+.form-grid .wide { grid-column: 1 / -1; }
+label.check { flex-direction: row; align-items: center; gap: 0.5rem; font-weight: 500; }
+.completeness { list-style: none; margin: 0.5rem 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.3rem 1rem; font-size: 0.9rem; color: var(--muted); }
+.completeness .done { color: var(--offer); }
+.records { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.record { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 0.75rem 0; border-top: 1px solid var(--border); }
+.record > .form { flex: 1; }
+.record-main { min-width: 0; flex: 1; }
+.record-main a { word-break: break-all; }
+.record-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end; }
+.record-group { font-size: 0.85rem; color: var(--muted); margin: 0.75rem 0 0; }
+.multiline { white-space: pre-wrap; margin-top: 0.35rem; }
+.saved { color: var(--offer); font-weight: 600; }
+@media (max-width: 760px) {
+  .record { flex-direction: column; }
+  .record-actions { justify-content: flex-start; }
+}
+
+/* Resume import (My profile) */
+.import h3 { margin: 1.25rem 0 0.5rem; font-size: 1rem; }
+.import-item .record-main label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; max-width: 28rem; }
+.import-item.excluded .record-main { opacity: 0.6; }
+.import-item select { max-width: 14rem; }
+.evidence summary { cursor: pointer; font-size: 0.8rem; color: var(--muted); }
+.evidence pre, .evidence-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem; max-height: 20rem; overflow: auto; margin: 0.3rem 0; }
+.badge-review-needed { color: var(--interviewing); margin: 0.2rem 0; }
+.file-pick { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.75rem 0; }
+.file-info { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 0.8rem; font-size: 0.9rem; margin: 0.5rem 0; }
+.file-info dt { color: var(--muted); }
+.file-info dd { margin: 0; overflow-wrap: anywhere; }
+.import-summary li { margin: 0.2rem 0; }
