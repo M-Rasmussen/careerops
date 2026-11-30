@@ -10,12 +10,14 @@ import matching from "./matching.json";
 import { discoveryMethods, seedDiscovery, type DiscoveryState } from "./discovery";
 import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
 import { resumeMethods } from "./resume";
+import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
 
 const KEY = "careerops-demo-v1";
 type StoredApp = Omit<Application, "job">;
 type StoredMatch = Omit<JobMatch, "job">;
 type Discovery = DiscoveryState;
-interface State extends Discovery { jobs: Job[]; apps: StoredApp[]; profile: CandidateProfile; matches: StoredMatch[]; applicant: ApplicantState }
+interface State extends Discovery { jobs: Job[]; apps: StoredApp[]; profile: CandidateProfile; matches: StoredMatch[]; applicant: ApplicantState;
+  applicantInfo: Record<string, StoredInfo> }
 type Recorded = (typeof matching.recorded_matches)[number];
 
 const seedJob = (r: Recorded) => seed.jobs.find((j) => j.key === r.job)!;
@@ -43,7 +45,14 @@ function withMatching(s: Pick<State, "jobs" | "apps"> & Partial<State>): Omit<St
     return job && r.seeded_days_ago !== null ? [replay(r, job.id, `${addDays(today(), -r.seeded_days_ago)}T12:00:00Z`)] : [];
   });
   // Demo states saved before the applicant profile existed get the fictional one.
-  return { profile: { resume_text: matching.profile, created_at: at, updated_at: at }, matches, applicant: seedApplicant(), ...s };
+  return { profile: { resume_text: matching.profile, created_at: at, updated_at: at }, matches, applicant: seedApplicant(), applicantInfo: {}, ...s };
+}
+
+/** Every demo draft has its copy of the demo profile (also for drafts saved before Stage 2B). */
+function withApplicantInfo(s: State): State {
+  const missing = s.apps.filter((a) => a.status === "preparing" && !s.applicantInfo?.[a.id]);
+  if (!missing.length && s.applicantInfo) return s;
+  return { ...s, applicantInfo: { ...s.applicantInfo, ...Object.fromEntries(missing.map((a) => [a.id, newInfo(a.id, s.applicant)])) } };
 }
 
 /** Adds discovery seed data; also replaces demo discovery state saved by an older demo version. */
@@ -83,13 +92,13 @@ function seedState(): State {
     preparation_started_at: ts(d.started_days_ago), follow_up_date: null, notes: null,
     created_at: ts(d.started_days_ago), updated_at: ts(d.started_days_ago),
   }));
-  return withDiscovery(withMatching({ jobs, apps: [...apps, ...drafts] }));
+  return withApplicantInfo(withDiscovery(withMatching({ jobs, apps: [...apps, ...drafts] })));
 }
 
 function load(): State {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return withDiscovery(withMatching(JSON.parse(raw) as State));
+    if (raw) return withApplicantInfo(withDiscovery(withMatching(JSON.parse(raw) as State)));
   } catch {
     // Unavailable or corrupt storage: fall back to fresh seed data.
   }
@@ -256,8 +265,9 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       };
       if (!existing) {
         state = { ...state, apps: [...state.apps, app] };
-        commit();
       }
+      state = withApplicantInfo(state); // the draft and its copy of the demo profile are saved together
+      commit();
       return { created: !existing, preparation_url: `/applications/drafts/${app.id}`, application: withJob(app) };
     },
     async getApplicationPreparation(id) {
@@ -269,6 +279,10 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return { ...app, posting, experience_required: posting?.experience_required ?? [] };
     },
     ...applicantMethods,
+    ...applicantInfoMethods(() => state, (applicantInfo) => {
+      state = { ...state, applicantInfo };
+      commit();
+    }),
     ...resumeMethods(() => state.applicant, setApplicant, applicantMethods),
     async exportApplications() {
       // shortcut: static pre-generated workbook (ignores filters and demo edits); generate in-browser if it matters.

@@ -84,6 +84,10 @@ export const liveAdapter: DataAdapter = {
   reviewDiscoveredJob: (id, review_status) =>
     json(`/api/discovery/jobs/${encodeURIComponent(id)}`, send("PATCH", { review_status })),
   saveDiscoveredJob: (id) => json(`/api/discovery/jobs/${encodeURIComponent(id)}/save`, { method: "POST" }),
+  getApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info`),
+  updateApplicantInfo: (id, update) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info`, send("PATCH", update)),
+  compareApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/compare`),
+  refreshApplicantInfo: (id, req) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/refresh`, send("POST", req)),
   getApplicantProfile: () => json("/api/applicant-profile"),
   updateApplicantProfile: (patch) => json("/api/applicant-profile", send("PATCH", patch)),
   createProfileRecord: (c, body) => json(`/api/applicant-profile/${c}`, send("POST", body)),

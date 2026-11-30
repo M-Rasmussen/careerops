@@ -607,6 +607,75 @@ export interface ResumeImportResult {
   profile: ApplicantProfile;
 }
 
+// --- Application-specific applicant information (/api/applications/{id}/applicant-info), snapshot schema_version 1 ---
+// A copy of My Profile made when the draft starts, edited for that application only. `source_id`: the My Profile
+// record a record was copied from (null = added for this application).
+
+type SnapshotOf<T> = Omit<T, "created_at" | "updated_at" | "position"> & { source_id: string | null };
+export type SnapshotLink = SnapshotOf<ProfileLink>;
+export type SnapshotEducation = SnapshotOf<ProfileEducation>;
+export type SnapshotExperience = SnapshotOf<ProfileExperience>;
+export type SnapshotSkill = SnapshotOf<ProfileSkill>;
+export type SnapshotRecord = SnapshotLink | SnapshotEducation | SnapshotExperience | SnapshotSkill;
+
+export interface ApplicantSnapshot {
+  schema_version: 1;
+  profile: ApplicantProfileFields;
+  links: SnapshotLink[];
+  education: SnapshotEducation[];
+  experience: SnapshotExperience[];
+  skills: SnapshotSkill[];
+}
+
+export interface ApplicantInfo {
+  application_id: string;
+  /** Send back with every change; a stale version is refused (409). */
+  version: number;
+  /** False once the application is recorded as submitted. */
+  editable: boolean;
+  copied_from_profile_at: string | null;
+  created_at: string;
+  updated_at: string;
+  snapshot: ApplicantSnapshot;
+  completeness: ApplicantProfile["completeness"];
+}
+
+/** Sections sent are replaced (records: the whole list; a record without `id` is new); `profile` is partial. */
+export interface ApplicantInfoUpdate {
+  version: number;
+  profile?: Partial<ApplicantProfileFields>;
+  links?: Record<string, unknown>[];
+  education?: Record<string, unknown>[];
+  experience?: Record<string, unknown>[];
+  skills?: Record<string, unknown>[];
+}
+
+export interface RecordDifference {
+  source_id: string;
+  change: "changed" | "new" | "not_in_profile";
+  application: Record<string, unknown> | null;
+  profile: Record<string, unknown> | null;
+}
+
+export interface ApplicantInfoComparison {
+  version: number;
+  fields: { field: keyof ApplicantProfileFields; application: unknown; profile: unknown }[];
+  links: RecordDifference[];
+  education: RecordDifference[];
+  experience: RecordDifference[];
+  skills: RecordDifference[];
+}
+
+/** Field names and My Profile record ids (`source_id`) to copy into the application. */
+export interface ApplicantInfoRefresh {
+  version: number;
+  fields: string[];
+  links: string[];
+  education: string[];
+  experience: string[];
+  skills: string[];
+}
+
 /** One data-access contract shared by the live API and the browser-only demo. */
 export interface DataAdapter {
   mode: "live" | "demo";
@@ -661,6 +730,13 @@ export interface DataAdapter {
   deleteProfileRecord(collection: ProfileCollection, id: string): Promise<void>;
   /** Every record id of the collection, in the new order (links, education, experience). */
   reorderProfileRecords(collection: Exclude<ProfileCollection, "skills">, ids: string[]): Promise<ProfileRecord[]>;
+  /** The application's own copy of My Profile (created by startApplicationDraft). */
+  getApplicantInfo(applicationId: string): Promise<ApplicantInfo>;
+  /** Changes this application's copy only, never My Profile. */
+  updateApplicantInfo(applicationId: string, update: ApplicantInfoUpdate): Promise<ApplicantInfo>;
+  compareApplicantInfo(applicationId: string): Promise<ApplicantInfoComparison>;
+  /** Copies only the selected My Profile values into the application. */
+  refreshApplicantInfo(applicationId: string, request: ApplicantInfoRefresh): Promise<ApplicantInfo>;
   /** Reads a PDF/DOCX resume locally and returns suggestions. Changes nothing. */
   previewResume(file: File): Promise<ResumePreview>;
   /** Applies only the confirmed selections, all or nothing. */

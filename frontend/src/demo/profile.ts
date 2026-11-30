@@ -74,7 +74,7 @@ const REQUIRED: Record<ProfileCollection, string[]> = {
   links: ["kind", "url"], education: ["institution"], experience: ["employer", "title"], skills: ["name", "category"],
 };
 
-function check(c: ProfileCollection, r: Record<string, unknown>, others: ProfileRecord[]): void {
+export function checkRecord(c: ProfileCollection, r: Record<string, unknown>, others: ProfileRecord[]): void {
   for (const f of REQUIRED[c]) if (!String(r[f] ?? "").trim()) throw new Error(`${f}: Field required`);
   if (c === "links") {
     if (!http.test(String(r.url))) throw new Error("url: Input should be a valid URL");
@@ -124,7 +124,7 @@ export function profileMethods(get: () => ApplicantState, set: (s: ApplicantStat
       return read();
     },
     async createProfileRecord(c, body) {
-      check(c, body, records(c));
+      checkRecord(c, body, records(c));
       const position = c === "skills" ? undefined : Math.max(0, ...records(c).map((r) => (r as ProfileLink).position)) + 1;
       const row = { ...body, id: crypto.randomUUID(), created_at: now(), updated_at: now(), ...(position && { position }) } as ProfileRecord;
       put(c, [...records(c), row]);
@@ -132,7 +132,7 @@ export function profileMethods(get: () => ApplicantState, set: (s: ApplicantStat
     },
     async updateProfileRecord(c, id, patch) {
       const row = { ...find(c, id), ...patch, updated_at: now() } as ProfileRecord;
-      check(c, row as unknown as Record<string, unknown>, records(c).filter((r) => r.id !== id));
+      checkRecord(c, row as unknown as Record<string, unknown>, records(c).filter((r) => r.id !== id));
       put(c, records(c).map((r) => (r.id === id ? row : r)));
       return row;
     },

@@ -5,6 +5,7 @@ import { ErrorBox, ExternalLink, Loading, StatusBadge, safeExternalUrl } from ".
 import { formatTimestamp } from "../dates";
 import type { ApplicationPreparation } from "../types";
 import { WORKPLACE_LABELS, salaryText } from "./DiscoveryPage";
+import { ApplicantInfoSection } from "./ApplicantInfoSection";
 
 const ATS = ["greenhouse", "lever", "lever_eu", "ashby"];
 
@@ -93,6 +94,8 @@ export function ApplicationPreparationPage() {
           </details>
         ) : <p className="muted">No job description was saved for this job.</p>}
       </section>
+
+      <ApplicantInfoSection applicationId={prep.id} />
 
       <section className="card" aria-labelledby="docs-h">
         <h2 id="docs-h">Application documents</h2>

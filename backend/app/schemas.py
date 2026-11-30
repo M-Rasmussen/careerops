@@ -916,3 +916,122 @@ class ResumeImportSummary(BaseModel):
 class ResumeImportResult(ResumeImportSummary):
     replayed: bool  # true when this key was already imported (a retry); nothing was changed again
     profile: ApplicantProfileRead
+
+
+# --- Application-specific applicant information (Stage 2B) ---
+# Data contract for later document generation and ATS autofill: ApplicantSnapshot, schema_version 1. `profile` has the
+# same fields as the Applicant Profile (null = not provided / not answered); each record has the profile's Create
+# fields plus a stable `id` and `source_id` (the My Profile record it was copied from; null = added for this
+# application). List order is the user's order.
+
+
+class _SnapshotRecord(BaseModel):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4)  # assigned on save when omitted
+    source_id: uuid.UUID | None = None
+
+
+class SnapshotLink(ApplicantLinkCreate, _SnapshotRecord):
+    pass
+
+
+class SnapshotEducation(ApplicantEducationCreate, _SnapshotRecord):
+    pass
+
+
+class SnapshotExperience(ApplicantExperienceCreate, _SnapshotRecord):
+    pass
+
+
+class SnapshotSkill(ApplicantSkillCreate, _SnapshotRecord):
+    pass
+
+
+class ApplicantSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    profile: ApplicantProfileUpdate = Field(default_factory=ApplicantProfileUpdate)
+    links: Annotated[list[SnapshotLink], Field(max_length=50)] = Field(default_factory=list)
+    education: Annotated[list[SnapshotEducation], Field(max_length=50)] = Field(default_factory=list)
+    experience: Annotated[list[SnapshotExperience], Field(max_length=50)] = Field(default_factory=list)
+    skills: Annotated[list[SnapshotSkill], Field(max_length=200)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_records(self) -> "ApplicantSnapshot":
+        """The same uniqueness rules as My Profile (no values in the messages)."""
+        for name in ("links", "education", "experience", "skills"):
+            ids = [r.id for r in getattr(self, name)]
+            if len(ids) != len(set(ids)):
+                raise ValueError(f"{name}: record ids must be unique")
+        urls = [str(r.url) for r in self.links]  # exact, like My Profile's unique constraint (or copying could fail)
+        kinds = [r.kind for r in self.links if r.kind in ("linkedin", "github")]
+        if len(urls) != len(set(urls)) or len(kinds) != len(set(kinds)):
+            raise ValueError("links: each link only once, and at most one LinkedIn and one GitHub profile")
+        names = [r.name.lower() for r in self.skills]
+        if len(names) != len(set(names)):
+            raise ValueError("skills: each skill only once")
+        return self
+
+
+class ApplicantInfoRead(BaseModel):
+    application_id: uuid.UUID
+    version: int
+    editable: bool  # false once the application is recorded as submitted
+    copied_from_profile_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    snapshot: ApplicantSnapshot
+    completeness: ProfileCompleteness
+
+
+class ApplicantInfoUpdate(BaseModel):
+    """Replaces the sections sent (records: the whole list, in order); `profile` is partial (omitted fields keep
+    their values). `version` must be the one last read, or the save is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    profile: ApplicantProfileUpdate | None = None
+    links: Annotated[list[SnapshotLink], Field(max_length=50)] | None = None
+    education: Annotated[list[SnapshotEducation], Field(max_length=50)] | None = None
+    experience: Annotated[list[SnapshotExperience], Field(max_length=50)] | None = None
+    skills: Annotated[list[SnapshotSkill], Field(max_length=200)] | None = None
+
+
+class FieldDifference(BaseModel):
+    field: str
+    application: Any
+    profile: Any
+
+
+class RecordDifference(BaseModel):
+    """`changed`: both exist and differ; `new`: in My Profile, not in this application; `not_in_profile`: copied
+    from a record that My Profile no longer has (shown for information; never removed automatically)."""
+
+    source_id: uuid.UUID
+    change: Literal["changed", "new", "not_in_profile"]
+    application: dict[str, Any] | None
+    profile: dict[str, Any] | None
+
+
+class ApplicantInfoComparison(BaseModel):
+    version: int
+    fields: list[FieldDifference]
+    links: list[RecordDifference]
+    education: list[RecordDifference]
+    experience: list[RecordDifference]
+    skills: list[RecordDifference]
+
+
+class ApplicantInfoRefresh(BaseModel):
+    """Copies the selected My Profile values into the application: field names, and record ids from My Profile
+    (`source_id` in the comparison). Everything not selected is kept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    fields: Annotated[list[str], Field(max_length=50)] = Field(default_factory=list)
+    links: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
+    education: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
+    experience: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
+    skills: Annotated[list[uuid.UUID], Field(max_length=200)] = Field(default_factory=list)

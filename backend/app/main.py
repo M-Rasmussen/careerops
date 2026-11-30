@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api import applicant_profile, applications, companies, discovery, health, jobs, matching, resume_import
+from app.api import applicant_info, applicant_profile, applications, companies, discovery, health, jobs, matching, resume_import
 from app.config import get_discovery_env
 from app.db import SessionLocal
 from app.services.worker import SyncWorker
@@ -28,6 +28,7 @@ app.include_router(matching.router)
 app.include_router(discovery.router)
 app.include_router(companies.router)
 app.include_router(applicant_profile.router)
+app.include_router(applicant_info.router)
 app.include_router(resume_import.router)
 
 

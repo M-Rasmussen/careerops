@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Application, ApplicationStatus, DiscoveredJob, Job
 from app.schemas import ApplicationCreate, ApplicationPreparation, ApplicationUpdate
+from app.services.applicant_info import ensure_snapshot
 from app.services.discovery import ATS_PROVIDERS, job_detail
 from app.services.job_insights import required_experience
 
@@ -135,8 +136,8 @@ def list_applications(
 
 
 def start_draft(session: Session, job_id: uuid.UUID) -> tuple[Application, bool]:
-    """Returns the job's draft, creating it if needed: (draft, created). Never creates a submission and never
-    touches an existing submitted application. Idempotent and safe under concurrent requests: the job row lock
+    """Returns the job's draft, creating it (with its copy of My Profile) if needed: (draft, created). Never creates a
+    submission and never touches an existing submitted application. Idempotent and safe under concurrent requests: the job row lock
     serializes starts (and unsaves) for one job, and the unique job_id index is the final guard."""
     job = session.scalar(select(Job).where(Job.id == job_id).with_for_update())
     if job is None:
@@ -156,7 +157,12 @@ def start_draft(session: Session, job_id: uuid.UUID) -> tuple[Application, bool]
     if application.status != PREPARING:
         session.rollback()
         raise AlreadySubmittedError(application.id)
-    session.commit()
+    try:
+        ensure_snapshot(session, application)  # the draft's own copy of My Profile, committed together with it
+        session.commit()
+    except Exception:
+        session.rollback()  # no draft without its copy
+        raise
     return application, inserted is not None
 
 
@@ -176,3 +182,28 @@ def get_preparation(session: Session, application_id: uuid.UUID) -> ApplicationP
         "posting": posting,
         "experience_required": posting.experience_required if posting else required_experience(application.job.description),
     })
+
+
+class DraftDeletionRefused(Exception):
+    """Nothing was deleted: an id isn't an existing Preparing draft."""
+
+
+def delete_drafts(session: Session, ids: list[uuid.UUID], apply: bool) -> list[dict[str, str]]:
+    """Maintenance: deletes exactly the given Preparing drafts in one transaction, or nothing at all if any id is
+    missing or not a draft (submitted applications can never be removed this way). Jobs stay saved; nothing
+    references a draft except its own applicant information, which goes with it. Dry run unless `apply`."""
+    rows = {a.id: a for a in session.scalars(select(Application).where(Application.id.in_(ids)).with_for_update(of=Application))}
+    missing = [str(i) for i in ids if i not in rows]
+    submitted = [str(i) for i, a in rows.items() if a.status != PREPARING]
+    if missing or submitted:
+        session.rollback()
+        raise DraftDeletionRefused(f"Refused; nothing deleted. Not found: {missing or 'none'}. Not drafts: {submitted or 'none'}.")
+    report = [{"id": str(a.id), "status": a.status, "job_id": str(a.job_id), "company": a.job.company, "title": a.job.title}
+              for a in rows.values()]
+    for a in rows.values():
+        session.delete(a)
+    if apply:
+        session.commit()
+    else:
+        session.rollback()
+    return report

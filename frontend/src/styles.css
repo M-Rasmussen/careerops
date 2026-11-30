@@ -288,3 +288,11 @@ label.check { flex-direction: row; align-items: center; gap: 0.5rem; font-weight
 .file-info dt { color: var(--muted); }
 .file-info dd { margin: 0; overflow-wrap: anywhere; }
 .import-summary li { margin: 0.2rem 0; }
+
+/* Applicant information on the Preparation page (Stage 2B) */
+.completeness li.missing { color: var(--interviewing); }
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
+.refresh-list { list-style: none; padding: 0; margin: 0.3rem 0 0.8rem; }
+.refresh-list li { margin: 0.35rem 0; }
+.compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; font-size: 0.9rem; }
+@media (max-width: 700px) { .compare-grid { grid-template-columns: 1fr; } }

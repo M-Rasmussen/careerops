@@ -671,3 +671,20 @@ class ApplicantProfileImport(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))  # sha256 of the request, so a reused key can't apply other changes
     summary: Mapped[dict[str, Any]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ApplicationApplicantInfo(Base):
+    """Application-specific copy of the Applicant Profile (Stage 2B), one per application, created with the draft.
+    `snapshot` follows schemas.ApplicantSnapshot (schema_version 1). Independent of the master profile: editing one
+    never changes the other. `version` increases on every save (optimistic concurrency)."""
+
+    __tablename__ = "application_applicant_info"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    copied_from_profile_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # master's updated_at then
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (CheckConstraint("version >= 1", name="ck_application_applicant_info_version"),)

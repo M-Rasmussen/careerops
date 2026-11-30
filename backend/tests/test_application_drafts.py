@@ -258,3 +258,25 @@ def test_concurrent_starts_create_exactly_one_draft(engine: Engine) -> None:
             s.execute(delete(Application).where(Application.job_id == job_id))
             s.execute(delete(Job).where(Job.id == job_id))
             s.commit()
+
+
+def test_delete_drafts_removes_only_the_named_drafts_and_keeps_jobs_saved(client: TestClient, db_session: Session) -> None:
+    a, b, c = (manual_job(client) for _ in range(3))
+    d1, d2 = start(client, a)["application"]["id"], start(client, b)["application"]["id"]
+    submitted = client.post("/api/applications", json={"job_id": c, "applied_date": "2026-11-01", "submission_confirmed": True}).json()["id"]
+    ids = [uuid.UUID(d1), uuid.UUID(d2)]
+
+    for bad in ([*ids, uuid.UUID(submitted)], [*ids, uuid.uuid4()]):  # one wrong id: nothing at all is deleted
+        with pytest.raises(service.DraftDeletionRefused):
+            service.delete_drafts(db_session, bad, apply=True)
+        assert db_session.scalar(select(func.count()).select_from(Application)) == 3
+    report = service.delete_drafts(db_session, ids, apply=False)  # dry run
+    assert {r["id"] for r in report} == {d1, d2} and db_session.scalar(select(func.count()).select_from(Application)) == 3
+
+    service.delete_drafts(db_session, ids, apply=True)
+    db_session.expire_all()
+    assert [str(x.id) for x in db_session.scalars(select(Application))] == [submitted]
+    for job_id in (a, b):  # still saved, and a fresh application can be started
+        assert db_session.get(Job, uuid.UUID(job_id)).unsaved_at is None
+        fresh = start(client, job_id)
+        assert fresh["created"] is True and fresh["application"]["id"] not in (d1, d2)
