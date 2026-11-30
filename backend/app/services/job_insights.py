@@ -8,25 +8,14 @@
 
 import re
 
-# (label, pattern). Case-insensitive unless the pattern sets its own flags; "Go" must be capitalized.
-TECHNOLOGIES: tuple[tuple[str, str], ...] = (
-    ("Python", r"python"), ("Java", r"java(?!\s*script)"), ("JavaScript", r"javascript"), ("TypeScript", r"typescript"),
-    ("Go", r"golang|(?<=[,/(] )(?-i:Go)|(?<=[,/(])(?-i:Go)|(?-i:Go)(?=\s*[,/)])"), ("C#", r"c#"), ("C++", r"c\+\+"), (".NET", r"\.net(?:\s*core)?"),
-    ("Ruby", r"ruby"), ("Rails", r"ruby on rails|(?-i:Rails)"), ("PHP", r"php"), ("Kotlin", r"kotlin"), ("Scala", r"scala"),
-    ("Rust", r"(?-i:Rust)"), ("Swift", r"(?-i:Swift)"), ("SQL", r"sql"), ("PostgreSQL", r"postgres(?:ql)?"), ("MySQL", r"mysql"),
-    ("MongoDB", r"mongodb|mongo"), ("Redis", r"redis"), ("Kafka", r"kafka"), ("Spark", r"apache spark|(?-i:Spark)"), ("Airflow", r"airflow"),
-    ("Snowflake", r"snowflake"), ("AWS", r"aws|amazon web services"), ("Azure", r"azure"), ("GCP", r"gcp|google cloud"),
-    ("Docker", r"docker"), ("Kubernetes", r"kubernetes|k8s"), ("Terraform", r"terraform"), ("Ansible", r"ansible"),
-    ("Jenkins", r"jenkins"), ("GitHub Actions", r"github actions"), ("GitLab CI", r"gitlab ci"), ("Linux", r"linux"),
-    ("Bash", r"bash"), ("React", r"react(?:\.js|js)?"), ("Angular", r"angular"), ("Vue", r"vue(?:\.js)?"),
-    ("Node.js", r"node(?:\.js|js)"), ("Django", r"django"), ("Flask", r"(?-i:Flask)"), ("FastAPI", r"fastapi"),
-    ("Spring", r"spring\s*boot|spring\s*framework"), ("GraphQL", r"graphql"), ("REST APIs", r"rest(?:ful)?\s+apis?"),
-    ("gRPC", r"grpc"), ("Microservices", r"micro-?services"), ("Selenium", r"selenium"), ("Cypress", r"cypress"),
-    ("Playwright", r"playwright"), ("pytest", r"pytest"), ("JUnit", r"junit"), ("Datadog", r"datadog"),
-    ("Prometheus", r"prometheus"), ("Grafana", r"grafana"), ("Splunk", r"splunk"), ("Elasticsearch", r"elasticsearch"),
-    ("CI/CD", r"ci\s*/\s*cd"),
-)
-_TECH = [(label, re.compile(rf"(?<![\w.#+])(?:{p})(?![\w#+])", re.IGNORECASE)) for label, p in TECHNOLOGIES]
+from app.services.technologies import VOCABULARY, Tech
+
+# Job-card technologies come from the shared vocabulary, in its order, each with its own job-description rule.
+def _job_rule(t: Tech) -> str:
+    return t.job if isinstance(t.job, str) else "|".join(re.escape(a) for a in (t.name, *t.aliases))
+
+
+_TECH = [(t.name, re.compile(rf"(?<![\w.#+])(?:{_job_rule(t)})(?![\w#+])", re.IGNORECASE)) for t in VOCABULARY if t.job]
 # "3+ years", "3-5 years", "5 plus yrs". Counts only with experience context (see experience_phrases).
 _YEARS = re.compile(
     r"(?<![\w.$])(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|–|—|to)\s*(\d{1,2})\s*\+?\s*)?(?:years?|yrs?)\b(?:['’]s?)?",

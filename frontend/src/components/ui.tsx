@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
-import type { ApplicationStatus } from "../types";
+import type { RecordStatus } from "../types";
 
-const LABELS: Record<ApplicationStatus, string> = {
-  applied: "Applied", interviewing: "Interviewing", offer: "Offer", rejected: "Rejected", withdrawn: "Withdrawn",
+const LABELS: Record<RecordStatus, string> = {
+  preparing: "Preparing", applied: "Applied", interviewing: "Interviewing", offer: "Offer", rejected: "Rejected", withdrawn: "Withdrawn",
 };
-export const statusLabel = (s: ApplicationStatus) => LABELS[s];
+export const statusLabel = (s: RecordStatus) => LABELS[s];
 
-export function StatusBadge({ status }: { status: ApplicationStatus }) {
+export function StatusBadge({ status }: { status: RecordStatus }) {
   return <span className={`badge badge-${status}`}>{LABELS[status]}</span>;
 }
 

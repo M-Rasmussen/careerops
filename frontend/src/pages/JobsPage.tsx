@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading, PostingLink, StatusBadge } from "../components/ui";
 import { formatTimestamp } from "../dates";
-import type { JobCreate } from "../types";
+import type { Job, JobCreate } from "../types";
 
 const EMPTY_JOB = { company: "", title: "", location: "", posting_url: "", description: "", notes: "" };
 
@@ -17,13 +17,34 @@ export function JobsPage() {
   const [showForm, setShowForm] = useState(params.has("add")); // Dashboard "Add job" links here with ?add=1.
   const [actionError, setActionError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
+  const [starting, setStarting] = useState<string | null>(null);
+  const navigate = useNavigate();
   const { data: result, error, loading, reload } = useAsync(
-    () => Promise.all([fetchAll(data.listJobs), fetchAll((l, o) => data.listApplications({}, l, o))]),
+    () => Promise.all([
+      fetchAll(data.listJobs),
+      fetchAll((l, o) => data.listApplications({}, l, o)), // submitted only
+      fetchAll((l, o) => data.listApplications({ status: "preparing" }, l, o)),
+    ]),
     [data],
   );
 
-  async function unsave(id: string, title: string) {
-    if (!window.confirm(`Remove “${title}” from Saved Jobs? Nothing is deleted, and you can save it again later.`)) return;
+  async function startApplication(job: Job) {
+    if (starting) return; // one request at a time; the server is idempotent anyway
+    setStarting(job.id);
+    setActionError(null);
+    try {
+      const { application } = await data.startApplicationDraft(job.id);
+      navigate(`/applications/drafts/${application.id}`);
+    } catch (e) {
+      setActionError(`Couldn't start the application for “${job.title}”: ${(e as Error).message}`);
+      setStarting(null);
+      reload();
+    }
+  }
+
+  async function unsave(id: string, title: string, hasDraft: boolean) {
+    const kept = hasDraft ? " Your application draft is kept under Applications → Preparing." : "";
+    if (!window.confirm(`Remove “${title}” from Saved Jobs? Nothing is deleted, and you can save it again later.${kept}`)) return;
     setActionError(null);
     setRemoved(null);
     try {
@@ -36,6 +57,7 @@ export function JobsPage() {
   }
 
   const appByJob = new Map(result?.[1].map((a) => [a.job_id, a]));
+  const draftByJob = new Map(result?.[2].map((a) => [a.job_id, a]));
   const q = search.trim().toLowerCase();
   const jobs = (result?.[0] ?? []).filter((j) => {
     const applied = appByJob.has(j.id);
@@ -99,6 +121,8 @@ export function JobsPage() {
               <tbody>
                 {jobs.map((j) => {
                   const app = appByJob.get(j.id);
+                  const draft = draftByJob.get(j.id);
+                  const label = <span className="sr-only"> for {j.title} at {j.company}</span>;
                   return (
                     <tr key={j.id}>
                       <td data-label="Company"><strong>{j.company}</strong></td>
@@ -107,15 +131,29 @@ export function JobsPage() {
                       <td data-label="Saved">{formatTimestamp(j.created_at)}</td>
                       <td data-label="Posting"><PostingLink url={j.posting_url} /></td>
                       <td data-label="Application">
-                        {app ? <StatusBadge status={app.status} /> : (
-                          <Link className="btn btn-small" to={`/applications?record=${j.id}`}>
-                            Record application<span className="sr-only"> for {j.title} at {j.company}</span>
-                          </Link>
+                        {app ? (
+                          <span className="actions">
+                            <StatusBadge status={app.status} />
+                            <Link className="small" to="/applications">View application{label}</Link>
+                          </span>
+                        ) : draft ? (
+                          <span className="actions">
+                            <StatusBadge status="preparing" />
+                            <Link className="btn btn-small btn-primary" to={`/applications/drafts/${draft.id}`}>Continue application{label}</Link>
+                          </span>
+                        ) : (
+                          <span className="actions">
+                            <button type="button" className="btn btn-small btn-primary" disabled={starting !== null}
+                              aria-busy={starting === j.id} onClick={() => startApplication(j)}>
+                              {starting === j.id ? "Starting…" : "Start application"}{label}
+                            </button>
+                            <Link className="btn btn-small" to={`/applications?record=${j.id}`}>Record application{label}</Link>
+                          </span>
                         )}
                       </td>
                       <td className="row-actions">
                         {app ? <span className="muted small">Has an application</span> : (
-                          <button type="button" className="btn btn-small btn-danger" onClick={() => unsave(j.id, j.title)}>
+                          <button type="button" className="btn btn-small btn-danger" onClick={() => unsave(j.id, j.title, draft !== undefined)}>
                             Remove from saved<span className="sr-only"> {j.title} at {j.company}</span>
                           </button>
                         )}

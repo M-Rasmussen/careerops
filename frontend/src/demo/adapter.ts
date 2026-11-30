@@ -8,12 +8,16 @@ import { addDays, today } from "../dates";
 import seed from "./seed.json";
 import matching from "./matching.json";
 import { discoveryMethods, seedDiscovery, type DiscoveryState } from "./discovery";
+import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
+import { resumeMethods } from "./resume";
+import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
 
 const KEY = "careerops-demo-v1";
 type StoredApp = Omit<Application, "job">;
 type StoredMatch = Omit<JobMatch, "job">;
 type Discovery = DiscoveryState;
-interface State extends Discovery { jobs: Job[]; apps: StoredApp[]; profile: CandidateProfile; matches: StoredMatch[] }
+interface State extends Discovery { jobs: Job[]; apps: StoredApp[]; profile: CandidateProfile; matches: StoredMatch[]; applicant: ApplicantState;
+  applicantInfo: Record<string, StoredInfo> }
 type Recorded = (typeof matching.recorded_matches)[number];
 
 const seedJob = (r: Recorded) => seed.jobs.find((j) => j.key === r.job)!;
@@ -40,7 +44,15 @@ function withMatching(s: Pick<State, "jobs" | "apps"> & Partial<State>): Omit<St
     const job = s.jobs.find((j) => recordedFor(j) === r);
     return job && r.seeded_days_ago !== null ? [replay(r, job.id, `${addDays(today(), -r.seeded_days_ago)}T12:00:00Z`)] : [];
   });
-  return { profile: { resume_text: matching.profile, created_at: at, updated_at: at }, matches, ...s };
+  // Demo states saved before the applicant profile existed get the fictional one.
+  return { profile: { resume_text: matching.profile, created_at: at, updated_at: at }, matches, applicant: seedApplicant(), applicantInfo: {}, ...s };
+}
+
+/** Every demo draft has its copy of the demo profile (also for drafts saved before Stage 2B). */
+function withApplicantInfo(s: State): State {
+  const missing = s.apps.filter((a) => a.status === "preparing" && !s.applicantInfo?.[a.id]);
+  if (!missing.length && s.applicantInfo) return s;
+  return { ...s, applicantInfo: { ...s.applicantInfo, ...Object.fromEntries(missing.map((a) => [a.id, newInfo(a.id, s.applicant)])) } };
 }
 
 /** Adds discovery seed data; also replaces demo discovery state saved by an older demo version. */
@@ -67,19 +79,26 @@ function seedState(): State {
       job_id: ids.get(a.job)!,
       status: a.status as StoredApp["status"],
       applied_date: applied,
+      preparation_started_at: null,
       follow_up_date: a.follow_up_in_days === null ? null : addDays(now, a.follow_up_in_days),
       notes: a.notes,
       created_at: `${applied}T12:00:00Z`,
       updated_at: `${applied}T12:00:00Z`,
     };
   });
-  return withDiscovery(withMatching({ jobs, apps }));
+  // Fictional "preparing" drafts: started, not submitted (no applied date).
+  const drafts: StoredApp[] = seed.drafts.map((d) => ({
+    id: crypto.randomUUID(), job_id: ids.get(d.job)!, status: "preparing", applied_date: null,
+    preparation_started_at: ts(d.started_days_ago), follow_up_date: null, notes: null,
+    created_at: ts(d.started_days_ago), updated_at: ts(d.started_days_ago),
+  }));
+  return withApplicantInfo(withDiscovery(withMatching({ jobs, apps: [...apps, ...drafts] })));
 }
 
 function load(): State {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return withDiscovery(withMatching(JSON.parse(raw) as State));
+    if (raw) return withApplicantInfo(withDiscovery(withMatching(JSON.parse(raw) as State)));
   } catch {
     // Unavailable or corrupt storage: fall back to fresh seed data.
   }
@@ -104,28 +123,39 @@ function checkDates(applied: string, followUp: string | null): void {
   if (followUp && followUp < applied) throw new Error("follow_up_date cannot be before applied_date");
 }
 
+// Like the API: drafts ("preparing") are listed only when asked for explicitly.
 function matches(f: ApplicationFilters, a: Application): boolean {
+  const applied = a.applied_date ?? "";
   return (
-    (!f.status || a.status === f.status) &&
+    (f.status ? a.status === f.status : a.status !== "preparing") &&
     (!f.company || a.job.company.toLowerCase().includes(f.company.toLowerCase())) &&
-    (!f.applied_from || a.applied_date >= f.applied_from) &&
-    (!f.applied_to || a.applied_date <= f.applied_to)
+    (!f.applied_from || applied >= f.applied_from) &&
+    (!f.applied_to || applied <= f.applied_to)
   );
 }
 
 // Same ordering as the backend: newest applied first, then newest created.
 const byApplied = (a: Application, b: Application) =>
-  b.applied_date.localeCompare(a.applied_date) || b.created_at.localeCompare(a.created_at);
+  (b.applied_date ?? "").localeCompare(a.applied_date ?? "") || b.created_at.localeCompare(a.created_at);
 
 export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications.xlsx"): DataAdapter {
   let state = load();
   const commit = () => save(state);
+  const discovery = discoveryMethods(() => state, (patch) => {
+    state = { ...state, ...patch };
+    commit();
+  });
   const withJob = (a: StoredApp): Application => ({ ...a, job: state.jobs.find((j) => j.id === a.job_id)! });
   const getApp = (id: string) => {
     const app = state.apps.find((a) => a.id === id);
     if (!app) throw new Error("Application not found");
     return app;
   };
+  const setApplicant = (applicant: ApplicantState) => {
+    state = { ...state, applicant };
+    commit();
+  };
+  const applicantMethods = profileMethods(() => state.applicant, setApplicant);
 
   return {
     mode: "demo",
@@ -155,22 +185,28 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       if (!STATUSES.includes(p.status)) throw new Error("Invalid status");
       checkDates(p.applied_date, p.follow_up_date);
       if (!state.jobs.some((j) => j.id === p.job_id)) throw new Error("Job not found");
-      if (state.apps.some((a) => a.job_id === p.job_id)) throw new Error("An application for this job already exists");
+      const existing = state.apps.find((a) => a.job_id === p.job_id);
+      if (existing && existing.status !== "preparing") throw new Error("An application for this job already exists");
       const at = nowIso();
+      // A confirmed submission turns the job's draft into the submission (one record per job), like the API.
       const app: StoredApp = {
-        id: crypto.randomUUID(), job_id: p.job_id, status: p.status, applied_date: p.applied_date,
-        follow_up_date: p.follow_up_date, notes: clean(p.notes), created_at: at, updated_at: at,
+        id: existing?.id ?? crypto.randomUUID(), job_id: p.job_id, status: p.status, applied_date: p.applied_date,
+        preparation_started_at: existing?.preparation_started_at ?? null,
+        follow_up_date: p.follow_up_date, notes: clean(p.notes), created_at: existing?.created_at ?? at, updated_at: at,
       };
-      state = { ...state, apps: [...state.apps, app] };
+      state = { ...state, apps: [...state.apps.filter((a) => a.id !== app.id), app] };
       commit();
       return withJob(app);
     },
     async updateApplication(id, p) {
       const current = getApp(id);
+      if (current.status === "preparing") {
+        throw new Error("This application is still being prepared. Record it as submitted once you've actually applied.");
+      }
       if (p.status !== undefined && !STATUSES.includes(p.status)) throw new Error("Invalid status");
       const next: StoredApp = { ...current, ...p, updated_at: nowIso() };
       if ("notes" in p) next.notes = clean(p.notes);
-      checkDates(next.applied_date, next.follow_up_date);
+      checkDates(next.applied_date!, next.follow_up_date);
       state = { ...state, apps: state.apps.map((a) => (a.id === id ? next : a)) };
       commit();
       return withJob(next);
@@ -215,10 +251,39 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
         .slice(offset, offset + limit)
         .map((m) => ({ ...m, job: state.jobs.find((j) => j.id === m.job_id)! }));
     },
-    ...discoveryMethods(() => state, (patch) => {
-      state = { ...state, ...patch };
+    ...discovery,
+    async startApplicationDraft(jobId) {
+      const job = state.jobs.find((j) => j.id === jobId);
+      if (!job) throw new Error("Job not found");
+      if (job.unsaved_at) throw new Error("This job isn't in Saved Jobs. Save it again to start or continue its application.");
+      const existing = state.apps.find((a) => a.job_id === jobId);
+      if (existing && existing.status !== "preparing") throw new Error("An application for this job is already recorded as submitted.");
+      const at = nowIso();
+      const app: StoredApp = existing ?? {
+        id: crypto.randomUUID(), job_id: jobId, status: "preparing", applied_date: null, preparation_started_at: at,
+        follow_up_date: null, notes: null, created_at: at, updated_at: at,
+      };
+      if (!existing) {
+        state = { ...state, apps: [...state.apps, app] };
+      }
+      state = withApplicantInfo(state); // the draft and its copy of the demo profile are saved together
+      commit();
+      return { created: !existing, preparation_url: `/applications/drafts/${app.id}`, application: withJob(app) };
+    },
+    async getApplicationPreparation(id) {
+      const app = withJob(getApp(id));
+      // Employer ATS postings first, like the API.
+      const lead = state.discovered.filter((d) => d.saved_job_id === app.job_id)
+        .sort((a, b) => Number(b.provider !== "himalayas" && b.provider !== "jsearch") - Number(a.provider !== "himalayas" && a.provider !== "jsearch"))[0];
+      const posting = lead ? await discovery.getDiscoveredJob(lead.id) : null;
+      return { ...app, posting, experience_required: posting?.experience_required ?? [] };
+    },
+    ...applicantMethods,
+    ...applicantInfoMethods(() => state, (applicantInfo) => {
+      state = { ...state, applicantInfo };
       commit();
     }),
+    ...resumeMethods(() => state.applicant, setApplicant, applicantMethods),
     async exportApplications() {
       // shortcut: static pre-generated workbook (ignores filters and demo edits); generate in-browser if it matters.
       const res = await fetch(sampleWorkbookUrl);

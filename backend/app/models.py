@@ -42,6 +42,7 @@ class Job(Base):
 
 
 class ApplicationStatus(enum.StrEnum):
+    PREPARING = "preparing"  # a draft: started preparing, NOT submitted (no applied_date)
     APPLIED = "applied"
     INTERVIEWING = "interviewing"
     OFFER = "offer"
@@ -50,17 +51,20 @@ class ApplicationStatus(enum.StrEnum):
 
 
 class Application(Base):
-    """A confirmed submission for a saved job. A row exists only after the user confirms submitting."""
+    """An application record for a saved job: either a draft being prepared (status 'preparing', no applied_date,
+    never counted as submitted) or a confirmed submission (any other status, only after the user confirms)."""
 
     __tablename__ = "applications"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    # One application per saved job; RESTRICT so a job with an application can't be deleted out from under it.
+    # One application record (draft or submitted) per saved job; this also makes starting a draft idempotent.
+    # RESTRICT so a job with an application can't be deleted out from under it.
     job_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("jobs.id", ondelete="RESTRICT"), unique=True
     )
     status: Mapped[str] = mapped_column(String(20), default=ApplicationStatus.APPLIED.value)
-    applied_date: Mapped[date] = mapped_column(Date)
+    applied_date: Mapped[date | None] = mapped_column(Date)  # NULL only for drafts (ck_applications_draft_dates)
+    preparation_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     follow_up_date: Mapped[date | None] = mapped_column(Date)
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
@@ -74,8 +78,13 @@ class Application(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('applied', 'interviewing', 'offer', 'rejected', 'withdrawn')",
+            "status IN ('preparing', 'applied', 'interviewing', 'offer', 'rejected', 'withdrawn')",
             name="ck_applications_status",
+        ),
+        CheckConstraint(
+            "(status = 'preparing' AND applied_date IS NULL AND follow_up_date IS NULL AND preparation_started_at IS NOT NULL)"
+            " OR (status <> 'preparing' AND applied_date IS NOT NULL)",
+            name="ck_applications_draft_dates",
         ),
         CheckConstraint(
             "follow_up_date IS NULL OR follow_up_date >= applied_date",
@@ -494,3 +503,188 @@ class DiscoverySettings(Base):
     )
 
     __table_args__ = (CheckConstraint("id = 1", name="ck_discovery_settings_singleton"),)
+
+
+# --- Applicant profile (Application Workflow, Stage 2A) ---
+# The single local user's reusable application details, kept apart from the AI-matching résumé (candidate_profiles)
+# and from application drafts. Field names are generic (not tied to any ATS) so later adapters can map them.
+
+MONTH_CHECK = "({p}_month IS NULL OR ({p}_month BETWEEN 1 AND 12 AND {p}_year IS NOT NULL))"
+YEAR_CHECK = "({p}_year IS NULL OR {p}_year BETWEEN 1900 AND 2100)"
+RANGE_CHECK = (
+    "end_year IS NULL OR start_year IS NULL OR "
+    "end_year * 100 + COALESCE(end_month, 12) >= start_year * 100 + COALESCE(start_month, 1)"
+)
+WORKPLACE_CHECK = "workplace_type IS NULL OR workplace_type IN ('remote', 'hybrid', 'onsite')"
+LINK_KINDS = ("linkedin", "github", "portfolio", "website", "other")
+PROFICIENCY_LEVELS = ("beginner", "intermediate", "advanced", "expert")
+
+
+def _date_checks(table: str) -> tuple[CheckConstraint, ...]:
+    return (
+        CheckConstraint(MONTH_CHECK.format(p="start") + " AND " + MONTH_CHECK.format(p="end"), name=f"ck_{table}_months"),
+        CheckConstraint(YEAR_CHECK.format(p="start") + " AND " + YEAR_CHECK.format(p="end"), name=f"ck_{table}_years"),
+        CheckConstraint(RANGE_CHECK, name=f"ck_{table}_date_order"),
+    )
+
+
+class _Timestamps:
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ApplicantProfile(_Timestamps, Base):
+    """Contact details and common application answers. One row (single-user app, like candidate_profiles); an
+    owner column replaces the singleton check if authentication is added. Booleans are NULL until answered."""
+
+    __tablename__ = "applicant_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    first_name: Mapped[str | None] = mapped_column(String(100))
+    middle_name: Mapped[str | None] = mapped_column(String(100))
+    last_name: Mapped[str | None] = mapped_column(String(100))
+    preferred_name: Mapped[str | None] = mapped_column(String(100))
+    email: Mapped[str | None] = mapped_column(String(254))
+    phone: Mapped[str | None] = mapped_column(String(40))
+    street_address: Mapped[str | None] = mapped_column(String(200))
+    city: Mapped[str | None] = mapped_column(String(100))
+    region: Mapped[str | None] = mapped_column(String(100))  # state / province / region
+    postal_code: Mapped[str | None] = mapped_column(String(20))
+    country: Mapped[str | None] = mapped_column(String(100))
+    work_authorized_us: Mapped[bool | None] = mapped_column(Boolean)
+    requires_sponsorship: Mapped[bool | None] = mapped_column(Boolean)
+    willing_to_relocate: Mapped[bool | None] = mapped_column(Boolean)
+    preferred_workplace: Mapped[str | None] = mapped_column(String(10))
+    preferred_employment_type: Mapped[str | None] = mapped_column(String(40))
+    earliest_start_date: Mapped[date | None] = mapped_column(Date)
+    notice_period: Mapped[str | None] = mapped_column(String(100))
+    desired_compensation: Mapped[str | None] = mapped_column(String(100))
+    preferred_locations: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_applicant_profiles_singleton"),
+        CheckConstraint(
+            "preferred_workplace IS NULL OR preferred_workplace IN ('remote', 'hybrid', 'onsite', 'flexible')",
+            name="ck_applicant_profiles_preferred_workplace",
+        ),
+    )
+
+
+def _profile_fk() -> Mapped[int]:
+    return mapped_column(ForeignKey("applicant_profiles.id", ondelete="CASCADE"))
+
+
+class ApplicantLink(_Timestamps, Base):
+    __tablename__ = "applicant_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    kind: Mapped[str] = mapped_column(String(20))
+    label: Mapped[str | None] = mapped_column(String(100))
+    url: Mapped[str] = mapped_column(String(2048))
+
+    __table_args__ = (
+        CheckConstraint(f"kind IN {LINK_KINDS}", name="ck_applicant_links_kind"),
+        UniqueConstraint("profile_id", "url", name="uq_applicant_links_url"),
+        # One LinkedIn and one GitHub profile, so autofill has an unambiguous linkedin_url / github_url.
+        Index("uq_applicant_links_single_kind", "profile_id", "kind", unique=True,
+              postgresql_where=text("kind IN ('linkedin', 'github')")),
+    )
+
+
+class ApplicantEducation(_Timestamps, Base):
+    __tablename__ = "applicant_education"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    institution: Mapped[str] = mapped_column(String(200))
+    degree: Mapped[str | None] = mapped_column(String(100))  # free text: "Bachelor's", "B.S.", ...
+    field_of_study: Mapped[str | None] = mapped_column(String(200))
+    start_year: Mapped[int | None] = mapped_column(Integer)
+    start_month: Mapped[int | None] = mapped_column(Integer)
+    end_year: Mapped[int | None] = mapped_column(Integer)  # graduation (expected or actual)
+    end_month: Mapped[int | None] = mapped_column(Integer)
+    currently_attending: Mapped[bool] = mapped_column(Boolean, default=False)
+    location: Mapped[str | None] = mapped_column(String(200))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (*_date_checks("applicant_education"), Index("ix_applicant_education_profile", "profile_id"))
+
+
+class ApplicantExperience(_Timestamps, Base):
+    """One employment record. Dates may overlap other records (concurrent jobs, contracts)."""
+
+    __tablename__ = "applicant_experience"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    employer: Mapped[str] = mapped_column(String(200))
+    title: Mapped[str] = mapped_column(String(200))
+    employment_type: Mapped[str | None] = mapped_column(String(40))
+    start_year: Mapped[int | None] = mapped_column(Integer)
+    start_month: Mapped[int | None] = mapped_column(Integer)
+    end_year: Mapped[int | None] = mapped_column(Integer)
+    end_month: Mapped[int | None] = mapped_column(Integer)
+    is_current: Mapped[bool] = mapped_column(Boolean, default=False)
+    location: Mapped[str | None] = mapped_column(String(200))
+    workplace_type: Mapped[str | None] = mapped_column(String(10))
+    description: Mapped[str | None] = mapped_column(Text)  # responsibilities and accomplishments, multiline
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+
+    __table_args__ = (
+        *_date_checks("applicant_experience"),
+        CheckConstraint("NOT is_current OR end_year IS NULL", name="ck_applicant_experience_current_open"),
+        CheckConstraint(WORKPLACE_CHECK, name="ck_applicant_experience_workplace"),
+        Index("ix_applicant_experience_profile", "profile_id"),
+    )
+
+
+class ApplicantSkill(_Timestamps, Base):
+    __tablename__ = "applicant_skills"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    name: Mapped[str] = mapped_column(String(100))
+    category: Mapped[str] = mapped_column(String(100))
+    proficiency: Mapped[str | None] = mapped_column(String(20))
+    years_experience: Mapped[int | None] = mapped_column(Integer)
+
+    __table_args__ = (
+        CheckConstraint(f"proficiency IS NULL OR proficiency IN {PROFICIENCY_LEVELS}", name="ck_applicant_skills_proficiency"),
+        CheckConstraint("years_experience IS NULL OR years_experience BETWEEN 0 AND 70", name="ck_applicant_skills_years"),
+        # Case-insensitive: "python" and "Python" are the same skill.
+        Index("uq_applicant_skills_name", "profile_id", text("lower(name)"), unique=True),
+    )
+
+
+class ApplicantProfileImport(Base):
+    """One confirmed resume import, keyed by the client's idempotency key so a retried request (e.g. after a network
+    timeout) returns the first result instead of importing twice. Holds counts and field names only, no resume
+    content or personal values."""
+
+    __tablename__ = "applicant_profile_imports"
+
+    key: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))  # sha256 of the request, so a reused key can't apply other changes
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ApplicationApplicantInfo(Base):
+    """Application-specific copy of the Applicant Profile (Stage 2B), one per application, created with the draft.
+    `snapshot` follows schemas.ApplicantSnapshot (schema_version 1). Independent of the master profile: editing one
+    never changes the other. `version` increases on every save (optimistic concurrency)."""
+
+    __tablename__ = "application_applicant_info"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    copied_from_profile_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # master's updated_at then
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (CheckConstraint("version >= 1", name="ck_application_applicant_info_version"),)

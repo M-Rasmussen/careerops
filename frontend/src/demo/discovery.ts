@@ -460,7 +460,7 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
       const s = get();
       const job = s.jobs.find((j) => j.id === jobId);
       if (!job) throw new Error("Job not found");
-      if (s.apps.some((a) => a.job_id === jobId)) {
+      if (s.apps.some((a) => a.job_id === jobId && a.status !== "preparing")) {
         throw new Error("This job has a recorded application, so it stays in your tracker. Manage it on the Applications page.");
       }
       if (job.unsaved_at) return job;

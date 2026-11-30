@@ -1,10 +1,11 @@
 """Pydantic request/response schemas."""
 
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, computed_field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, computed_field, create_model, model_validator
 
 from app.models import ApplicationStatus
 from app.services.discovery_filters import GEOGRAPHIES, ROLE_FAMILY_KEYS, SENIORITY_LEVELS
@@ -52,6 +53,16 @@ def _not_future(value: date) -> date:
 
 
 AppliedDate = Annotated[date, AfterValidator(_not_future)]
+
+
+def _submitted(value: ApplicationStatus) -> ApplicationStatus:
+    # Drafts are only created by POST /api/jobs/{id}/application-draft; a submission can never be "preparing".
+    if value == ApplicationStatus.PREPARING:
+        raise ValueError("'preparing' is a draft status; start a draft from Saved Jobs instead")
+    return value
+
+
+SubmittedStatus = Annotated[ApplicationStatus, AfterValidator(_submitted)]
 Notes = Annotated[OptionalStr | None, AfterValidator(_empty_to_none)]
 
 
@@ -62,7 +73,7 @@ class ApplicationCreate(BaseModel):
 
     job_id: uuid.UUID
     submission_confirmed: Literal[True]
-    status: ApplicationStatus = ApplicationStatus.APPLIED
+    status: SubmittedStatus = ApplicationStatus.APPLIED
     applied_date: AppliedDate
     follow_up_date: date | None = None
     notes: Notes = None
@@ -74,7 +85,7 @@ class ApplicationUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Defaults are not validated, so omitting these is fine but an explicit null is rejected.
-    status: ApplicationStatus = None  # type: ignore[assignment]
+    status: SubmittedStatus = None  # type: ignore[assignment]
     applied_date: AppliedDate = None  # type: ignore[assignment]
     follow_up_date: date | None = None
     notes: Notes = None
@@ -86,7 +97,8 @@ class ApplicationRead(BaseModel):
     id: uuid.UUID
     job_id: uuid.UUID
     status: ApplicationStatus
-    applied_date: date
+    applied_date: date | None  # None only while preparing (a draft is not a submission)
+    preparation_started_at: datetime | None = None
     follow_up_date: date | None
     notes: str | None
     created_at: datetime
@@ -532,3 +544,494 @@ class DiscoveryCoverage(BaseModel):
     boards_verified: int
     boards_per_run: int
     warnings: list[str]
+
+
+# --- Application drafts (Application Workflow, Stage 1) ---
+
+
+class ApplicationDraftStart(BaseModel):
+    created: bool  # False: the existing draft was returned
+    preparation_url: str  # frontend route of the preparation page
+    application: ApplicationRead
+
+
+class ApplicationPreparation(ApplicationRead):
+    """A draft (or any application) with what CareerOps knows about its job. `job` is the saved job's own record
+    (captured when it was saved, so it survives posting changes); `posting` is the employer posting it was saved
+    from, if any, with current details (still returned after the posting closes)."""
+
+    posting: DiscoveredJobDetail | None = None
+    experience_required: list[str] = Field(default_factory=list)
+
+
+# --- Applicant profile (Application Workflow, Stage 2A) ---
+# Generic, ATS-neutral field names (first_name, email, linkedin link, education[], experience[], skills[],
+# work_authorized_us, requires_sponsorship, ...). Dates are year + optional month; booleans are null until answered.
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s.]+$")
+# Digits with common separators, optional leading "+", optional extension. International formats allowed.
+_PHONE = re.compile(r"^\+?[0-9(][0-9 ().\-/]*(?:\s*(?:x|ext\.?)\s*[0-9]{1,6})?$", re.IGNORECASE)
+
+
+def _email(value: str | None) -> str | None:
+    if value is not None and not _EMAIL.match(value):
+        raise ValueError("Enter a valid email address")
+    return value
+
+
+def _phone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    main = re.split(r"(?i)\s*(?:x|ext\.?)\s*\d", value)[0]
+    if not _PHONE.match(value) or not 7 <= sum(c.isdigit() for c in main) <= 15:
+        raise ValueError("Enter a valid phone number (7–15 digits; +, spaces, dashes, dots and parentheses are fine)")
+    return value
+
+
+def _text(max_length: int) -> Any:
+    return Annotated[OptionalStr | None, Field(max_length=max_length), AfterValidator(_empty_to_none)]
+
+
+def _required(max_length: int) -> Any:
+    return Annotated[RequiredStr, Field(max_length=max_length)]
+
+
+def _str_list(max_items: int, max_length: int) -> Any:
+    def clean(values: list[str]) -> list[str]:
+        out: list[str] = []
+        for v in (v.strip() for v in values):
+            if v and v.lower() not in (o.lower() for o in out):
+                out.append(v)
+        return out
+    return Annotated[list[Annotated[str, Field(max_length=max_length)]], Field(max_length=max_items), AfterValidator(clean)]
+
+
+Year = Annotated[int, Field(ge=1900, le=2100)]
+Month = Annotated[int, Field(ge=1, le=12)]
+WorkplaceType = Literal["remote", "hybrid", "onsite"]
+
+
+class ApplicantProfileUpdate(BaseModel):
+    """Partial update of contact details and common answers: omitted fields are unchanged, null clears a field."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    first_name: _text(100) = None
+    middle_name: _text(100) = None
+    last_name: _text(100) = None
+    preferred_name: _text(100) = None
+    email: Annotated[_text(254), AfterValidator(_email)] = None
+    phone: Annotated[_text(40), AfterValidator(_phone)] = None
+    street_address: _text(200) = None
+    city: _text(100) = None
+    region: _text(100) = None
+    postal_code: _text(20) = None
+    country: _text(100) = None
+    work_authorized_us: bool | None = None
+    requires_sponsorship: bool | None = None
+    willing_to_relocate: bool | None = None
+    preferred_workplace: Literal["remote", "hybrid", "onsite", "flexible"] | None = None
+    preferred_employment_type: _text(40) = None
+    earliest_start_date: date | None = None
+    notice_period: _text(100) = None
+    desired_compensation: _text(100) = None
+    preferred_locations: _str_list(20, 100) = Field(default_factory=list)
+
+
+def _check_dates(m: Any, open_flag: str | None = None) -> Any:
+    for p in ("start", "end"):
+        if getattr(m, f"{p}_month") is not None and getattr(m, f"{p}_year") is None:
+            raise ValueError(f"{p}_month needs {p}_year")
+    if m.start_year is not None and m.end_year is not None and \
+            (m.end_year, m.end_month or 12) < (m.start_year, m.start_month or 1):
+        raise ValueError("The end date can't be before the start date")
+    if open_flag and getattr(m, open_flag) and m.end_year is not None:
+        raise ValueError("A current position has no end date")
+    return m
+
+
+class _Dated(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_year: Year | None = None
+    start_month: Month | None = None
+    end_year: Year | None = None
+    end_month: Month | None = None
+
+
+class ApplicantLinkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["linkedin", "github", "portfolio", "website", "other"]
+    label: _text(100) = None
+    url: Annotated[HttpUrl, Field(max_length=2048)]  # http(s) only
+
+
+class ApplicantEducationCreate(_Dated):
+    institution: _required(200)
+    degree: _text(100) = None
+    field_of_study: _text(200) = None
+    currently_attending: bool = False
+    location: _text(200) = None
+    notes: Annotated[OptionalStr | None, Field(max_length=5000), AfterValidator(_empty_to_none)] = None
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "ApplicantEducationCreate":
+        return _check_dates(self)
+
+
+class ApplicantExperienceCreate(_Dated):
+    employer: _required(200)
+    title: _required(200)
+    employment_type: _text(40) = None
+    is_current: bool = False
+    location: _text(200) = None
+    workplace_type: WorkplaceType | None = None
+    description: Annotated[OptionalStr | None, Field(max_length=20_000), AfterValidator(_empty_to_none)] = None
+    technologies: _str_list(50, 60) = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "ApplicantExperienceCreate":
+        return _check_dates(self, "is_current")
+
+
+class ApplicantSkillCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: _required(100)
+    category: _required(100)
+    proficiency: Literal["beginner", "intermediate", "advanced", "expert"] | None = None  # only if the user states it
+    years_experience: Annotated[int, Field(ge=0, le=70)] | None = None  # only if the user states it
+
+
+def _partial(model: type[BaseModel]) -> type[BaseModel]:
+    """PATCH body: the same fields, all optional. The merged record is re-validated with the full model."""
+    fields: Any = {name: (Any, None) for name in model.model_fields}
+    return create_model(f"{model.__name__.removesuffix('Create')}Update", __config__=ConfigDict(extra="forbid"), **fields)
+
+
+ApplicantLinkUpdate = _partial(ApplicantLinkCreate)
+ApplicantEducationUpdate = _partial(ApplicantEducationCreate)
+ApplicantExperienceUpdate = _partial(ApplicantExperienceCreate)
+ApplicantSkillUpdate = _partial(ApplicantSkillCreate)
+
+
+class _RecordRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class ApplicantLinkRead(_RecordRead):
+    position: int
+    kind: str
+    label: str | None
+    url: str
+
+
+class ApplicantEducationRead(_RecordRead):
+    position: int
+    institution: str
+    degree: str | None
+    field_of_study: str | None
+    start_year: int | None
+    start_month: int | None
+    end_year: int | None
+    end_month: int | None
+    currently_attending: bool
+    location: str | None
+    notes: str | None
+
+
+class ApplicantExperienceRead(_RecordRead):
+    position: int
+    employer: str
+    title: str
+    employment_type: str | None
+    start_year: int | None
+    start_month: int | None
+    end_year: int | None
+    end_month: int | None
+    is_current: bool
+    location: str | None
+    workplace_type: str | None
+    description: str | None
+    technologies: list[str]
+
+
+class ApplicantSkillRead(_RecordRead):
+    name: str
+    category: str
+    proficiency: str | None
+    years_experience: int | None
+
+
+class ProfileCompleteness(BaseModel):
+    """Informational only; never blocks saving. Each section is complete when its core information is present."""
+
+    sections: dict[str, bool]
+    completed: int
+    total: int
+
+
+class ApplicantProfileRead(BaseModel):
+    """The whole profile. Returned even before anything is saved (all fields empty, `updated_at` null)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    first_name: str | None = None
+    middle_name: str | None = None
+    last_name: str | None = None
+    preferred_name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    street_address: str | None = None
+    city: str | None = None
+    region: str | None = None
+    postal_code: str | None = None
+    country: str | None = None
+    work_authorized_us: bool | None = None
+    requires_sponsorship: bool | None = None
+    willing_to_relocate: bool | None = None
+    preferred_workplace: str | None = None
+    preferred_employment_type: str | None = None
+    earliest_start_date: date | None = None
+    notice_period: str | None = None
+    desired_compensation: str | None = None
+    preferred_locations: list[str] = Field(default_factory=list)
+    updated_at: datetime | None = None
+    links: list[ApplicantLinkRead] = Field(default_factory=list)
+    education: list[ApplicantEducationRead] = Field(default_factory=list)
+    experience: list[ApplicantExperienceRead] = Field(default_factory=list)
+    skills: list[ApplicantSkillRead] = Field(default_factory=list)
+    completeness: ProfileCompleteness | None = None
+
+
+class RecordOrder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: Annotated[list[uuid.UUID], Field(max_length=500)]
+
+
+# --- Resume import (Stage 2A.1). Suggestions are reviewed and edited by the user; nothing is saved until confirmed. ---
+
+ResumeContactField = Literal["first_name", "middle_name", "last_name", "email", "phone", "city", "region", "country"]
+SuggestionStatus = Literal["found", "needs_review"]  # rule-based: "found" = the rules matched cleanly; not a probability
+
+
+class ResumeContactSuggestion(BaseModel):
+    field: ResumeContactField
+    value: str
+    evidence: str  # the resume text it came from
+    section: str | None
+    status: SuggestionStatus
+    notes: list[str]
+    existing: str | None  # the saved profile value, if any
+    same: bool  # the saved value already equals the suggestion
+
+
+class ResumeRecordMatch(BaseModel):
+    """A saved record this suggestion probably duplicates (never decided by employer or school name alone)."""
+
+    id: uuid.UUID
+    summary: str
+    identical: bool  # every value in the suggestion is already in the saved record
+
+
+class ResumeRecordSuggestion(BaseModel):
+    key: str
+    record: dict[str, Any]  # fields of the collection's Create model
+    evidence: str
+    section: str | None
+    status: SuggestionStatus
+    notes: list[str]
+    match: ResumeRecordMatch | None = None
+
+
+class ResumeFileInfo(BaseModel):
+    kind: Literal["pdf", "docx"]
+    size_bytes: int
+    pages: int | None
+    characters: int
+
+
+class ResumeUnrecognized(BaseModel):
+    section: str
+    text: str
+
+
+class ResumePreview(BaseModel):
+    parser: str
+    file: ResumeFileInfo
+    text: str  # everything extracted, for reference while reviewing
+    warnings: list[str]
+    contact: list[ResumeContactSuggestion]
+    links: list[ResumeRecordSuggestion]
+    education: list[ResumeRecordSuggestion]
+    experience: list[ResumeRecordSuggestion]
+    skills: list[ResumeRecordSuggestion]
+    unrecognized: list[ResumeUnrecognized]
+
+
+class ResumeRecordImport(BaseModel):
+    """Add a new record, or update one existing record of the same collection (by id). `record` is validated with the
+    collection's Create model on the server; the client's copy is never trusted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["add", "update"]
+    target_id: uuid.UUID | None = None
+    record: dict[str, Any]
+
+    @model_validator(mode="after")
+    def check_target(self) -> "ResumeRecordImport":
+        if (self.action == "update") != (self.target_id is not None):
+            raise ValueError("target_id is required to update a record, and not allowed when adding one")
+        return self
+
+
+class ResumeImportRequest(BaseModel):
+    """Only the selected changes. Common application questions (work authorization, sponsorship, relocation, salary,
+    availability) can't be imported: the contact keys are limited to ResumeContactField."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: uuid.UUID
+    contact: dict[ResumeContactField, str] = Field(default_factory=dict)
+    links: Annotated[list[ResumeRecordImport], Field(max_length=50)] = Field(default_factory=list)
+    education: Annotated[list[ResumeRecordImport], Field(max_length=50)] = Field(default_factory=list)
+    experience: Annotated[list[ResumeRecordImport], Field(max_length=50)] = Field(default_factory=list)
+    skills: Annotated[list[ResumeRecordImport], Field(max_length=200)] = Field(default_factory=list)
+
+
+class ResumeImportSummary(BaseModel):
+    contact_fields: list[str]
+    added: dict[str, int]
+    updated: dict[str, int]
+    skipped_duplicates: dict[str, int]
+
+
+class ResumeImportResult(ResumeImportSummary):
+    replayed: bool  # true when this key was already imported (a retry); nothing was changed again
+    profile: ApplicantProfileRead
+
+
+# --- Application-specific applicant information (Stage 2B) ---
+# Data contract for later document generation and ATS autofill: ApplicantSnapshot, schema_version 1. `profile` has the
+# same fields as the Applicant Profile (null = not provided / not answered); each record has the profile's Create
+# fields plus a stable `id` and `source_id` (the My Profile record it was copied from; null = added for this
+# application). List order is the user's order.
+
+
+class _SnapshotRecord(BaseModel):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4)  # assigned on save when omitted
+    source_id: uuid.UUID | None = None
+
+
+class SnapshotLink(ApplicantLinkCreate, _SnapshotRecord):
+    pass
+
+
+class SnapshotEducation(ApplicantEducationCreate, _SnapshotRecord):
+    pass
+
+
+class SnapshotExperience(ApplicantExperienceCreate, _SnapshotRecord):
+    pass
+
+
+class SnapshotSkill(ApplicantSkillCreate, _SnapshotRecord):
+    pass
+
+
+class ApplicantSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1] = 1
+    profile: ApplicantProfileUpdate = Field(default_factory=ApplicantProfileUpdate)
+    links: Annotated[list[SnapshotLink], Field(max_length=50)] = Field(default_factory=list)
+    education: Annotated[list[SnapshotEducation], Field(max_length=50)] = Field(default_factory=list)
+    experience: Annotated[list[SnapshotExperience], Field(max_length=50)] = Field(default_factory=list)
+    skills: Annotated[list[SnapshotSkill], Field(max_length=200)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_records(self) -> "ApplicantSnapshot":
+        """The same uniqueness rules as My Profile (no values in the messages)."""
+        for name in ("links", "education", "experience", "skills"):
+            ids = [r.id for r in getattr(self, name)]
+            if len(ids) != len(set(ids)):
+                raise ValueError(f"{name}: record ids must be unique")
+        urls = [str(r.url) for r in self.links]  # exact, like My Profile's unique constraint (or copying could fail)
+        kinds = [r.kind for r in self.links if r.kind in ("linkedin", "github")]
+        if len(urls) != len(set(urls)) or len(kinds) != len(set(kinds)):
+            raise ValueError("links: each link only once, and at most one LinkedIn and one GitHub profile")
+        names = [r.name.lower() for r in self.skills]
+        if len(names) != len(set(names)):
+            raise ValueError("skills: each skill only once")
+        return self
+
+
+class ApplicantInfoRead(BaseModel):
+    application_id: uuid.UUID
+    version: int
+    editable: bool  # false once the application is recorded as submitted
+    copied_from_profile_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    snapshot: ApplicantSnapshot
+    completeness: ProfileCompleteness
+
+
+class ApplicantInfoUpdate(BaseModel):
+    """Replaces the sections sent (records: the whole list, in order); `profile` is partial (omitted fields keep
+    their values). `version` must be the one last read, or the save is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    profile: ApplicantProfileUpdate | None = None
+    links: Annotated[list[SnapshotLink], Field(max_length=50)] | None = None
+    education: Annotated[list[SnapshotEducation], Field(max_length=50)] | None = None
+    experience: Annotated[list[SnapshotExperience], Field(max_length=50)] | None = None
+    skills: Annotated[list[SnapshotSkill], Field(max_length=200)] | None = None
+
+
+class FieldDifference(BaseModel):
+    field: str
+    application: Any
+    profile: Any
+
+
+class RecordDifference(BaseModel):
+    """`changed`: both exist and differ; `new`: in My Profile, not in this application; `not_in_profile`: copied
+    from a record that My Profile no longer has (shown for information; never removed automatically)."""
+
+    source_id: uuid.UUID
+    change: Literal["changed", "new", "not_in_profile"]
+    application: dict[str, Any] | None
+    profile: dict[str, Any] | None
+
+
+class ApplicantInfoComparison(BaseModel):
+    version: int
+    fields: list[FieldDifference]
+    links: list[RecordDifference]
+    education: list[RecordDifference]
+    experience: list[RecordDifference]
+    skills: list[RecordDifference]
+
+
+class ApplicantInfoRefresh(BaseModel):
+    """Copies the selected My Profile values into the application: field names, and record ids from My Profile
+    (`source_id` in the comparison). Everything not selected is kept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    fields: Annotated[list[str], Field(max_length=50)] = Field(default_factory=list)
+    links: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
+    education: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
+    experience: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
+    skills: Annotated[list[uuid.UUID], Field(max_length=200)] = Field(default_factory=list)

@@ -1,0 +1,187 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { liveAdapter } from "../api/live";
+import { createDemoAdapter } from "../demo/adapter";
+import { employerLink } from "../pages/ApplicationPreparationPage";
+import type { ApplicationPreparation, DataAdapter, DiscoveredJobDetail } from "../types";
+import { renderAt, spiedAdapter } from "./render";
+
+const row = (company: string) => screen.getByText(company, { selector: "strong" }).closest("tr")!;
+
+async function savedJobId(adapter: DataAdapter, title: string): Promise<string> {
+  return (await adapter.listJobs(50, 0)).find((j) => j.title === title)!.id;
+}
+
+/** Saves the fictional "Backend Developer (Python)" Lever lead (it has an apply URL) and starts its draft. */
+async function atsDraft(adapter: DataAdapter): Promise<string> {
+  const [lead] = await adapter.listDiscoveredJobs({ q: "Backend Developer (Python)" } as never, 1, 0);
+  const saved = await adapter.saveDiscoveredJob(lead.id);
+  return (await adapter.startApplicationDraft(saved.saved_job_id!)).application.id;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Saved Jobs application actions", () => {
+  it("starts an application, shows progress, and opens the preparation page", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((r) => (finish = r));
+    const base = createDemoAdapter();
+    const adapter = spiedAdapter({
+      startApplicationDraft: async (id) => { await gate; return base.startApplicationDraft(id); },
+      getApplicationPreparation: (id) => base.getApplicationPreparation(id),
+    });
+    renderAt("/jobs", adapter);
+    await screen.findByText("Kestrel Data Co.", { selector: "strong" });
+    const start = within(row("Kestrel Data Co.")).getByRole("button", { name: /Start application for Python Developer/ });
+    await userEvent.click(start);
+    expect(start).toHaveTextContent("Starting…");
+    expect(start).toBeDisabled();
+    await userEvent.click(start); // repeated clicks don't send another request
+    expect(adapter.startApplicationDraft).toHaveBeenCalledTimes(1);
+    finish();
+
+    expect(await screen.findByRole("heading", { name: "Python Developer" })).toBeInTheDocument();
+    expect(window.location.pathname).toMatch(/^\/applications\/drafts\/[\w-]+$/);
+    expect(screen.getByText("Preparing", { selector: ".badge" })).toBeInTheDocument();
+    expect(screen.getByText(/Preparation started/)).toBeInTheDocument();
+    expect(adapter.createApplication).not.toHaveBeenCalled();
+  });
+
+  it("shows Continue application and a Preparing badge for an existing draft, without creating another", async () => {
+    const adapter = spiedAdapter();
+    renderAt("/jobs", adapter);
+    await screen.findByText("Quarry Lane Studio", { selector: "strong" });
+    const r = row("Quarry Lane Studio");
+    expect(within(r).getByText("Preparing", { selector: ".badge" })).toBeInTheDocument();
+    expect(within(r).queryByRole("button", { name: /Start application/ })).not.toBeInTheDocument();
+    await userEvent.click(within(r).getByRole("link", { name: /Continue application for Junior Developer/ }));
+    expect(await screen.findByRole("heading", { name: "Junior Developer" })).toBeInTheDocument();
+    expect(adapter.startApplicationDraft).not.toHaveBeenCalled();
+    // No posting link was ever saved for this fictional job: an honest unavailable state.
+    expect(screen.getByText(/No employer application or posting link is available/)).toBeInTheDocument();
+    expect(screen.getByText("No job description was saved for this job.")).toBeInTheDocument();
+  });
+
+  it("shows submitted applications as such, with no way to start another draft", async () => {
+    renderAt("/jobs", spiedAdapter());
+    await screen.findByText("Lumen Harbor Labs", { selector: "strong" });
+    const r = row("Lumen Harbor Labs");
+    expect(within(r).getByText("Interviewing", { selector: ".badge" })).toBeInTheDocument();
+    expect(within(r).getByRole("link", { name: /View application/ })).toHaveAttribute("href", "/applications");
+    expect(within(r).queryByRole("button", { name: /Start application/ })).not.toBeInTheDocument();
+  });
+
+  it("reports a failed start and lets the user try again", async () => {
+    const adapter = spiedAdapter({ startApplicationDraft: async () => { throw new Error("Cannot reach the CareerOps API."); } });
+    renderAt("/jobs", adapter);
+    await screen.findByText("Kestrel Data Co.", { selector: "strong" });
+    await userEvent.click(within(row("Kestrel Data Co.")).getByRole("button", { name: /Start application/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Couldn't start the application for “Python Developer”: Cannot reach/);
+    await waitFor(() => expect(within(row("Kestrel Data Co.")).getByRole("button", { name: /Start application/ })).toBeEnabled());
+    expect(window.location.pathname).toBe("/jobs");
+  });
+
+  it("removing a job with a draft keeps the draft", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const adapter = spiedAdapter();
+    renderAt("/jobs", adapter);
+    await screen.findByText("Quarry Lane Studio", { selector: "strong" });
+    await userEvent.click(within(row("Quarry Lane Studio")).getByRole("button", { name: /Remove from saved/ }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Your application draft is kept"));
+    await waitFor(() => expect(screen.queryByText("Quarry Lane Studio", { selector: "strong" })).not.toBeInTheDocument());
+    const drafts = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    expect(drafts.map((d) => d.job.company)).toEqual(["Quarry Lane Studio"]);
+  });
+});
+
+describe("Application preparation page", () => {
+  it("shows the job information and the ATS apply link, and survives a reload", async () => {
+    const first = createDemoAdapter();
+    const id = await atsDraft(first);
+    // A fresh adapter reads the persisted state, as after a browser refresh or a later visit.
+    renderAt(`/applications/drafts/${id}`, spiedAdapter());
+    expect(await screen.findByRole("heading", { name: "Backend Developer (Python)" })).toBeInTheDocument();
+    expect(screen.getByText("Kestrel Data Co.")).toBeInTheDocument();
+    const facts = screen.getByRole("region", { name: "Job information" });
+    const detail = await first.getApplicationPreparation(id);
+    expect(within(facts).getByText(detail.posting!.employment_type ?? "Not stated")).toBeInTheDocument();
+    const apply = within(screen.getByRole("region", { name: "Employer application" })).getByRole("link", { name: /Open employer application/ });
+    expect(apply).toHaveAttribute("href", detail.posting!.application_url);
+    expect(apply).toHaveAttribute("target", "_blank");
+    expect(apply).toHaveAttribute("rel", "noopener noreferrer");
+    expect(within(facts).getByText("Full job description")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Application documents" })).not.toContainElement(screen.queryByRole("button"));
+    await userEvent.click(apply);
+    expect((await first.getApplicationPreparation(id)).status).toBe("preparing"); // opening the link changes nothing
+    expect(screen.getAllByRole("link", { name: /Back to Saved Jobs/ })[0]).toHaveAttribute("href", "/jobs");
+  });
+
+  it("shows a useful error with retry when the draft can't be loaded", async () => {
+    renderAt("/applications/drafts/missing", spiedAdapter());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load this application draft: Application not found");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to Saved Jobs/ })).toBeInTheDocument();
+  });
+});
+
+describe("employer link choice", () => {
+  const prep = (posting: Partial<DiscoveredJobDetail> | null, posting_url: string | null = null) =>
+    ({ job: { posting_url }, posting: posting && { posting_link: null, application_url: null, ...posting } }) as unknown as ApplicationPreparation;
+
+  it("prefers the ATS apply form, then the employer posting, then any posting, else nothing", () => {
+    expect(employerLink(prep({ provider: "lever", application_url: "https://jobs.lever.co/x/1/apply",
+      posting_link: { url: "https://jobs.lever.co/x/1", kind: "employer", via: "lever" } }))).toEqual(
+      { label: "Open employer application", url: "https://jobs.lever.co/x/1/apply" });
+    expect(employerLink(prep({ provider: "greenhouse", posting_link: { url: "https://boards.greenhouse.io/x/jobs/1", kind: "employer", via: "greenhouse" } }))?.label)
+      .toBe("Open employer job posting");
+    // An aggregator's link is never presented as the employer's application.
+    const viaFeed = employerLink(prep({ provider: "himalayas", application_url: "https://himalayas.app/apply/1",
+      posting_link: { url: "https://himalayas.app/jobs/1", kind: "aggregator", via: "himalayas" } }));
+    expect(viaFeed).toEqual({ label: "Open job posting", url: "https://himalayas.app/jobs/1", note: "Listed via himalayas, not the employer's own site." });
+    expect(employerLink(prep(null, "https://example.com/job"))?.label).toBe("Open job posting");
+    expect(employerLink(prep(null))).toBeNull();
+    expect(employerLink(prep({ provider: "lever", application_url: "javascript:alert(1)" }, "data:text/html,x"))).toBeNull();
+  });
+});
+
+describe("Applications page", () => {
+  it("lists drafts under Preparing, separate from submitted applications", async () => {
+    renderAt("/applications", spiedAdapter());
+    const preparing = await screen.findByRole("region", { name: "Preparing" });
+    expect(within(preparing).getByText("Quarry Lane Studio")).toBeInTheDocument();
+    expect(within(preparing).getByRole("link", { name: /Continue application/ })).toHaveAttribute("href", expect.stringMatching(/^\/applications\/drafts\//));
+    await screen.findByText("Lumen Harbor Labs");
+    const table = screen.getByRole("table");
+    expect(within(table).queryByText("Quarry Lane Studio")).not.toBeInTheDocument();
+  });
+});
+
+describe("demo application drafts", () => {
+  it("never calls the network, is idempotent, and never counts drafts as submitted", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const demo = createDemoAdapter();
+    const jobId = await savedJobId(demo, "Python Developer");
+    const a = await demo.startApplicationDraft(jobId);
+    const b = await demo.startApplicationDraft(jobId);
+    expect([a.created, b.created]).toEqual([true, false]);
+    expect(b.application.id).toBe(a.application.id);
+    expect(a.application).toMatchObject({ status: "preparing", applied_date: null });
+    expect((await demo.listApplications({}, 50, 0)).some((x) => x.status === "preparing")).toBe(false);
+    const lumen = await savedJobId(demo, "Backend Engineer (Python)");
+    await expect(demo.startApplicationDraft(lumen)).rejects.toThrow("already recorded as submitted");
+    await expect(demo.updateApplication(a.application.id, { status: "applied" })).rejects.toThrow("still being prepared");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("live adapter drafts", () => {
+  it("posts to the draft endpoint and reads structured conflict messages", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ detail: { message: "An application for this job is already recorded as submitted.", application_id: "a1" } }), { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(liveAdapter.startApplicationDraft("j 1")).rejects.toThrow("already recorded as submitted");
+    expect(fetch).toHaveBeenCalledWith("/api/jobs/j%201/application-draft", expect.objectContaining({ method: "POST" }));
+    await liveAdapter.getApplicationPreparation("d1").catch(() => undefined);
+    expect(fetch).toHaveBeenLastCalledWith("/api/applications/d1/preparation", expect.anything());
+  });
+});

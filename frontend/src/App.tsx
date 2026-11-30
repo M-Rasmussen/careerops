@@ -1,12 +1,14 @@
 import { BrowserRouter, Route, Routes } from "react-router";
 import { DataContext } from "./api/context";
 import { Layout } from "./components/Layout";
+import { ApplicationPreparationPage } from "./pages/ApplicationPreparationPage";
 import { ApplicationsPage } from "./pages/ApplicationsPage";
 import { CompaniesPage } from "./pages/CompaniesPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { JobsPage } from "./pages/JobsPage";
 import { MatchingPage } from "./pages/MatchingPage";
+import { ProfilePage } from "./pages/ProfilePage";
 import type { DataAdapter } from "./types";
 
 export function App({ adapter }: { adapter: DataAdapter }) {
@@ -20,7 +22,9 @@ export function App({ adapter }: { adapter: DataAdapter }) {
             <Route path="companies" element={<CompaniesPage />} />
             <Route path="jobs" element={<JobsPage />} />
             <Route path="applications" element={<ApplicationsPage />} />
+            <Route path="applications/drafts/:draftId" element={<ApplicationPreparationPage />} />
             <Route path="matching" element={<MatchingPage />} />
+            <Route path="profile" element={<ProfilePage />} />
             <Route path="*" element={<h1>Page not found</h1>} />
           </Route>
         </Routes>

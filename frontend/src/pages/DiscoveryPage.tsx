@@ -18,7 +18,7 @@ const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later
 const EXPERIENCE_LABELS: Record<ExperienceMatch["status"], string> = {
   not_evaluated: "Not evaluated", evaluation_available: "Evaluation available", previously_evaluated: "Previously evaluated",
 };
-const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
+export const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
 const providerLabel = (p: string) => PROVIDER_LABELS[p as JobProvider] ?? p;
 const ATS_PROVIDERS: string[] = ["greenhouse", "lever", "lever_eu", "ashby"];
 const RUN_POLL_MS = 2000;
@@ -45,7 +45,7 @@ function readQuery(p: URLSearchParams): DiscoveredJobQuery {
 }
 
 /** "125,000–150,000 USD per year". Only what the source states; nothing is estimated. */
-function salaryText(j: Pick<DiscoveredJob, "salary_min" | "salary_max" | "salary_currency" | "salary_interval">): string | null {
+export function salaryText(j: Pick<DiscoveredJob, "salary_min" | "salary_max" | "salary_currency" | "salary_interval">): string | null {
   if (j.salary_min === null && j.salary_max === null) return null;
   const range = j.salary_min !== null && j.salary_max !== null && j.salary_min !== j.salary_max
     ? `${j.salary_min.toLocaleString()}–${j.salary_max.toLocaleString()}`

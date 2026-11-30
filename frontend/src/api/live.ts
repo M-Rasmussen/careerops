@@ -4,6 +4,7 @@ import type { ApplicationFilters, CompanyQuery, DataAdapter, DiscoveredJobQuery 
 function errorMessage(status: number, body: unknown): string {
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (typeof detail === "string") return detail;
+  if (typeof (detail as { message?: unknown } | null)?.message === "string") return (detail as { message: string }).message;
   if (Array.isArray(detail)) {
     return detail
       .map((d: { loc?: unknown[]; msg?: string }) => {
@@ -20,7 +21,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   try {
     res = await fetch(path, {
       ...init,
-      headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+      headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
     });
   } catch {
     throw new Error("Cannot reach the CareerOps API. Is the backend running?");
@@ -77,10 +78,28 @@ export const liveAdapter: DataAdapter = {
   listDiscoveredJobs: (q, limit, offset) => json(`/api/discovery/jobs${query(q, { limit, offset })}`),
   getDiscoverySummary: (q) => json(`/api/discovery/jobs/summary${query(q)}`),
   getDiscoveredJob: (id) => json(`/api/discovery/jobs/${encodeURIComponent(id)}`),
+  startApplicationDraft: (jobId) => json(`/api/jobs/${encodeURIComponent(jobId)}/application-draft`, { method: "POST" }),
+  getApplicationPreparation: (id) => json(`/api/applications/${encodeURIComponent(id)}/preparation`),
   unsaveJob: (id) => json(`/api/jobs/${encodeURIComponent(id)}/unsave`, { method: "POST" }),
   reviewDiscoveredJob: (id, review_status) =>
     json(`/api/discovery/jobs/${encodeURIComponent(id)}`, send("PATCH", { review_status })),
   saveDiscoveredJob: (id) => json(`/api/discovery/jobs/${encodeURIComponent(id)}/save`, { method: "POST" }),
+  getApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info`),
+  updateApplicantInfo: (id, update) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info`, send("PATCH", update)),
+  compareApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/compare`),
+  refreshApplicantInfo: (id, req) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/refresh`, send("POST", req)),
+  getApplicantProfile: () => json("/api/applicant-profile"),
+  updateApplicantProfile: (patch) => json("/api/applicant-profile", send("PATCH", patch)),
+  createProfileRecord: (c, body) => json(`/api/applicant-profile/${c}`, send("POST", body)),
+  updateProfileRecord: (c, id, patch) => json(`/api/applicant-profile/${c}/${encodeURIComponent(id)}`, send("PATCH", patch)),
+  deleteProfileRecord: async (c, id) => {
+    await request(`/api/applicant-profile/${c}/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  reorderProfileRecords: (c, ids) => json(`/api/applicant-profile/${c}/order`, send("PUT", { ids })),
+  // The raw file is the request body (type detected by content on the server); it is never stored.
+  previewResume: (file) =>
+    json("/api/applicant-profile/resume/preview", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
+  importResume: (req) => json("/api/applicant-profile/resume/import", send("POST", req)),
   exportApplications: async (filters) => {
     const res = await request(`/api/applications/export.xlsx${query(filters)}`);
     const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");

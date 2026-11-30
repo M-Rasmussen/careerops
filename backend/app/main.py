@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
-from app.api import applications, companies, discovery, health, jobs, matching
+from app.api import applicant_info, applicant_profile, applications, companies, discovery, health, jobs, matching, resume_import
 from app.config import get_discovery_env
 from app.db import SessionLocal
 from app.services.worker import SyncWorker
@@ -25,3 +27,13 @@ app.include_router(applications.router)
 app.include_router(matching.router)
 app.include_router(discovery.router)
 app.include_router(companies.router)
+app.include_router(applicant_profile.router)
+app.include_router(applicant_info.router)
+app.include_router(resume_import.router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    # Same shape as FastAPI's default, minus the submitted values ("input"/"ctx"), which can be personal data.
+    detail = [{"loc": e["loc"], "msg": e["msg"].removeprefix("Value error, "), "type": e["type"]} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail})
