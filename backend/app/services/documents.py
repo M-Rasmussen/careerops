@@ -70,7 +70,7 @@ def download_name(title: str, version_no: int, media_type: str) -> str:
 
 _VERSION_COLUMNS = (DocumentVersion.id, DocumentVersion.document_id, DocumentVersion.version_no, DocumentVersion.original_filename,
                     DocumentFile.media_type, DocumentFile.size_bytes, DocumentVersion.page_count,
-                    DocumentFile.sha256, DocumentVersion.source, DocumentVersion.created_at)
+                    DocumentFile.sha256, DocumentVersion.source, DocumentVersion.copied_from_version_id, DocumentVersion.created_at)
 
 
 def _versions(session: Session, document_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[DocumentVersionRead]]:
@@ -81,7 +81,8 @@ def _versions(session: Session, document_ids: list[uuid.UUID]) -> dict[uuid.UUID
     for r in rows:
         out[r.document_id].append(DocumentVersionRead(
             id=r.id, version_no=r.version_no, original_filename=r.original_filename, media_type=r.media_type,
-            size_bytes=r.size_bytes, page_count=r.page_count, sha256=r.sha256, source=r.source, created_at=r.created_at))
+            size_bytes=r.size_bytes, page_count=r.page_count, sha256=r.sha256, source=r.source,
+            copied_from_version_id=r.copied_from_version_id, created_at=r.created_at))
     return out
 
 
