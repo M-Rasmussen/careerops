@@ -1,11 +1,14 @@
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import applicant_info, applicant_profile, applications, companies, discovery, health, jobs, matching, resume_import
+from app.api import applicant_info, applicant_profile, applications, companies, discovery, documents, health, jobs, matching, resume_import
 from app.config import get_discovery_env
 from app.db import SessionLocal
 from app.services.worker import SyncWorker
@@ -20,7 +23,68 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     worker.stop()
 
 
+# The only names this API answers to: the browser (directly or through the Vite proxy, which keeps its Host), curl and
+# the Docker healthcheck all use these. Any port, since API_PORT / WEB_PORT are configurable.
+TRUSTED_HOST = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]{1,5})?")
+
+
+class TrustedHostMiddleware:
+    """DNS-rebinding protection for every route: a hostile site that points its own domain at 127.0.0.1 still sends its
+    own name in Host, so anything but exactly one localhost Host header is refused before routing. Stricter than
+    Starlette's TrustedHostMiddleware, which only compares the text before the first ':' (accepting "localhost:x@evil")."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            hosts = [value for name, value in scope["headers"] if name == b"host"]
+            if len(hosts) != 1 or not TRUSTED_HOST.fullmatch(hosts[0].decode("latin-1").lower()):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})  # before accept: the server answers 403
+                else:
+                    await JSONResponse({"detail": "Invalid host header"}, status_code=400)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}  # read-only: no GET route changes data
+REQUEST_HEADER = "x-careerops-request"  # every state-changing request must send `X-CareerOps-Request: 1`
+
+
+class CrossSiteRequestMiddleware:
+    """CSRF protection for every state-changing request (any method but GET/HEAD/OPTIONS). Requires:
+    - `X-CareerOps-Request: 1`. A custom header can't be sent by a form or a "simple" cross-site fetch, and a cross-site
+      fetch that adds it needs a CORS preflight this API never approves (no CORS middleware). The main defence, and
+      the only one that also covers browsers that send neither header below.
+    - `Sec-Fetch-Site` absent or `same-origin` (not `same-site`: another localhost port is a different app).
+    - `Origin` absent or exactly this origin (`http://` + Host, which TrustedHostMiddleware has already checked); a
+      `null`, malformed or foreign Origin is refused.
+    Absent Origin / Sec-Fetch-Site (curl, scripts) is accepted only together with the header."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] not in SAFE_METHODS:
+            headers = Headers(scope=scope)
+            origins, fetch_site = headers.getlist("origin"), headers.getlist("sec-fetch-site")
+            if headers.getlist(REQUEST_HEADER) != ["1"]:
+                detail = "Missing or invalid X-CareerOps-Request header. Send `X-CareerOps-Request: 1` with changes."
+            elif fetch_site not in ([], ["same-origin"]) or (
+                    origins and origins != [f"http://{headers.get('host', '').lower()}"]):
+                detail = "Cross-site requests are not allowed."
+            else:
+                detail = None
+            if detail:
+                await JSONResponse({"detail": detail}, status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 app = FastAPI(title="CareerOps API", version="0.6.0", lifespan=lifespan)
+app.add_middleware(CrossSiteRequestMiddleware)
+app.add_middleware(TrustedHostMiddleware)  # added last = runs first: Host is trusted before Origin is compared to it
 app.include_router(health.router)
 app.include_router(jobs.router)
 app.include_router(applications.router)
@@ -30,6 +94,7 @@ app.include_router(companies.router)
 app.include_router(applicant_profile.router)
 app.include_router(applicant_info.router)
 app.include_router(resume_import.router)
+app.include_router(documents.router)
 
 
 @app.exception_handler(RequestValidationError)

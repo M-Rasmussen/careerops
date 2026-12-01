@@ -62,7 +62,7 @@ def main() -> int:
 
     app.dependency_overrides[get_db] = smoke_db
     app.dependency_overrides[get_session_factory] = lambda: factory
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://localhost", headers={"X-CareerOps-Request": "1"}) as client:
         client.put("/api/profile", json={"resume_text": RESUME}).raise_for_status()
         job = client.post("/api/jobs", json={"company": "Fictional Co.", "title": "Backend Engineer"}).json()
         response = client.post("/api/matches", json={"job_id": job["id"], "job_description": JOB_DESCRIPTION})

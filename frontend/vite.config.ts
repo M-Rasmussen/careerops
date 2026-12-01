@@ -8,8 +8,11 @@ const target = process.env.API_PROXY_TARGET ?? "http://127.0.0.1:8001";
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5173, proxy: { "/api": target } },
-  preview: { port: 5173 },
+  // changeOrigin: false keeps the browser's Host header, which the API checks (localhost only: DNS-rebinding protection).
+  // cors: false: Vite's default approves any other localhost origin (e.g. another dev app on :3000), which could then
+  // read CareerOps data through the proxy. The app is same-origin and never needs CORS.
+  server: { port: 5173, cors: false, proxy: { "/api": { target, changeOrigin: false } } },
+  preview: { port: 5173, cors: false },
   test: {
     environment: "jsdom",
     globals: true,

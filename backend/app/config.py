@@ -140,3 +140,16 @@ def get_discovery_env() -> DiscoverySettingsEnv:
 def get_resume_max_bytes() -> int:
     """Largest resume upload accepted for import (RESUME_MAX_BYTES, default 5 MiB)."""
     return _int_env("RESUME_MAX_BYTES", 5 * 1024 * 1024)
+
+
+@dataclass(frozen=True)
+class DocumentSettings:
+    max_bytes: int  # largest accepted document file
+    library_max_bytes: int  # total size of unique stored files (identical files count once)
+
+
+def get_document_settings() -> DocumentSettings:
+    return DocumentSettings(
+        max_bytes=_int_env("DOCUMENT_MAX_BYTES", 5 * 1024 * 1024),
+        library_max_bytes=_int_env("DOCUMENT_LIBRARY_MAX_BYTES", 250 * 1024 * 1024),
+    )

@@ -16,12 +16,18 @@ function errorMessage(status: number, body: unknown): string {
   return `Request failed (HTTP ${status})`;
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+type Init = Omit<RequestInit, "headers"> & { headers?: Record<string, string> };
+
+async function request(path: string, init?: Init): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
       ...init,
-      headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
+      headers: {
+        ...(init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : {})),
+        // The API refuses changes without it (CSRF protection: cross-site pages can't add custom headers).
+        "X-CareerOps-Request": "1",
+      },
     });
   } catch {
     throw new Error("Cannot reach the CareerOps API. Is the backend running?");
@@ -33,8 +39,8 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-const json = async <T>(path: string, init?: RequestInit) => (await request(path, init)).json() as Promise<T>;
-const send = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+const json = async <T>(path: string, init?: Init) => (await request(path, init)).json() as Promise<T>;
+const send = (method: string, body: unknown): Init => ({ method, body: JSON.stringify(body) });
 
 function query(filters: ApplicationFilters | DiscoveredJobQuery | CompanyQuery, extra: Record<string, number> = {}): string {
   // Empty strings and false are "no filter" and are omitted.

@@ -1035,3 +1035,35 @@ class ApplicantInfoRefresh(BaseModel):
     education: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     experience: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     skills: Annotated[list[uuid.UUID], Field(max_length=200)] = Field(default_factory=list)
+
+
+# --- Document library (Stage 2C). Metadata only: file bytes are only ever returned by the download endpoint. ---
+
+DocumentKind = Literal["resume", "cover_letter"]
+
+
+class DocumentVersionRead(BaseModel):
+    id: uuid.UUID
+    version_no: int
+    original_filename: str | None
+    media_type: str
+    size_bytes: int
+    page_count: int | None
+    sha256: str
+    source: str
+    created_at: datetime
+
+
+class DocumentRead(BaseModel):
+    id: uuid.UUID
+    kind: DocumentKind
+    title: str
+    application_id: uuid.UUID | None
+    is_master: bool
+    created_at: datetime
+    updated_at: datetime
+    latest_version: DocumentVersionRead
+
+
+class DocumentDetail(DocumentRead):
+    versions: list[DocumentVersionRead]  # newest first

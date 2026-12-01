@@ -232,7 +232,7 @@ describe("resume import helpers and live endpoints", () => {
     await liveAdapter.previewResume(file);
     await liveAdapter.importResume({ idempotency_key: "k", contact: {}, links: [], education: [], experience: [], skills: [] });
     expect(fetch.mock.calls[0][0]).toBe("/api/applicant-profile/resume/preview");
-    expect(fetch.mock.calls[0][1]).toMatchObject({ method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } });
+    expect(fetch.mock.calls[0][1]).toMatchObject({ method: "POST", body: file, headers: { "Content-Type": "application/octet-stream", "X-CareerOps-Request": "1" } });
     expect(fetch.mock.calls[1][0]).toBe("/api/applicant-profile/resume/import");
     expect(fetch.mock.calls[1][1]).toMatchObject({ method: "POST", headers: { "Content-Type": "application/json" } });
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
