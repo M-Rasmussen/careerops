@@ -56,7 +56,7 @@ On startup the API container runs `alembic upgrade head` before serving, so migr
 | GET | `/api/applications` | Newest `applied_date` first. Filters: `status`, `company` (case-insensitive substring), `applied_from`, `applied_to` (inclusive `YYYY-MM-DD`). `limit` (1–200, default 50), `offset`. Each item includes its `job`. |
 | GET | `/api/applications/{id}` | 404 if not found |
 | PATCH | `/api/applications/{id}` | Partial update of `status`, `applied_date`, `follow_up_date`, `notes`. `job_id` can't change. Send `null` to clear `follow_up_date`/`notes`. |
-| DELETE | `/api/applications/{id}` | 204. The saved job is kept. |
+| DELETE | `/api/applications/{id}` | Deletes a **Preparing draft** (204; the saved job is kept). Submitted applications are a record and can't be deleted (409). A draft that owns documents needs `?documents=delete` or `?documents=keep` (409 otherwise). |
 | GET | `/api/applications/export.xlsx` | Excel download of all applications matching the same filters (no pagination). Columns: Company, Job Title, Application Date, Status, Posting URL, Follow-up Date, Notes. |
 | GET | `/api/ai/status` | Whether an AI provider is configured (provider/model names only; never the key or URL) |
 | GET / PUT | `/api/profile` | Your resume/profile text (`null` until saved). `PUT {"resume_text": ...}` is the only way it changes. |
@@ -257,7 +257,7 @@ Persistence is not a backup: a deleted volume or a corrupted database needs a se
 
 `./scripts/test.sh` runs pytest inside the running API container against a dedicated database, `careerops_test` (`TEST_POSTGRES_DB`). The suite creates that database if it is missing and migrates it with Alembic. Each test runs in a transaction that is rolled back. The suite refuses to run if the test DB name equals the dev DB name, so it never modifies development data.
 
-Coverage: health (OK and DB-down 503); jobs (creation, validation, get/404, listing, pagination, persistence); applications (confirmed-submission requirement, status and date validation, 404/409, partial updates and null handling, delete keeping the job, status/company/date filters, pagination bounds, DB CHECK/FK constraints); Excel export (columns, values, filters, empty export, formula-injection safety); and a check that the migrations match the SQLAlchemy models.
+Coverage: health (OK and DB-down 503); jobs (creation, validation, get/404, listing, pagination, persistence); applications (confirmed-submission requirement, status and date validation, 404/409, partial updates and null handling, submitted applications protected from deletion, status/company/date filters, pagination bounds, DB CHECK/FK constraints); Excel export (columns, values, filters, empty export, formula-injection safety); and a check that the migrations match the SQLAlchemy models.
 
 ## Demo mode
 

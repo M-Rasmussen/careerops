@@ -184,22 +184,23 @@ describe("Applications", () => {
     expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
   });
 
-  it("deletes only after explicit confirmation", async () => {
+  it("offers no Delete action for submitted applications (they are a record; the API refuses)", async () => {
     const adapter = spiedAdapter();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderAt("/applications", adapter);
-    const del = await screen.findByRole("button", { name: /Delete Data Engineer at Cedarline Health/ });
-    await userEvent.click(del);
-    expect(confirm).toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: /Edit Data Engineer at Cedarline Health/ })).toBeInTheDocument();
+    expect(screen.getAllByRole("row").length).toBeGreaterThan(1);
+    expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
     expect(adapter.deleteApplication).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true);
-    await userEvent.click(del);
-    expect(adapter.deleteApplication).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByText("Cedarline Health")).not.toBeInTheDocument());
-    confirm.mockRestore();
   });
 
-  it("returns to the previous page, keeping filters, when a delete empties the current page", async () => {
+  async function changeStatus(row: RegExp, status: string) {
+    await userEvent.click(await screen.findByRole("button", { name: row }));
+    const form = screen.getByRole("form", { name: /Edit application/ });
+    await userEvent.selectOptions(within(form).getByLabelText("Status"), status);
+    await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+  }
+
+  it("returns to the previous page, keeping filters, when an edit empties the current page", async () => {
     const adapter = spiedAdapter();
     // Seed has 2 "applied" rows; 19 more (applied today) make 21, so page 2 holds only the oldest: Cedarline.
     for (let i = 0; i < 19; i++) {
@@ -208,33 +209,29 @@ describe("Applications", () => {
         job_id: job.id, submission_confirmed: true, status: "applied", applied_date: today(), follow_up_date: null, notes: null,
       });
     }
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderAt("/applications", adapter);
     await screen.findByText("Filler 0");
     await userEvent.selectOptions(screen.getByLabelText("Status"), "applied");
     await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
     await userEvent.click(await screen.findByRole("button", { name: "Next" }));
-    await userEvent.click(await screen.findByRole("button", { name: /Delete Data Engineer at Cedarline Health/ }));
+    await changeStatus(/Edit Data Engineer at Cedarline Health/, "interviewing"); // no longer matches the filter
 
     await waitFor(() => expect(screen.getByText("Page 1")).toBeInTheDocument());
     await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(21)); // header + 20
     expect(adapter.listApplications).toHaveBeenLastCalledWith(expect.objectContaining({ status: "applied" }), 21, 0);
     expect(screen.getByLabelText("Status")).toHaveValue("applied");
-    confirm.mockRestore();
   });
 
-  it("stays on page 1 when deleting its last row", async () => {
+  it("stays on page 1 when an edit removes its last row from the filter", async () => {
     const adapter = spiedAdapter();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderAt("/applications", adapter);
     await screen.findByText("Lumen Harbor Labs");
     await userEvent.selectOptions(screen.getByLabelText("Status"), "offer");
     await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
-    await userEvent.click(await screen.findByRole("button", { name: /Delete Software Engineer, Platform at Tidewater Robotics/ }));
+    await changeStatus(/Edit Software Engineer, Platform at Tidewater Robotics/, "interviewing");
     expect(await screen.findByText("No applications match these filters.")).toBeInTheDocument();
     expect(screen.getByText("Page 1")).toBeInTheDocument();
     for (const [, , offset] of vi.mocked(adapter.listApplications).mock.calls) expect(offset).toBeGreaterThanOrEqual(0);
-    confirm.mockRestore();
   });
 
   it("downloads the Excel export using the active filters", async () => {

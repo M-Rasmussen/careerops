@@ -1,9 +1,10 @@
 """Document library operations (Stage 2C): create a library document, add versions, rename, choose the master of each
 kind, delete documents and versions, list, read, download.
 
-Lock order (avoids deadlocks): master advisory lock (master changes only) -> document row -> its application row ->
-versions -> stored files (-> quota advisory lock, uploads only). Deleting bytes frees quota; it never takes the quota
-lock.
+Lock order (avoids deadlocks): master advisory lock (master changes only) -> application row -> document row ->
+versions -> stored files (-> quota advisory lock, uploads only). Changes to a document read its owner without a lock
+first (ownership can only ever be cleared, never set or moved), lock the application, then the document. Deleting bytes
+frees quota; it never takes the quota lock.
 Callers validate the bytes first (document_validation.validate). Titles, filenames and bytes are never logged."""
 
 import hashlib
@@ -30,6 +31,15 @@ class DocumentNotFoundError(Exception):
 
 class DocumentConflictError(Exception):
     """A valid request that conflicts with the document's current state (HTTP 409)."""
+
+
+class DocumentChoiceRequired(Exception):
+    """An application that owns documents is being deleted without saying whether to delete or keep them."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__(f"This application has {count} document{'s' if count != 1 else ''} of its own. Choose whether to "
+                         "delete them with it (documents=delete) or keep them in the document library (documents=keep).")
+        self.count = count
 
 
 MASTER_LOCK = 0x43_4F_44_4F_43_4D  # pg advisory lock key ("CODOCM"): master changes run one at a time
@@ -106,12 +116,18 @@ def _lock(session: Session, document_id: uuid.UUID) -> Document:
     return document
 
 
-def _check_editable(session: Session, document: Document) -> None:
-    """A submitted application's documents never change. Its row is share-locked so it can't be submitted meanwhile."""
-    if document.application_id is not None:
-        status = session.scalar(select(Application.status).where(Application.id == document.application_id).with_for_update(read=True))
-        if status != ApplicationStatus.PREPARING:
-            raise DocumentConflictError("This document belongs to a submitted application and can't be changed.")
+def _lock_for_change(session: Session, document_id: uuid.UUID) -> Document:
+    """Locks the document for a change, its application first (lock order). A submitted application's documents never
+    change: the application is share-locked, so it can't be submitted or deleted meanwhile."""
+    owner = session.scalar(select(Document.application_id).where(Document.id == document_id))
+    status = None
+    if owner is not None:
+        status = session.scalar(select(Application.status).where(Application.id == owner).with_for_update(read=True))
+    document = _lock(session, document_id)
+    # Ownership can only have been cleared meanwhile (detached when its application was deleted): then it's a library one.
+    if document.application_id is not None and status != ApplicationStatus.PREPARING:
+        raise DocumentConflictError("This document belongs to a submitted application and can't be changed.")
+    return document
 
 
 def _check_deletable(document: Document) -> None:
@@ -133,8 +149,7 @@ def add_version(session: Session, document_id: uuid.UUID, *, filename: str | Non
     (document_id, version_no) constraint is the backstop). Bytes identical to the current version are refused; bytes
     of an older version (or another document) are fine and stored once."""
     try:
-        document = _lock(session, document_id)
-        _check_editable(session, document)
+        document = _lock_for_change(session, document_id)
         latest_no, latest_sha = session.execute(
             select(DocumentVersion.version_no, DocumentVersion.file_sha256).where(DocumentVersion.document_id == document_id)
             .order_by(DocumentVersion.version_no.desc()).limit(1)).one()
@@ -160,8 +175,7 @@ def update_document(session: Session, document_id: uuid.UUID, *, title: str | No
     try:
         if is_master is not None:
             session.execute(select(func.pg_advisory_xact_lock(MASTER_LOCK)))
-        document = _lock(session, document_id)
-        _check_editable(session, document)
+        document = _lock_for_change(session, document_id)
         if title is not None:
             document.title = clean_title(title)
         if is_master and not document.is_master:
@@ -235,6 +249,30 @@ def delete_version(session: Session, version_id: uuid.UUID) -> None:
     except Exception:
         session.rollback()
         raise
+
+
+def release_application_documents(session: Session, application_id: uuid.UUID, documents: str | None) -> int:
+    """For deleting an application (the caller holds its row lock and deletes it in the same transaction, which also
+    removes its selections): what happens to the documents it owns. Returns how many it owned.
+    - "delete": its selections, then its documents with their versions, then their bytes nothing else uses.
+    - "keep": detached into the library as ordinary documents (never masters), versions and bytes unchanged.
+    Owning documents and no choice raises DocumentChoiceRequired. Never touches other documents: other applications
+    can only select library documents or their own (database trigger)."""
+    owned = list(session.scalars(select(Document.id).where(Document.application_id == application_id)
+                                 .order_by(Document.id).with_for_update()))
+    if not owned:
+        return 0
+    if documents == "keep":
+        session.execute(update(Document).where(Document.id.in_(owned)).values(application_id=None, is_master=False))
+    elif documents == "delete":
+        hashes = set(session.scalars(select(DocumentVersion.file_sha256).where(DocumentVersion.document_id.in_(owned))))
+        session.execute(delete(ApplicationDocumentSelection).where(ApplicationDocumentSelection.application_id == application_id))
+        session.execute(delete(Document).where(Document.id.in_(owned)))  # versions cascade
+        for sha256 in sorted(hashes):
+            storage.delete_if_unreferenced(session, sha256)  # kept if another version shares them
+    else:
+        raise DocumentChoiceRequired(len(owned))
+    return len(owned)
 
 
 def list_library(session: Session, kind: str | None = None) -> list[DocumentRead]:

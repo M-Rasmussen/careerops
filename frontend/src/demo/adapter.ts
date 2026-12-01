@@ -212,8 +212,10 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return withJob(next);
     },
     async deleteApplication(id) {
-      getApp(id);
-      state = { ...state, apps: state.apps.filter((a) => a.id !== id) };
+      // Like the API: only Preparing drafts can be deleted (with their applicant information); submissions are a record.
+      if (getApp(id).status !== "preparing") throw new Error("Submitted applications are kept as a record and can't be deleted.");
+      const { [id]: _removed, ...applicantInfo } = state.applicantInfo;
+      state = { ...state, apps: state.apps.filter((a) => a.id !== id), applicantInfo };
       commit();
     },
     async getAIStatus() {

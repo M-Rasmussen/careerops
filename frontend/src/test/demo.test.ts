@@ -14,7 +14,10 @@ describe("demo adapter isolation", () => {
     });
     await demo.updateApplication(app.id, { status: "offer" });
     await demo.listApplications({ status: "offer" }, 50, 0);
-    await demo.deleteApplication(app.id);
+    const draftJob = await demo.createJob({ company: "Draft Co", title: "Dev" });
+    const { application: draft } = await demo.startApplicationDraft(draftJob.id);
+    await demo.deleteApplication(draft.id); // a Preparing draft can be deleted
+    await expect(demo.getApplicationPreparation(draft.id)).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();
     expect(demo.mode).toBe("demo");
   });
@@ -37,6 +40,8 @@ describe("demo adapter isolation", () => {
       .rejects.toThrow("already exists");
     await expect(demo.updateApplication(app.id, { follow_up_date: "2000-01-01" })).rejects.toThrow("follow_up_date");
     await expect(demo.createJob({ company: " ", title: "x" })).rejects.toThrow("required");
+    await expect(demo.deleteApplication(app.id)).rejects.toThrow("can't be deleted"); // submissions are a record
+    expect((await demo.listApplications({}, 50, 0)).map((a) => a.id)).toContain(app.id);
   });
 
   it("persists changes in localStorage and Reset restores the seed", async () => {

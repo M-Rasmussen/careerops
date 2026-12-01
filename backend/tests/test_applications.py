@@ -197,14 +197,14 @@ def test_update_missing_application_returns_404(client: TestClient) -> None:
 # --- delete ---------------------------------------------------------------
 
 
-def test_delete_application_keeps_job(client: TestClient) -> None:
+def test_submitted_applications_cannot_be_deleted(client: TestClient) -> None:
     job_id = make_job(client)
     created = make_app(client, job_id)
     response = client.delete(f"/api/applications/{created['id']}")
-    assert response.status_code == 204
-    assert client.get(f"/api/applications/{created['id']}").status_code == 404
+    assert (response.status_code, response.json()["detail"]) == (409, "Submitted applications are kept as a record and can't be deleted.")
+    assert client.get(f"/api/applications/{created['id']}").json() == created
     assert client.get(f"/api/jobs/{job_id}").status_code == 200
-    assert client.delete(f"/api/applications/{created['id']}").status_code == 404
+    assert client.delete(f"/api/applications/{uuid.uuid4()}").status_code == 404
 
 
 # --- list / filter / paginate --------------------------------------------

@@ -218,8 +218,9 @@ def test_existing_drafts_and_profiles_work_alongside_documents(client: TestClien
     job = client.post("/api/jobs", json={"company": "Example Co", "title": "Engineer"}).json()
     app_id = client.post(f"/api/jobs/{job['id']}/application-draft").json()["application"]["id"]
     assert client.get(f"/api/applications/{app_id}/applicant-info").json()["snapshot"]["profile"]["first_name"] == "Jordan"
-    doc(db_session, "resume", uuid.UUID(app_id))
-    # A draft that owns documents can't be deleted by the existing maintenance path either: nothing is deleted.
-    with pytest.raises(IntegrityError):
+    owned = doc(db_session, "resume", uuid.UUID(app_id))
+    db_session.commit()
+    # A draft that owns documents isn't deleted by the maintenance path without an explicit choice (Stage 2C.6A).
+    with pytest.raises(app_service.DraftDeletionRefused):
         app_service.delete_drafts(db_session, [uuid.UUID(app_id)], apply=True)
-    db_session.rollback()
+    assert db_session.get(Application, uuid.UUID(app_id)) is not None and db_session.get(Document, owned.id) is not None
