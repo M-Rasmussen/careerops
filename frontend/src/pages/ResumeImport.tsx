@@ -11,7 +11,7 @@ import type {
   ProfileCollection, ResumeContactSuggestion, ResumeImportRequest, ResumeImportResult, ResumePreview, ResumeRecordSuggestion,
 } from "../types";
 
-export const MAX_RESUME_BYTES = 5 * 1024 * 1024; // matches the API default (RESUME_MAX_BYTES)
+export const MAX_RESUME_BYTES = 5 * 1024 * 1024; // matches the API defaults (RESUME_MAX_BYTES, DOCUMENT_MAX_BYTES)
 const COLLECTIONS: ProfileCollection[] = ["links", "education", "experience", "skills"];
 const TITLES: Record<ProfileCollection, string> = { links: "Professional links", education: "Education", experience: "Employment history", skills: "Skills" };
 const FIELDS: Record<ProfileCollection, Field[]> = { links: LINK_FIELDS, education: EDUCATION_FIELDS, experience: EXPERIENCE_FIELDS, skills: SKILL_FIELDS };
@@ -27,9 +27,9 @@ interface RecordItem { s: ResumeRecordSuggestion; record: Payload; action: Recor
 type Review = { contact: ContactItem[] } & Record<ProfileCollection, RecordItem[]>;
 
 /** Client-side checks before upload; the server checks the content again (type is decided by content, not name). */
-export function resumeFileProblem(file: File): string | null {
+export function resumeFileProblem(file: File, noun = "resume"): string | null {
   const name = file.name.toLowerCase();
-  if (name.endsWith(".doc")) return "Legacy .doc files aren't supported. Save the resume as .docx or PDF.";
+  if (name.endsWith(".doc")) return `Legacy .doc files aren't supported. Save the ${noun} as .docx or PDF.`;
   if (!name.endsWith(".pdf") && !name.endsWith(".docx")) return "Choose a PDF or DOCX file.";
   if (file.size === 0) return "The file is empty.";
   if (file.size > MAX_RESUME_BYTES) return "The file is larger than 5 MB. Choose a smaller PDF or DOCX.";

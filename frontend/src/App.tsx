@@ -6,6 +6,7 @@ import { ApplicationsPage } from "./pages/ApplicationsPage";
 import { CompaniesPage } from "./pages/CompaniesPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
+import { DocumentsPage } from "./pages/DocumentsPage";
 import { JobsPage } from "./pages/JobsPage";
 import { MatchingPage } from "./pages/MatchingPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -23,6 +24,7 @@ export function App({ adapter }: { adapter: DataAdapter }) {
             <Route path="jobs" element={<JobsPage />} />
             <Route path="applications" element={<ApplicationsPage />} />
             <Route path="applications/drafts/:draftId" element={<ApplicationPreparationPage />} />
+            <Route path="documents" element={<DocumentsPage />} />
             <Route path="matching" element={<MatchingPage />} />
             <Route path="profile" element={<ProfilePage />} />
             <Route path="*" element={<h1>Page not found</h1>} />

@@ -21,6 +21,7 @@ export function Layout() {
           <NavLink to="/companies">Company directory</NavLink>
           <NavLink to="/jobs">Saved jobs</NavLink>
           <NavLink to="/applications">Applications</NavLink>
+          <NavLink to="/documents">Documents</NavLink>
           <NavLink to="/matching">AI matching</NavLink>
           <NavLink to="/profile">My profile</NavLink>
         </nav>

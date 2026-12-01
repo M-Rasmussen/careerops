@@ -677,6 +677,37 @@ export interface ApplicantInfoRefresh {
 }
 
 /** One data-access contract shared by the live API and the browser-only demo. */
+// --- Document library (Stage 2C). Metadata only: file bytes come only from downloadDocumentVersion. ---
+export type DocumentKind = "resume" | "cover_letter";
+
+export interface DocumentVersion {
+  id: string;
+  version_no: number;
+  original_filename: string | null;
+  media_type: string;
+  size_bytes: number;
+  page_count: number | null;
+  sha256: string;
+  source: "upload" | "copied" | "generated";
+  copied_from_version_id: string | null;
+  created_at: string;
+}
+
+export interface LibraryDocument {
+  id: string;
+  kind: DocumentKind;
+  title: string;
+  application_id: string | null;
+  is_master: boolean;
+  created_at: string;
+  updated_at: string;
+  latest_version: DocumentVersion;
+}
+
+export interface DocumentDetail extends LibraryDocument {
+  versions: DocumentVersion[]; // newest first
+}
+
 export interface DataAdapter {
   mode: "live" | "demo";
   listJobs(limit: number, offset: number): Promise<Job[]>;
@@ -739,6 +770,21 @@ export interface DataAdapter {
   refreshApplicantInfo(applicationId: string, request: ApplicantInfoRefresh): Promise<ApplicantInfo>;
   /** Reads a PDF/DOCX resume locally and returns suggestions. Changes nothing. */
   previewResume(file: File): Promise<ResumePreview>;
+  /** Library documents (not application copies), newest first. */
+  listDocuments(): Promise<LibraryDocument[]>;
+  getDocument(id: string): Promise<DocumentDetail>;
+  /** A new library document (version 1, never the master). The title and file name travel in headers, never the URL. */
+  uploadDocument(kind: DocumentKind, title: string, file: File): Promise<DocumentDetail>;
+  /** The exact bytes of that version, with the server-provided safe file name. */
+  downloadDocumentVersion(versionId: string): Promise<{ blob: Blob; filename: string }>;
+  /** Rename and/or set or clear the master flag (one master per kind: setting one replaces the previous). */
+  updateDocument(id: string, changes: { title?: string; is_master?: boolean }): Promise<DocumentDetail>;
+  /** The next version of a document (409 if identical to the current version). */
+  uploadDocumentVersion(id: string, file: File): Promise<DocumentDetail>;
+  /** Refused (409) for the master or a document an application has selected. */
+  deleteDocument(id: string): Promise<void>;
+  /** Earlier versions only; refused (409) for the current version or one an application has selected. */
+  deleteDocumentVersion(versionId: string): Promise<void>;
   /** Applies only the confirmed selections, all or nothing. */
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */

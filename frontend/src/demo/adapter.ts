@@ -11,6 +11,7 @@ import { discoveryMethods, seedDiscovery, type DiscoveryState } from "./discover
 import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
 import { resumeMethods } from "./resume";
 import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
+import { demoDocuments } from "./documents";
 
 const KEY = "careerops-demo-v1";
 type StoredApp = Omit<Application, "job">;
@@ -141,6 +142,7 @@ const byApplied = (a: Application, b: Application) =>
 export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications.xlsx"): DataAdapter {
   let state = load();
   const commit = () => save(state);
+  const documents = demoDocuments(); // in memory only: never persisted, and no file bytes at all
   const discovery = discoveryMethods(() => state, (patch) => {
     state = { ...state, ...patch };
     commit();
@@ -286,6 +288,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       commit();
     }),
     ...resumeMethods(() => state.applicant, setApplicant, applicantMethods),
+    ...documents.methods,
     async exportApplications() {
       // shortcut: static pre-generated workbook (ignores filters and demo edits); generate in-browser if it matters.
       const res = await fetch(sampleWorkbookUrl);
@@ -294,6 +297,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     },
     reset() {
       state = seedState();
+      documents.reset();
       commit();
     },
   };

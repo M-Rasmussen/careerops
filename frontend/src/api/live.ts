@@ -40,6 +40,20 @@ async function request(path: string, init?: Init): Promise<Response> {
 }
 
 const json = async <T>(path: string, init?: Init) => (await request(path, init)).json() as Promise<T>;
+
+/** A raw-body document upload (the server detects the type from the content). Names travel in percent-encoded headers,
+ * never the URL, so they never reach the access log. */
+const upload = <T>(path: string, file: File, headers: Record<string, string> = {}) =>
+  json<T>(path, { method: "POST", body: file, headers: {
+    "Content-Type": "application/octet-stream", "X-Document-Filename": encodeURIComponent(file.name), ...headers,
+  } });
+
+/** A file download: the body as a Blob and the server's file name (Content-Disposition), or `fallback`. */
+async function download(path: string, fallback: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await request(path);
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return { blob: await res.blob(), filename: match?.[1] ?? fallback };
+}
 const send = (method: string, body: unknown): Init => ({ method, body: JSON.stringify(body) });
 
 function query(filters: ApplicationFilters | DiscoveredJobQuery | CompanyQuery, extra: Record<string, number> = {}): string {
@@ -106,9 +120,18 @@ export const liveAdapter: DataAdapter = {
   previewResume: (file) =>
     json("/api/applicant-profile/resume/preview", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
   importResume: (req) => json("/api/applicant-profile/resume/import", send("POST", req)),
-  exportApplications: async (filters) => {
-    const res = await request(`/api/applications/export.xlsx${query(filters)}`);
-    const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
-    return { blob: await res.blob(), filename: match?.[1] ?? "applications.xlsx" };
+  exportApplications: (filters) => download(`/api/applications/export.xlsx${query(filters)}`, "applications.xlsx"),
+  listDocuments: () => json("/api/documents"),
+  getDocument: (id) => json(`/api/documents/${encodeURIComponent(id)}`),
+  uploadDocument: (kind, title, file) =>
+    upload(`/api/documents?kind=${encodeURIComponent(kind)}`, file, { "X-Document-Title": encodeURIComponent(title) }),
+  downloadDocumentVersion: (versionId) => download(`/api/documents/versions/${encodeURIComponent(versionId)}/content`, "document"),
+  updateDocument: (id, changes) => json(`/api/documents/${encodeURIComponent(id)}`, send("PATCH", changes)), // title in the body
+  uploadDocumentVersion: (id, file) => upload(`/api/documents/${encodeURIComponent(id)}/versions`, file),
+  deleteDocument: async (id) => {
+    await request(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  deleteDocumentVersion: async (versionId) => {
+    await request(`/api/documents/versions/${encodeURIComponent(versionId)}`, { method: "DELETE" });
   },
 };
