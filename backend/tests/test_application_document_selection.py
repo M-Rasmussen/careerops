@@ -139,6 +139,7 @@ def _fixture(engine: Engine) -> dict[str, Any]:
 
 def _cleanup(engine: Engine, f: dict[str, Any]) -> None:
     with Session(engine) as s:
+        s.execute(delete(ApplicationDocumentSelection).where(ApplicationDocumentSelection.application_id == f["app"]))
         s.execute(delete(Document).where(Document.application_id == f["app"]))  # copies (owned documents) block it
         s.execute(delete(Application).where(Application.id == f["app"]))  # selections cascade
         s.execute(delete(Job).where(Job.id == f["job"]))

@@ -708,6 +708,21 @@ export interface DocumentDetail extends LibraryDocument {
   versions: DocumentVersion[]; // newest first
 }
 
+/** The exact version an application intends to use (not proof of what an employer received). */
+export interface ApplicationDocumentSelection {
+  kind: DocumentKind;
+  selected_at: string;
+  version: DocumentVersion; // pinned: newer versions of the document never replace it
+  document: LibraryDocument; // its latest_version shows whether a newer one exists
+}
+
+export interface ApplicationDocuments {
+  application_id: string;
+  editable: boolean; // Preparing only; a submitted application's selections never change
+  selections: ApplicationDocumentSelection[];
+  own_documents: LibraryDocument[]; // copies owned by this application
+}
+
 export interface DataAdapter {
   mode: "live" | "demo";
   listJobs(limit: number, offset: number): Promise<Job[]>;
@@ -785,6 +800,16 @@ export interface DataAdapter {
   deleteDocument(id: string): Promise<void>;
   /** Earlier versions only; refused (409) for the current version or one an application has selected. */
   deleteDocumentVersion(versionId: string): Promise<void>;
+  getApplicationDocuments(applicationId: string): Promise<ApplicationDocuments>;
+  /** Selects an exact version (of a library document or this application's own) for a Preparing application. */
+  selectApplicationDocument(applicationId: string, kind: DocumentKind, versionId: string): Promise<ApplicationDocuments>;
+  /** Clears that selection; the document itself is untouched. */
+  clearApplicationDocument(applicationId: string, kind: DocumentKind): Promise<void>;
+  /** A new document owned by this Preparing application whose version 1 copies an exact library version (same bytes,
+   * provenance in copied_from_version_id). Never selected automatically; the library document is unchanged. */
+  copyApplicationDocument(applicationId: string, sourceVersionId: string): Promise<DocumentDetail>;
+  /** Deletes one of this Preparing application's own copies with all its versions (409 while it's selected). */
+  deleteApplicationDocument(applicationId: string, documentId: string): Promise<void>;
   /** Applies only the confirmed selections, all or nothing. */
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */

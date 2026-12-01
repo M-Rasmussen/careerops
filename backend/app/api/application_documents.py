@@ -1,5 +1,5 @@
 """An application's documents (/api/applications/{id}/documents): copy a library version into the application
-(2C.6B.2) and choose which exact resume and cover-letter versions it intends to use (2C.6B.1). Metadata only; bytes
+(2C.6B.2), delete such a copy (2C.9B.2) and choose which exact resume and cover-letter versions it intends to use (2C.6B.1). Metadata only; bytes
 download from /api/documents; further versions of a copy upload through /api/documents/{id}/versions."""
 
 import uuid
@@ -55,3 +55,10 @@ def select_version(application_id: uuid.UUID, kind: DocumentKind, payload: Docum
 def clear_selection(application_id: uuid.UUID, kind: DocumentKind, session: Session = Depends(get_db)) -> None:
     """Clears the selection of that kind (Preparing only). The document itself is never deleted."""
     _call(lambda: service.clear_selection(session, application_id, kind))
+
+
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_owned_document(application_id: uuid.UUID, document_id: uuid.UUID, session: Session = Depends(get_db)) -> None:
+    """Deletes one of this Preparing application's own copies with all its versions. 409 for a library document, a
+    submitted application, or a selected copy (clear or change the selection first); 404 if it isn't this application's."""
+    _call(lambda: service.delete_owned(session, application_id, document_id))

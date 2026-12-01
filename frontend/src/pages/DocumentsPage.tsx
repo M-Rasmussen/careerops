@@ -6,17 +6,17 @@ import { formatTimestamp } from "../dates";
 import { resumeFileProblem } from "./ResumeImport";
 import type { DocumentKind, DocumentVersion, LibraryDocument } from "../types";
 
-const KIND_LABELS: Record<DocumentKind, string> = { resume: "Resume", cover_letter: "Cover letter" };
+export const KIND_LABELS: Record<DocumentKind, string> = { resume: "Resume", cover_letter: "Cover letter" };
 const SOURCE_LABELS: Record<DocumentVersion["source"], string> = { upload: "Uploaded", copied: "Copied", generated: "Generated" };
 const FORMATS: Record<string, string> = {
   "application/pdf": "PDF",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX",
 };
-const format = (v: DocumentVersion) => FORMATS[v.media_type] ?? v.media_type;
+export const format = (v: DocumentVersion) => FORMATS[v.media_type] ?? v.media_type;
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** Saves the exact version requested (by its id), under the file name the server chose. */
-function useDownload() {
+export function useDownload() {
   const data = useData();
   const [error, setError] = useState<string | null>(null);
   async function download(v: DocumentVersion) {

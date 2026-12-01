@@ -134,4 +134,15 @@ export const liveAdapter: DataAdapter = {
   deleteDocumentVersion: async (versionId) => {
     await request(`/api/documents/versions/${encodeURIComponent(versionId)}`, { method: "DELETE" });
   },
+  getApplicationDocuments: (id) => json(`/api/applications/${encodeURIComponent(id)}/documents`),
+  selectApplicationDocument: (id, kind, versionId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, send("PUT", { version_id: versionId })),
+  copyApplicationDocument: (id, sourceVersionId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/documents`, send("POST", { source_version_id: sourceVersionId })),
+  deleteApplicationDocument: async (id, documentId) => {
+    await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
+  },
+  clearApplicationDocument: async (id, kind) => {
+    await request(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, { method: "DELETE" });
+  },
 };

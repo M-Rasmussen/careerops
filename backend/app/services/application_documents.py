@@ -10,13 +10,14 @@ transaction per change; any failure rolls everything back."""
 
 import uuid
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Application, ApplicationDocumentSelection, ApplicationStatus, Document, DocumentVersion
 from app.schemas import ApplicationDocuments, ApplicationDocumentSelectionRead, DocumentDetail, DocumentRead
+from app.services import document_storage as storage
 from app.services.documents import DocumentConflictError, DocumentNotFoundError, _read, _versions, get_document
 
 
@@ -128,6 +129,35 @@ def clear_selection(session: Session, application_id: uuid.UUID, kind: str) -> N
         session.execute(delete(ApplicationDocumentSelection).where(
             ApplicationDocumentSelection.application_id == application_id, ApplicationDocumentSelection.kind == kind))
         session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+
+def delete_owned(session: Session, application_id: uuid.UUID, document_id: uuid.UUID) -> None:
+    """Deletes one of this Preparing application's own documents (a copy) with all its versions, and the stored bytes no
+    other version uses, in one transaction. Refused: library documents (409; they're managed on the Documents page),
+    another application's document (404), a submitted application (409), or a copy whose version is selected (409:
+    clear or change the selection first; it's never cleared automatically).
+    Locks: application FOR UPDATE (blocks submission, selection and copy changes of this application), then the
+    document FOR UPDATE (version uploads hold the application share-locked first, so they finish before or after)."""
+    try:
+        _lock_preparing(session, application_id)
+        document = session.scalar(select(Document).where(Document.id == document_id).with_for_update())
+        if document is not None and document.application_id is None:
+            raise DocumentConflictError("This is a library document; delete it on the Documents page.")
+        if document is None or document.application_id != application_id:
+            raise DocumentNotFoundError("Document not found")
+        if session.scalar(select(exists().where(ApplicationDocumentSelection.document_id == document_id))):
+            raise DocumentConflictError("This copy is selected for this application. Clear or change the selection first.")
+        hashes = set(session.scalars(select(DocumentVersion.file_sha256).where(DocumentVersion.document_id == document_id)))
+        session.execute(delete(Document).where(Document.id == document_id))  # versions cascade
+        for sha256 in sorted(hashes):
+            storage.delete_if_unreferenced(session, sha256)  # kept while the library source (or anything else) uses them
+        session.commit()
+    except IntegrityError:  # a reference created by a path that bypassed the locks: nothing deleted
+        session.rollback()
+        raise DocumentConflictError("This copy is in use. Nothing was deleted.") from None
     except Exception:
         session.rollback()
         raise

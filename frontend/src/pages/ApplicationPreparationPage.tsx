@@ -1,6 +1,7 @@
 import { Link, useParams } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
+import { ApplicationDocumentsSection } from "./ApplicationDocumentsSection";
 import { ErrorBox, ExternalLink, Loading, StatusBadge, safeExternalUrl } from "../components/ui";
 import { formatTimestamp } from "../dates";
 import type { ApplicationPreparation } from "../types";
@@ -97,10 +98,7 @@ export function ApplicationPreparationPage() {
 
       <ApplicantInfoSection applicationId={prep.id} />
 
-      <section className="card" aria-labelledby="docs-h">
-        <h2 id="docs-h">Application documents</h2>
-        <p className="muted">Resume and cover-letter management will appear here in a later stage. There's nothing to do here yet.</p>
-      </section>
+      <ApplicationDocumentsSection applicationId={prep.id} />
 
       <nav className="actions" aria-label="Application navigation">
         {back}

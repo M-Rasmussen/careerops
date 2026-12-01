@@ -142,7 +142,8 @@ const byApplied = (a: Application, b: Application) =>
 export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications.xlsx"): DataAdapter {
   let state = load();
   const commit = () => save(state);
-  const documents = demoDocuments(); // in memory only: never persisted, and no file bytes at all
+  // In memory only: never persisted, and no file bytes at all. Selections need each application's current status.
+  const documents = demoDocuments((id) => state.apps.find((a) => a.id === id)?.status);
   const discovery = discoveryMethods(() => state, (patch) => {
     state = { ...state, ...patch };
     commit();
@@ -218,6 +219,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       if (getApp(id).status !== "preparing") throw new Error("Submitted applications are kept as a record and can't be deleted.");
       const { [id]: _removed, ...applicantInfo } = state.applicantInfo;
       state = { ...state, apps: state.apps.filter((a) => a.id !== id), applicantInfo };
+      documents.forget(id); // its copies and selections go with it (in memory)
       commit();
     },
     async getAIStatus() {

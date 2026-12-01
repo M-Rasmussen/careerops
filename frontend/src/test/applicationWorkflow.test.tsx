@@ -110,7 +110,9 @@ describe("Application preparation page", () => {
     expect(apply).toHaveAttribute("target", "_blank");
     expect(apply).toHaveAttribute("rel", "noopener noreferrer");
     expect(within(facts).getByText("Full job description")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Application documents" })).not.toContainElement(screen.queryByRole("button"));
+    const docs = screen.getByRole("region", { name: "Application documents" });
+    expect(await within(docs).findByText("No resume selected.")).toBeInTheDocument(); // nothing is chosen automatically
+    expect(within(docs).getByText("No cover letter selected.")).toBeInTheDocument();
     await userEvent.click(apply);
     expect((await first.getApplicationPreparation(id)).status).toBe("preparing"); // opening the link changes nothing
     expect(screen.getAllByRole("link", { name: /Back to Saved Jobs/ })[0]).toHaveAttribute("href", "/jobs");
