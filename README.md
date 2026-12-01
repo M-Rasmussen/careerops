@@ -249,9 +249,11 @@ curl -s http://127.0.0.1:8000/api/jobs     # the job is still listed
 
 Persistence is not a backup: a deleted volume or a corrupted database needs a separate copy.
 
-- `./scripts/backup.sh` writes `backups/careerops_<UTC timestamp>.dump` (`pg_dump` custom format). `backups/` is git-ignored. Copy dumps somewhere off the machine for real protection.
-- `./scripts/restore.sh <dump> <scratch_db>` restores into a **separate** database (created if missing). Use this to check that a backup is good without touching live data.
-- `./scripts/restore.sh <dump>` restores into the **live** database. You must type the database name to confirm. The script stops the API during the restore and starts it again afterwards.
+- `./scripts/backup.sh` writes `backups/careerops_<UTC timestamp>.dump` (`pg_dump` custom format) with **everything, including Document Library file bytes** (they're stored in PostgreSQL). The dump is written as `*.partial`, checked to read back, then renamed; a failed backup leaves nothing. Dumps are created readable by you only (mode 600) because they contain personal data. `backups/` is git-ignored. A dump on the same disk doesn't protect against disk loss: copy dumps somewhere off the machine.
+- `./scripts/restore.sh <dump> <scratch_db>` restores into a **new** database (it refuses an existing one, so e.g. `careerops_test` can't be overwritten, and refuses system databases). Use this to check that a backup is good without touching live data.
+- `./scripts/restore.sh <dump>` restores into the **live** database. You must type the database name to confirm. The script stops the API during the restore and always starts it again afterwards.
+- Every restore first checks the archive is readable and then runs as a single transaction: if it fails, the target is left exactly as it was (a new scratch database is dropped again).
+- `./scripts/verify_backup.sh` proves the round trip with synthetic data only: it fills a scratch database (document versions, a master, an application copy, selections, a submitted application, deduplicated files), backs it up and restores it with the two scripts above into a second scratch database, then compares every document, version, file (bytes re-hashed), selection, constraint and trigger, downloads every version, and checks the restored library still works and enforces its rules. Both scratch databases (`careerops_backupcheck_*`) and the dump are always removed; development and test data are never touched.
 
 ## Tests
 
