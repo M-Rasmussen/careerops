@@ -1067,3 +1067,12 @@ class DocumentRead(BaseModel):
 
 class DocumentDetail(DocumentRead):
     versions: list[DocumentVersionRead]  # newest first
+
+
+class DocumentUpdate(BaseModel):
+    """Rename and/or set or clear the master flag. Omitted = unchanged; explicit null is rejected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Annotated[RequiredStr, Field(max_length=200)] = None  # type: ignore[assignment]
+    is_master: bool = None  # type: ignore[assignment]

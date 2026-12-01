@@ -1,15 +1,22 @@
-"""Document library operations (Stage 2C): create a library document from validated bytes, list, read, download.
+"""Document library operations (Stage 2C): create a library document, add versions, rename, choose the master of each
+kind, delete documents and versions, list, read, download.
+
+Lock order (avoids deadlocks): master advisory lock (master changes only) -> document row -> its application row ->
+versions -> stored files (-> quota advisory lock, uploads only). Deleting bytes frees quota; it never takes the quota
+lock.
 Callers validate the bytes first (document_validation.validate). Titles, filenames and bytes are never logged."""
 
+import hashlib
 import re
 import unicodedata
 import uuid
 from pathlib import PurePosixPath
 
-from sqlalchemy import select
+from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Document, DocumentFile, DocumentVersion
+from app.models import Application, ApplicationDocumentSelection, ApplicationStatus, Document, DocumentFile, DocumentVersion
 from app.schemas import DocumentDetail, DocumentRead, DocumentVersionRead
 from app.services import document_storage as storage
 from app.services.document_validation import ValidatedDocument
@@ -19,6 +26,13 @@ EXTENSIONS = {"application/pdf": "pdf", "application/vnd.openxmlformats-officedo
 
 class DocumentNotFoundError(Exception):
     pass
+
+
+class DocumentConflictError(Exception):
+    """A valid request that conflicts with the document's current state (HTTP 409)."""
+
+
+MASTER_LOCK = 0x43_4F_44_4F_43_4D  # pg advisory lock key ("CODOCM"): master changes run one at a time
 
 
 def clean_title(title: str) -> str:
@@ -83,6 +97,144 @@ def create_document(session: Session, *, kind: str, title: str, filename: str | 
         session.rollback()
         raise
     return get_document(session, document.id)
+
+
+def _lock(session: Session, document_id: uuid.UUID) -> Document:
+    document = session.scalar(select(Document).where(Document.id == document_id).with_for_update())
+    if document is None:
+        raise DocumentNotFoundError
+    return document
+
+
+def _check_editable(session: Session, document: Document) -> None:
+    """A submitted application's documents never change. Its row is share-locked so it can't be submitted meanwhile."""
+    if document.application_id is not None:
+        status = session.scalar(select(Application.status).where(Application.id == document.application_id).with_for_update(read=True))
+        if status != ApplicationStatus.PREPARING:
+            raise DocumentConflictError("This document belongs to a submitted application and can't be changed.")
+
+
+def _check_deletable(document: Document) -> None:
+    if document.application_id is not None:  # their lifecycle comes with application documents (Stage 2C.6)
+        raise DocumentConflictError("This document belongs to an application and can't be deleted here.")
+
+
+def _selected(session: Session, condition: object) -> bool:
+    return bool(session.scalar(select(exists().where(condition))))
+
+
+IN_USE = "An application has selected {}. Nothing was deleted."
+
+
+def add_version(session: Session, document_id: uuid.UUID, *, filename: str | None, data: bytes,
+                validated: ValidatedDocument, library_limit: int) -> DocumentDetail:
+    """Adds the next version (bytes within the quota + the version row) in one transaction; earlier versions are never
+    changed. The document row lock makes concurrent uploads to one document take numbers one after another (the unique
+    (document_id, version_no) constraint is the backstop). Bytes identical to the current version are refused; bytes
+    of an older version (or another document) are fine and stored once."""
+    try:
+        document = _lock(session, document_id)
+        _check_editable(session, document)
+        latest_no, latest_sha = session.execute(
+            select(DocumentVersion.version_no, DocumentVersion.file_sha256).where(DocumentVersion.document_id == document_id)
+            .order_by(DocumentVersion.version_no.desc()).limit(1)).one()
+        if hashlib.sha256(data).hexdigest() == latest_sha:
+            raise DocumentConflictError("This file is identical to the current version.")
+        stored = storage.store_within_quota(session, data, validated.media_type, library_limit)
+        session.add(DocumentVersion(id=uuid.uuid4(), document_id=document.id, version_no=latest_no + 1,
+                                    file_sha256=stored.sha256, original_filename=clean_filename(filename),
+                                    page_count=validated.page_count, source="upload"))
+        document.updated_at = func.now()
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return get_document(session, document_id)
+
+
+def update_document(session: Session, document_id: uuid.UUID, *, title: str | None = None,
+                    is_master: bool | None = None) -> DocumentDetail:
+    """Renames and/or sets or clears the master flag, in one transaction. Making a document the master replaces the
+    previous master of its kind (which keeps all its versions). Master changes are serialized by an advisory lock taken
+    before any row lock, so two of them can't both pass and trip the one-master-per-kind index (still the backstop)."""
+    try:
+        if is_master is not None:
+            session.execute(select(func.pg_advisory_xact_lock(MASTER_LOCK)))
+        document = _lock(session, document_id)
+        _check_editable(session, document)
+        if title is not None:
+            document.title = clean_title(title)
+        if is_master and not document.is_master:
+            if document.application_id is not None:
+                raise DocumentConflictError("Only library documents can be the master; this one belongs to an application.")
+            session.execute(update(Document).where(Document.kind == document.kind, Document.is_master, Document.id != document.id)
+                            .values(is_master=False))
+            document.is_master = True
+        elif is_master is False:
+            document.is_master = False
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise DocumentConflictError("The master changed at the same time. Try again.") from None
+    except Exception:
+        session.rollback()
+        raise
+    return get_document(session, document_id)
+
+
+def delete_document(session: Session, document_id: uuid.UUID) -> None:
+    """Deletes a library document with all its versions, and the stored bytes no other version uses, in one transaction.
+    Refused (409, nothing changed) for the master (clear it first), a document an application has selected, or an
+    application's own document. Other unused stored files are left alone (purge_unreferenced is a separate job)."""
+    try:
+        document = _lock(session, document_id)
+        _check_deletable(document)
+        if document.is_master:
+            raise DocumentConflictError("This is the master document. Clear it as master first.")
+        if _selected(session, ApplicationDocumentSelection.document_id == document_id):
+            raise DocumentConflictError(IN_USE.format("this document"))
+        hashes = set(session.scalars(select(DocumentVersion.file_sha256).where(DocumentVersion.document_id == document_id)))
+        session.execute(delete(Document).where(Document.id == document_id))  # versions cascade
+        for sha256 in hashes:
+            storage.delete_if_unreferenced(session, sha256)  # kept if another version shares them
+        session.commit()
+    except IntegrityError:  # a selection created at the same moment (foreign key): nothing deleted
+        session.rollback()
+        raise DocumentConflictError(IN_USE.format("this document")) from None
+    except Exception:
+        session.rollback()
+        raise
+
+
+def delete_version(session: Session, version_id: uuid.UUID) -> None:
+    """Deletes one earlier version of a library document, and its bytes if nothing else uses them.
+    Policy: the current (highest-numbered) version can't be deleted: upload a newer one first, or delete the document.
+    So a document always keeps a version, and version numbers never go down, so they're never reused."""
+    try:
+        document_id = session.scalar(select(DocumentVersion.document_id).where(DocumentVersion.id == version_id))
+        if document_id is None:
+            raise DocumentNotFoundError
+        document = _lock(session, document_id)  # document first, as uploads do
+        _check_deletable(document)
+        row = session.execute(select(DocumentVersion.version_no, DocumentVersion.file_sha256)
+                              .where(DocumentVersion.id == version_id)).first()
+        if row is None:  # deleted while waiting for the lock
+            raise DocumentNotFoundError
+        latest = session.scalar(select(func.max(DocumentVersion.version_no)).where(DocumentVersion.document_id == document_id))
+        if row.version_no == latest:
+            raise DocumentConflictError("The current version can't be deleted. Upload a newer version first, or delete the document.")
+        if _selected(session, ApplicationDocumentSelection.version_id == version_id):
+            raise DocumentConflictError(IN_USE.format("this version"))
+        session.execute(delete(DocumentVersion).where(DocumentVersion.id == version_id))
+        storage.delete_if_unreferenced(session, row.file_sha256)
+        document.updated_at = func.now()
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise DocumentConflictError(IN_USE.format("this version")) from None
+    except Exception:
+        session.rollback()
+        raise
 
 
 def list_library(session: Session, kind: str | None = None) -> list[DocumentRead]:
