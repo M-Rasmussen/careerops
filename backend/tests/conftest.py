@@ -95,6 +95,7 @@ def client(db_session: Session, connection: Connection) -> Iterator[TestClient]:
     # Short-lived sessions (used around LLM calls) share the same rolled-back connection.
     app.dependency_overrides[get_session_factory] = lambda: lambda: _session(connection)
     app.dependency_overrides[get_run_executor] = lambda: drain_runs
-    with TestClient(app) as test_client:
+    # A legitimate local client: localhost Host (others are refused) and the header every change needs (CSRF protection).
+    with TestClient(app, base_url="http://localhost", headers={"X-CareerOps-Request": "1"}) as test_client:
         yield test_client
     app.dependency_overrides.clear()

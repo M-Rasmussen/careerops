@@ -9,6 +9,7 @@ from app.db import get_db
 from app.models import Application, ApplicationStatus
 from app.schemas import ApplicationCreate, ApplicationPreparation, ApplicationRead, ApplicationUpdate
 from app.services import applications as service
+from app.services.documents import DocumentChoiceRequired
 from app.services.excel import applications_to_xlsx
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -114,5 +115,15 @@ def update_application(
 
 
 @router.delete("/{application_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_application(application_id: uuid.UUID, session: Session = Depends(get_db)) -> None:
-    service.delete_application(session, _get_or_404(session, application_id))
+def delete_application(application_id: uuid.UUID, documents: service.DocumentChoice | None = None,
+                       session: Session = Depends(get_db)) -> None:
+    """Deletes a Preparing draft (409 for a submitted application, which is always kept). `documents` (required only if
+    the draft owns documents, otherwise 409): "delete" deletes them with it; "keep" keeps them in the document library.
+    Library documents it merely selected are never touched."""
+    try:
+        service.delete_application(session, _get_or_404(session, application_id), documents)
+    except DocumentChoiceRequired as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    except service.SubmittedApplicationProtected:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Submitted applications are kept as a record and can't be deleted.") from None

@@ -1035,3 +1035,73 @@ class ApplicantInfoRefresh(BaseModel):
     education: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     experience: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     skills: Annotated[list[uuid.UUID], Field(max_length=200)] = Field(default_factory=list)
+
+
+# --- Document library (Stage 2C). Metadata only: file bytes are only ever returned by the download endpoint. ---
+
+DocumentKind = Literal["resume", "cover_letter"]
+
+
+class DocumentVersionRead(BaseModel):
+    id: uuid.UUID
+    version_no: int
+    original_filename: str | None
+    media_type: str
+    size_bytes: int
+    page_count: int | None
+    sha256: str
+    source: str
+    copied_from_version_id: uuid.UUID | None = None  # provenance of a copy (cleared if that source version is deleted)
+    created_at: datetime
+
+
+class DocumentRead(BaseModel):
+    id: uuid.UUID
+    kind: DocumentKind
+    title: str
+    application_id: uuid.UUID | None
+    is_master: bool
+    created_at: datetime
+    updated_at: datetime
+    latest_version: DocumentVersionRead
+
+
+class DocumentDetail(DocumentRead):
+    versions: list[DocumentVersionRead]  # newest first
+
+
+class DocumentUpdate(BaseModel):
+    """Rename and/or set or clear the master flag. Omitted = unchanged; explicit null is rejected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Annotated[RequiredStr, Field(max_length=200)] = None  # type: ignore[assignment]
+    is_master: bool = None  # type: ignore[assignment]
+
+
+class DocumentCopyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_version_id: uuid.UUID
+
+
+class DocumentSelectionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: uuid.UUID
+
+
+class ApplicationDocumentSelectionRead(BaseModel):
+    """The exact version an application intends to use for one kind (not proof of what an employer received)."""
+
+    kind: DocumentKind
+    selected_at: datetime
+    version: DocumentVersionRead  # the selected version; document.latest_version shows whether a newer one exists
+    document: DocumentRead
+
+
+class ApplicationDocuments(BaseModel):
+    application_id: uuid.UUID
+    editable: bool  # Preparing drafts only; a submitted application's selections never change
+    selections: list[ApplicationDocumentSelectionRead]  # at most one per kind
+    own_documents: list[DocumentRead]  # documents owned by this application (may or may not be selected)

@@ -182,21 +182,10 @@ export function ApplicationsPage() {
   );
 }
 
+// Submitted applications are a record: they can be edited but not deleted (the API refuses with 409).
 function ApplicationRow({ app, onChanged }: { app: Application; onChanged: () => void }) {
-  const data = useData();
   const [editing, setEditing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const label = `${app.job.title} at ${app.job.company}`;
-
-  async function remove() {
-    if (!window.confirm(`Delete the application for ${label}? The saved job is kept. This cannot be undone.`)) return;
-    try {
-      await data.deleteApplication(app.id);
-      onChanged();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
 
   if (editing) {
     return (
@@ -218,8 +207,6 @@ function ApplicationRow({ app, onChanged }: { app: Application; onChanged: () =>
       <td data-label="Notes" className="notes">{app.notes ?? "—"}</td>
       <td className="row-actions">
         <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit<span className="sr-only"> {label}</span></button>
-        <button type="button" className="btn btn-small btn-danger" onClick={remove}>Delete<span className="sr-only"> {label}</span></button>
-        {error && <ErrorBox message={error} />}
       </td>
     </tr>
   );

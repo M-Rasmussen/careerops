@@ -26,7 +26,7 @@ def test_health_returns_503_when_database_unreachable() -> None:
 
     app.dependency_overrides[get_db] = broken_db
     try:
-        response = TestClient(app).get("/health")
+        response = TestClient(app, base_url="http://127.0.0.1:8000").get("/health")
     finally:
         app.dependency_overrides.clear()
         bad_engine.dispose()

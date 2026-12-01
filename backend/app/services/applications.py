@@ -3,6 +3,7 @@ a user-confirmed submission. Drafts never count as submitted: listings and expor
 
 import uuid
 from datetime import date, datetime, timezone
+from typing import Literal
 
 from sqlalchemy import Select, select
 from sqlalchemy.dialects.postgresql import insert
@@ -13,6 +14,7 @@ from app.models import Application, ApplicationStatus, DiscoveredJob, Job
 from app.schemas import ApplicationCreate, ApplicationPreparation, ApplicationUpdate
 from app.services.applicant_info import ensure_snapshot
 from app.services.discovery import ATS_PROVIDERS, job_detail
+from app.services.documents import DocumentChoiceRequired, release_application_documents
 from app.services.job_insights import required_experience
 
 PREPARING = ApplicationStatus.PREPARING.value
@@ -100,9 +102,29 @@ def update_application(
     return application
 
 
-def delete_application(session: Session, application: Application) -> None:
-    session.delete(application)
-    session.commit()
+DocumentChoice = Literal["delete", "keep"]
+
+
+class SubmittedApplicationProtected(Exception):
+    pass
+
+
+def delete_application(session: Session, application: Application, documents: DocumentChoice | None = None) -> None:
+    """Deletes a Preparing draft, and deletes or keeps (`documents`) the documents it owns, in one transaction.
+    Submitted applications are never deleted (SubmittedApplicationProtected): the status is read under the row lock, so
+    a concurrent submission either commits first (and is seen) or waits for the deletion. A draft that owns documents
+    and gets no choice raises documents.DocumentChoiceRequired. Either refusal changes nothing."""
+    try:
+        status = session.scalar(select(Application.status).where(Application.id == application.id)
+                                .with_for_update(of=Application))  # lock order: application first
+        if status != PREPARING:
+            raise SubmittedApplicationProtected
+        release_application_documents(session, application.id, documents)
+        session.delete(application)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
 
 
 def filtered_applications(
@@ -188,11 +210,14 @@ class DraftDeletionRefused(Exception):
     """Nothing was deleted: an id isn't an existing Preparing draft."""
 
 
-def delete_drafts(session: Session, ids: list[uuid.UUID], apply: bool) -> list[dict[str, str]]:
+def delete_drafts(session: Session, ids: list[uuid.UUID], apply: bool,
+                  documents: DocumentChoice | None = None) -> list[dict[str, str]]:
     """Maintenance: deletes exactly the given Preparing drafts in one transaction, or nothing at all if any id is
-    missing or not a draft (submitted applications can never be removed this way). Jobs stay saved; nothing
-    references a draft except its own applicant information, which goes with it. Dry run unless `apply`."""
-    rows = {a.id: a for a in session.scalars(select(Application).where(Application.id.in_(ids)).with_for_update(of=Application))}
+    missing or not a draft (submitted applications can never be removed this way). Jobs stay saved; a draft's applicant
+    information and document selections go with it, and its own documents are deleted or kept per `documents` (required
+    if any draft owns documents). Dry run unless `apply`."""
+    rows = {a.id: a for a in session.scalars(select(Application).where(Application.id.in_(ids))
+                                             .order_by(Application.id).with_for_update(of=Application))}
     missing = [str(i) for i in ids if i not in rows]
     submitted = [str(i) for i, a in rows.items() if a.status != PREPARING]
     if missing or submitted:
@@ -200,8 +225,17 @@ def delete_drafts(session: Session, ids: list[uuid.UUID], apply: bool) -> list[d
         raise DraftDeletionRefused(f"Refused; nothing deleted. Not found: {missing or 'none'}. Not drafts: {submitted or 'none'}.")
     report = [{"id": str(a.id), "status": a.status, "job_id": str(a.job_id), "company": a.job.company, "title": a.job.title}
               for a in rows.values()]
-    for a in rows.values():
-        session.delete(a)
+    try:
+        for a, line in zip(rows.values(), report):
+            line["documents"] = str(release_application_documents(session, a.id, documents))
+            session.delete(a)
+    except DocumentChoiceRequired:
+        session.rollback()
+        raise DraftDeletionRefused("Refused; nothing deleted. A draft owns documents: pass --documents delete or "
+                                   "--documents keep.") from None
+    except Exception:
+        session.rollback()
+        raise
     if apply:
         session.commit()
     else:

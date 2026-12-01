@@ -16,12 +16,18 @@ function errorMessage(status: number, body: unknown): string {
   return `Request failed (HTTP ${status})`;
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+type Init = Omit<RequestInit, "headers"> & { headers?: Record<string, string> };
+
+async function request(path: string, init?: Init): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
       ...init,
-      headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
+      headers: {
+        ...(init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : {})),
+        // The API refuses changes without it (CSRF protection: cross-site pages can't add custom headers).
+        "X-CareerOps-Request": "1",
+      },
     });
   } catch {
     throw new Error("Cannot reach the CareerOps API. Is the backend running?");
@@ -33,8 +39,22 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-const json = async <T>(path: string, init?: RequestInit) => (await request(path, init)).json() as Promise<T>;
-const send = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
+const json = async <T>(path: string, init?: Init) => (await request(path, init)).json() as Promise<T>;
+
+/** A raw-body document upload (the server detects the type from the content). Names travel in percent-encoded headers,
+ * never the URL, so they never reach the access log. */
+const upload = <T>(path: string, file: File, headers: Record<string, string> = {}) =>
+  json<T>(path, { method: "POST", body: file, headers: {
+    "Content-Type": "application/octet-stream", "X-Document-Filename": encodeURIComponent(file.name), ...headers,
+  } });
+
+/** A file download: the body as a Blob and the server's file name (Content-Disposition), or `fallback`. */
+async function download(path: string, fallback: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await request(path);
+  const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
+  return { blob: await res.blob(), filename: match?.[1] ?? fallback };
+}
+const send = (method: string, body: unknown): Init => ({ method, body: JSON.stringify(body) });
 
 function query(filters: ApplicationFilters | DiscoveredJobQuery | CompanyQuery, extra: Record<string, number> = {}): string {
   // Empty strings and false are "no filter" and are omitted.
@@ -100,9 +120,29 @@ export const liveAdapter: DataAdapter = {
   previewResume: (file) =>
     json("/api/applicant-profile/resume/preview", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
   importResume: (req) => json("/api/applicant-profile/resume/import", send("POST", req)),
-  exportApplications: async (filters) => {
-    const res = await request(`/api/applications/export.xlsx${query(filters)}`);
-    const match = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "");
-    return { blob: await res.blob(), filename: match?.[1] ?? "applications.xlsx" };
+  exportApplications: (filters) => download(`/api/applications/export.xlsx${query(filters)}`, "applications.xlsx"),
+  listDocuments: () => json("/api/documents"),
+  getDocument: (id) => json(`/api/documents/${encodeURIComponent(id)}`),
+  uploadDocument: (kind, title, file) =>
+    upload(`/api/documents?kind=${encodeURIComponent(kind)}`, file, { "X-Document-Title": encodeURIComponent(title) }),
+  downloadDocumentVersion: (versionId) => download(`/api/documents/versions/${encodeURIComponent(versionId)}/content`, "document"),
+  updateDocument: (id, changes) => json(`/api/documents/${encodeURIComponent(id)}`, send("PATCH", changes)), // title in the body
+  uploadDocumentVersion: (id, file) => upload(`/api/documents/${encodeURIComponent(id)}/versions`, file),
+  deleteDocument: async (id) => {
+    await request(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  deleteDocumentVersion: async (versionId) => {
+    await request(`/api/documents/versions/${encodeURIComponent(versionId)}`, { method: "DELETE" });
+  },
+  getApplicationDocuments: (id) => json(`/api/applications/${encodeURIComponent(id)}/documents`),
+  selectApplicationDocument: (id, kind, versionId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, send("PUT", { version_id: versionId })),
+  copyApplicationDocument: (id, sourceVersionId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/documents`, send("POST", { source_version_id: sourceVersionId })),
+  deleteApplicationDocument: async (id, documentId) => {
+    await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
+  },
+  clearApplicationDocument: async (id, kind) => {
+    await request(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, { method: "DELETE" });
   },
 };

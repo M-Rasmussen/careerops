@@ -23,6 +23,19 @@ describe("live API adapter", () => {
     await expect(liveAdapter.createApplication({} as never)).rejects.toThrow("An application for this job already exists");
   });
 
+  it("sends the header the API requires for changes (CSRF protection) on every request", async () => {
+    const fetch = reply(200, {});
+    vi.stubGlobal("fetch", fetch);
+    await liveAdapter.startDiscoveryRun();
+    await liveAdapter.deleteApplication("a1");
+    await liveAdapter.updateApplication("a1", { notes: "x" });
+    await liveAdapter.listJobs(1, 0);
+    for (const [, init] of fetch.mock.calls as unknown as [string, RequestInit][]) {
+      expect(init.headers).toMatchObject({ "X-CareerOps-Request": "1" });
+    }
+    expect((fetch.mock.calls as unknown as [string, RequestInit][])[2][1].headers).toMatchObject({ "Content-Type": "application/json" });
+  });
+
   it("reports an unreachable backend", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
     await expect(liveAdapter.listJobs(50, 0)).rejects.toThrow("Cannot reach the CareerOps API");

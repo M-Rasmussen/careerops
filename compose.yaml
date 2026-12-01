@@ -55,6 +55,9 @@ services:
       JSEARCH_CACHE_HOURS: ${JSEARCH_CACHE_HOURS:-24}
       # Resume import (Stage 2A.1): largest accepted upload in bytes. Files are parsed locally and never stored.
       RESUME_MAX_BYTES: ${RESUME_MAX_BYTES:-5242880}
+      # Document library (Stage 2C): largest document file, and total size of unique stored files, in bytes.
+      DOCUMENT_MAX_BYTES: ${DOCUMENT_MAX_BYTES:-5242880}
+      DOCUMENT_LIBRARY_MAX_BYTES: ${DOCUMENT_LIBRARY_MAX_BYTES:-262144000}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:

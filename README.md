@@ -56,7 +56,7 @@ On startup the API container runs `alembic upgrade head` before serving, so migr
 | GET | `/api/applications` | Newest `applied_date` first. Filters: `status`, `company` (case-insensitive substring), `applied_from`, `applied_to` (inclusive `YYYY-MM-DD`). `limit` (1–200, default 50), `offset`. Each item includes its `job`. |
 | GET | `/api/applications/{id}` | 404 if not found |
 | PATCH | `/api/applications/{id}` | Partial update of `status`, `applied_date`, `follow_up_date`, `notes`. `job_id` can't change. Send `null` to clear `follow_up_date`/`notes`. |
-| DELETE | `/api/applications/{id}` | 204. The saved job is kept. |
+| DELETE | `/api/applications/{id}` | Deletes a **Preparing draft** (204; the saved job is kept). Submitted applications are a record and can't be deleted (409). A draft that owns documents needs `?documents=delete` or `?documents=keep` (409 otherwise). |
 | GET | `/api/applications/export.xlsx` | Excel download of all applications matching the same filters (no pagination). Columns: Company, Job Title, Application Date, Status, Posting URL, Follow-up Date, Notes. |
 | GET | `/api/ai/status` | Whether an AI provider is configured (provider/model names only; never the key or URL) |
 | GET / PUT | `/api/profile` | Your resume/profile text (`null` until saved). `PUT {"resume_text": ...}` is the only way it changes. |
@@ -83,13 +83,15 @@ A saved job is a lead, **not** a submitted application. Saving a job never creat
 
 Statuses: `applied`, `interviewing`, `offer`, `rejected`, `withdrawn`. Rules: `applied_date` can't be in the future (one day of slack for time zones), and `follow_up_date` can't be before `applied_date`. Both rules are also enforced by database CHECK constraints. Errors use FastAPI's standard `{"detail": ...}` body: 404 not found, 409 conflict, 422 validation.
 
+**Every request that changes something (POST, PUT, PATCH, DELETE) must send `X-CareerOps-Request: 1`**, and is refused with 403 without it, from another site (`Origin` / `Sec-Fetch-Site`), or with a `null` or malformed Origin. Only `localhost` / `127.0.0.1` Host names are accepted (400 otherwise). This blocks cross-site and DNS-rebinding attacks from web pages; the React app and the examples below send the header. (The `/docs` "Try it out" button doesn't, so it is read-only.)
+
 Timestamps are UTC ISO-8601; `applied_date`/`follow_up_date` are calendar dates (`YYYY-MM-DD`). Full interactive docs are at `/docs`.
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/jobs -H 'Content-Type: application/json' \
+curl -X POST http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
   -d '{"company":"Example Corp","title":"Backend Engineer","posting_url":"https://example.com/jobs/1"}'
 curl http://127.0.0.1:8000/api/jobs
-curl -X POST http://127.0.0.1:8000/api/applications -H 'Content-Type: application/json' \
+curl -X POST http://127.0.0.1:8000/api/applications -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
   -d '{"job_id":"<job id>","submission_confirmed":true,"applied_date":"2026-11-20"}'
 curl -o applications.xlsx 'http://127.0.0.1:8000/api/applications/export.xlsx?status=interviewing'
 ```
@@ -237,7 +239,7 @@ Containers use `restart: unless-stopped`, so after a reboot they come back once 
 
 ```bash
 ./scripts/start.sh
-curl -s -X POST http://127.0.0.1:8000/api/jobs -H 'Content-Type: application/json' \
+curl -s -X POST http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
   -d '{"company":"Persistence Check","title":"Test"}'
 docker compose stop && docker compose up -d --wait
 curl -s http://127.0.0.1:8000/api/jobs     # the job is still listed
@@ -247,15 +249,17 @@ curl -s http://127.0.0.1:8000/api/jobs     # the job is still listed
 
 Persistence is not a backup: a deleted volume or a corrupted database needs a separate copy.
 
-- `./scripts/backup.sh` writes `backups/careerops_<UTC timestamp>.dump` (`pg_dump` custom format). `backups/` is git-ignored. Copy dumps somewhere off the machine for real protection.
-- `./scripts/restore.sh <dump> <scratch_db>` restores into a **separate** database (created if missing). Use this to check that a backup is good without touching live data.
-- `./scripts/restore.sh <dump>` restores into the **live** database. You must type the database name to confirm. The script stops the API during the restore and starts it again afterwards.
+- `./scripts/backup.sh` writes `backups/careerops_<UTC timestamp>.dump` (`pg_dump` custom format) with **everything, including Document Library file bytes** (they're stored in PostgreSQL). The dump is written as `*.partial`, checked to read back, then renamed; a failed backup leaves nothing. Dumps are created readable by you only (mode 600) because they contain personal data. `backups/` is git-ignored. A dump on the same disk doesn't protect against disk loss: copy dumps somewhere off the machine.
+- `./scripts/restore.sh <dump> <scratch_db>` restores into a **new** database (it refuses an existing one, so e.g. `careerops_test` can't be overwritten, and refuses system databases). Use this to check that a backup is good without touching live data.
+- `./scripts/restore.sh <dump>` restores into the **live** database. You must type the database name to confirm. The script stops the API during the restore and always starts it again afterwards.
+- Every restore first checks the archive is readable and then runs as a single transaction: if it fails, the target is left exactly as it was (a new scratch database is dropped again).
+- `./scripts/verify_backup.sh` proves the round trip with synthetic data only: it fills a scratch database (document versions, a master, an application copy, selections, a submitted application, deduplicated files), backs it up and restores it with the two scripts above into a second scratch database, then compares every document, version, file (bytes re-hashed), selection, constraint and trigger, downloads every version, and checks the restored library still works and enforces its rules. Both scratch databases (`careerops_backupcheck_*`) and the dump are always removed; development and test data are never touched.
 
 ## Tests
 
 `./scripts/test.sh` runs pytest inside the running API container against a dedicated database, `careerops_test` (`TEST_POSTGRES_DB`). The suite creates that database if it is missing and migrates it with Alembic. Each test runs in a transaction that is rolled back. The suite refuses to run if the test DB name equals the dev DB name, so it never modifies development data.
 
-Coverage: health (OK and DB-down 503); jobs (creation, validation, get/404, listing, pagination, persistence); applications (confirmed-submission requirement, status and date validation, 404/409, partial updates and null handling, delete keeping the job, status/company/date filters, pagination bounds, DB CHECK/FK constraints); Excel export (columns, values, filters, empty export, formula-injection safety); and a check that the migrations match the SQLAlchemy models.
+Coverage: health (OK and DB-down 503); jobs (creation, validation, get/404, listing, pagination, persistence); applications (confirmed-submission requirement, status and date validation, 404/409, partial updates and null handling, submitted applications protected from deletion, status/company/date filters, pagination bounds, DB CHECK/FK constraints); Excel export (columns, values, filters, empty export, formula-injection safety); and a check that the migrations match the SQLAlchemy models.
 
 ## Demo mode
 

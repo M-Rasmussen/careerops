@@ -6,7 +6,10 @@ from datetime import date, datetime
 
 from typing import Any
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text,
+    UniqueConstraint, func, text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -688,3 +691,104 @@ class ApplicationApplicantInfo(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (CheckConstraint("version >= 1", name="ck_application_applicant_info_version"),)
+
+
+# --- Document library (Stage 2C) ---
+# File bytes live in document_files (content-addressed by SHA-256, immutable, never listed); documents and
+# document_versions are the listable metadata. A document is either a library document (application_id NULL; at most
+# one master per kind) or belongs to one application. Applications select an exact, immutable version per kind.
+# Invariants (enforced by constraints and the triggers in migration 0017):
+# - a selection's document has the selection's kind (composite foreign key);
+# - an application may select only library documents or its own documents;
+# - a document never moves to a different application (it can only be detached to the library);
+# - a version's document, number, file, source and creation time never change;
+# - a selected version, its document, and stored bytes still in use can't be deleted;
+# - an application that still owns documents can't be deleted (the deletion service must delete or detach them first).
+
+DOCUMENT_KINDS = ("resume", "cover_letter")
+DOCUMENT_MEDIA_TYPES = ("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+VERSION_SOURCES = ("upload", "copied", "generated")  # "generated" is reserved for AI drafts (Stage 2D)
+
+
+class DocumentFile(Base):
+    __tablename__ = "document_files"
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)  # loaded only when asked for (document_storage.read)
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    media_type: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("sha256 = encode(sha256(content), 'hex')", name="ck_document_files_sha256"),
+        CheckConstraint("size_bytes > 0 AND size_bytes = octet_length(content)", name="ck_document_files_size"),
+        CheckConstraint(f"media_type IN {DOCUMENT_MEDIA_TYPES}", name="ck_document_files_media_type"),
+    )
+
+
+class Document(Base):
+    __tablename__ = "documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(200))
+    # RESTRICT: deleting an application never removes or silently moves its documents; the caller decides.
+    application_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applications.id", ondelete="RESTRICT"))
+    is_master: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint(f"kind IN {DOCUMENT_KINDS}", name="ck_documents_kind"),
+        CheckConstraint("length(btrim(title)) > 0", name="ck_documents_title"),
+        CheckConstraint("NOT is_master OR application_id IS NULL", name="ck_documents_master_in_library"),
+        UniqueConstraint("id", "kind", name="uq_documents_id_kind"),  # target of the selections' kind check
+        Index("uq_documents_one_master_per_kind", "kind", unique=True, postgresql_where=text("is_master")),
+        Index("ix_documents_application_id", "application_id"),
+    )
+
+
+class DocumentVersion(Base):
+    __tablename__ = "document_versions"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"))
+    version_no: Mapped[int] = mapped_column(Integer)
+    file_sha256: Mapped[str] = mapped_column(ForeignKey("document_files.sha256", ondelete="RESTRICT"))
+    original_filename: Mapped[str | None] = mapped_column(String(255))  # display only, never a path
+    page_count: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(20))
+    copied_from_version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_versions.id", ondelete="SET NULL"))
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("version_no >= 1", name="ck_document_versions_number"),
+        CheckConstraint(f"source IN {VERSION_SOURCES}", name="ck_document_versions_source"),
+        CheckConstraint("page_count IS NULL OR page_count >= 1", name="ck_document_versions_pages"),
+        UniqueConstraint("document_id", "version_no", name="uq_document_versions_number"),
+        UniqueConstraint("id", "document_id", name="uq_document_versions_id_document"),  # target of the selections' FK
+        Index("ix_document_versions_file", "file_sha256"),
+    )
+
+
+class ApplicationDocumentSelection(Base):
+    """The exact version an application will use, per kind."""
+
+    __tablename__ = "application_document_selections"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    document_id: Mapped[uuid.UUID] = mapped_column()
+    version_id: Mapped[uuid.UUID] = mapped_column()
+    selected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        # The version belongs to the document, and the document has the selection's kind. RESTRICT: selected versions
+        # and their documents can't be deleted.
+        ForeignKeyConstraint(["version_id", "document_id"], ["document_versions.id", "document_versions.document_id"],
+                             name="fk_selection_version", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["document_id", "kind"], ["documents.id", "documents.kind"],
+                             name="fk_selection_document_kind", ondelete="RESTRICT"),
+        Index("ix_application_document_selections_version", "version_id"),
+    )
