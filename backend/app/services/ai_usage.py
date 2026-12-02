@@ -237,11 +237,13 @@ def metered_completion(
     factory: Callable[[], Session], settings: GenerationSettings, model_id: str, messages: list[dict[str, Any]], *,
     kind: str, response_format: dict[str, Any] | None = None, operation_id: uuid.UUID | None = None,
     job_id: uuid.UUID | None = None, catalog: pricing.PriceCatalog | None = None,
-    provider: ModelProvider | None = None, now: datetime | None = None,
+    provider: ModelProvider | None = None, now: datetime | None = None, validate: Callable[[Any], Any] | None = None,
 ) -> MeteredReply:
     """One budgeted model call with an allowlisted model. Raises UsageError subclasses (refused before any call),
     pricing.PricingUnavailableError, or ProviderError (after accounting for it). No automatic retry or fallback: a
-    repair call is a new metered_completion with the same operation_id, so the whole operation stays within the cap."""
+    repair call is a new metered_completion with the same operation_id, so the whole operation stays within the cap.
+    `validate(data)` checks the parsed JSON (e.g. Pydantic model_validate) and its result becomes `data`; a ValueError
+    (incl. ValidationError) fails the run as "invalid_response" without echoing the output."""
     model = settings.find(model_id)
     if model is None:
         raise ModelNotAllowedError("This model isn't one of the configured generation models.")
@@ -267,6 +269,12 @@ def metered_completion(
     try:
         reply = client.complete(messages, response_format=response_format, extra=extra)
         data = _parse_structured(reply) if response_format is not None else None
+        if validate is not None:
+            try:
+                data = validate(data)
+            except ValueError:
+                raise ProviderError("invalid_response", "The model's output didn't match the expected structure",
+                                    reply=reply) from None
     except ProviderError as exc:
         settle(factory, run_id, reply=exc.reply or reply, error=exc)
         raise
