@@ -2,7 +2,7 @@
 // profile in the browser. No file is read or uploaded and no network request is made. The comparison and import
 // follow the API's rules: never match on employer or school name alone, skip exact duplicates, all or nothing.
 import type {
-  ApplicantProfile, DataAdapter, ProfileCollection, ProfileRecord, ResumeContactField, ResumeImportRequest,
+  ApplicantProfile, DataAdapter, ImportedCollection, ProfileRecord, ResumeContactField, ResumeImportRequest,
   ResumeImportResult, ResumePreview, ResumeRecordSuggestion, SuggestionStatus,
 } from "../types";
 
@@ -10,7 +10,7 @@ type ProfileMethods = Pick<DataAdapter, "getApplicantProfile" | "updateApplicant
 type Methods = Pick<DataAdapter, "previewResume" | "importResume">;
 type Rec = Record<string, unknown>;
 
-const COLLECTIONS: ProfileCollection[] = ["links", "education", "experience", "skills"];
+const COLLECTIONS: ImportedCollection[] = ["links", "education", "experience", "skills"];
 const TOP = "Top of resume";
 
 export const SAMPLE_RESUME_TEXT = `Jordan Sample
@@ -35,7 +35,7 @@ Fictional Hackathon, first place (2019)`;
 const contact = (field: ResumeContactField, value: string, evidence: string, status: SuggestionStatus = "found", notes: string[] = []) =>
   ({ field, value, evidence, section: TOP, status, notes });
 
-function record(c: ProfileCollection, i: number, value: Rec, evidence: string, section: string, status: SuggestionStatus = "found", notes: string[] = []) {
+function record(c: ImportedCollection, i: number, value: Rec, evidence: string, section: string, status: SuggestionStatus = "found", notes: string[] = []) {
   return { key: `${c}-${i}`, record: value, evidence, section, status, notes };
 }
 
@@ -96,14 +96,14 @@ const linkKey = (url: unknown) => {
 };
 const empty = (v: unknown) => v == null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
-export function duplicateKey(c: ProfileCollection, r: Rec): string {
+export function duplicateKey(c: ImportedCollection, r: Rec): string {
   if (c === "links") return linkKey(r.url);
   if (c === "skills") return String(r.name).trim().toLowerCase();
   if (c === "education") return [norm(r.institution), norm(r.degree), norm(r.field_of_study), r.end_year ?? ""].join("|");
   return [norm(r.employer), norm(r.title), r.start_year ?? "", r.start_month ?? ""].join("|");
 }
 
-function probablySame(c: ProfileCollection, s: Rec, r: Rec): boolean {
+function probablySame(c: ImportedCollection, s: Rec, r: Rec): boolean {
   if (c === "links") return linkKey(s.url) === linkKey(r.url) || (["linkedin", "github"].includes(String(s.kind)) && s.kind === r.kind);
   if (c === "skills") return String(s.name).trim().toLowerCase() === String(r.name).toLowerCase();
   const both = (f: string) => !empty(s[f]) && !empty(r[f]) && norm(s[f]) === norm(r[f]);
@@ -119,7 +119,7 @@ function identical(s: Rec, r: Rec): boolean {
   });
 }
 
-function summary(c: ProfileCollection, r: Rec): string {
+function summary(c: ImportedCollection, r: Rec): string {
   if (c === "links") return String(r.url);
   if (c === "skills") return `${r.name} (${r.category})`;
   if (c === "education") return [r.institution, r.degree, r.field_of_study, r.end_year].filter(Boolean).join(", ");
@@ -127,7 +127,7 @@ function summary(c: ProfileCollection, r: Rec): string {
 }
 
 export function samplePreview(profile: ApplicantProfile): ResumePreview {
-  const records = (c: ProfileCollection): ResumeRecordSuggestion[] => SAMPLE[c].map((s) => {
+  const records = (c: ImportedCollection): ResumeRecordSuggestion[] => SAMPLE[c].map((s) => {
     const same = (profile[c] as ProfileRecord[]).find((r) => probablySame(c, s.record, r as unknown as Rec));
     const match = same ? { id: same.id, summary: summary(c, same as unknown as Rec), identical: identical(s.record, same as unknown as Rec) } : null;
     return { ...s, record: { ...s.record }, match };
@@ -149,7 +149,7 @@ export function samplePreview(profile: ApplicantProfile): ResumePreview {
 }
 
 /** Update keeps saved values the import leaves empty; dates (with the "current" flag) move together. */
-function mergePatch(c: ProfileCollection, record: Rec): Rec {
+function mergePatch(c: ImportedCollection, record: Rec): Rec {
   const flag = c === "education" ? "currently_attending" : c === "experience" ? "is_current" : null;
   const dateKeys = flag ? ["start_year", "start_month", "end_year", "end_month", flag] : [];
   const dated = dateKeys.some((k) => !empty(record[k]));

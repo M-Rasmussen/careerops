@@ -645,6 +645,32 @@ class ApplicantExperience(_Timestamps, Base):
     )
 
 
+class ApplicantProject(_Timestamps, Base):
+    """One project. `technologies` are those used on this project (attributable evidence); dates are optional."""
+
+    __tablename__ = "applicant_projects"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str | None] = mapped_column(String(200))  # role or context
+    url: Mapped[str | None] = mapped_column(String(2048))
+    start_year: Mapped[int | None] = mapped_column(Integer)
+    start_month: Mapped[int | None] = mapped_column(Integer)
+    end_year: Mapped[int | None] = mapped_column(Integer)
+    end_month: Mapped[int | None] = mapped_column(Integer)
+    is_ongoing: Mapped[bool] = mapped_column(Boolean, default=False)
+    description: Mapped[str | None] = mapped_column(Text)  # what it does and accomplishments, multiline
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+
+    __table_args__ = (
+        *_date_checks("applicant_projects"),
+        CheckConstraint("NOT is_ongoing OR end_year IS NULL", name="ck_applicant_projects_ongoing_open"),
+        Index("ix_applicant_projects_profile", "profile_id"),
+    )
+
+
 class ApplicantSkill(_Timestamps, Base):
     __tablename__ = "applicant_skills"
 
@@ -678,8 +704,9 @@ class ApplicantProfileImport(Base):
 
 class ApplicationApplicantInfo(Base):
     """Application-specific copy of the Applicant Profile (Stage 2B), one per application, created with the draft.
-    `snapshot` follows schemas.ApplicantSnapshot (schema_version 1). Independent of the master profile: editing one
-    never changes the other. `version` increases on every save (optimistic concurrency)."""
+    `snapshot` follows schemas.ApplicantSnapshot (schema_version 2; stored version-1 snapshots have no projects).
+    Independent of the master profile: editing one never changes the other. `version` increases on every save
+    (optimistic concurrency)."""
 
     __tablename__ = "application_applicant_info"
 

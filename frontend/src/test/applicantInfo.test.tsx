@@ -226,7 +226,7 @@ describe("demo applicant information", () => {
     await demo.updateApplicantProfile({ city: "Riverton" });
     const diff = await demo.compareApplicantInfo(application.id);
     expect(diff.fields).toEqual([{ field: "city", application: "Lakeside", profile: "Riverton" }]);
-    const refreshed = await demo.refreshApplicantInfo(application.id, { version: edited.version, fields: ["city"], links: [], education: [], experience: [], skills: [] });
+    const refreshed = await demo.refreshApplicantInfo(application.id, { version: edited.version, fields: ["city"], links: [], education: [], experience: [], skills: [], projects: [] });
     expect(refreshed.snapshot.profile.city).toBe("Riverton");
 
     await demo.createApplication({ job_id: job.id, status: "applied", applied_date: "2026-11-30", submission_confirmed: true } as never);
@@ -243,7 +243,7 @@ describe("live applicant-info endpoints", () => {
     await liveAdapter.getApplicantInfo("a 1");
     await liveAdapter.updateApplicantInfo("a1", { version: 3, profile: { city: "X" } });
     await liveAdapter.compareApplicantInfo("a1");
-    await liveAdapter.refreshApplicantInfo("a1", { version: 3, fields: [], links: [], education: [], experience: [], skills: [] });
+    await liveAdapter.refreshApplicantInfo("a1", { version: 3, fields: [], links: [], education: [], experience: [], skills: [], projects: [] });
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     expect(fetch.mock.calls.map((c) => [c[0], c[1]?.method])).toEqual([
       ["/api/applications/a%201/applicant-info", undefined], ["/api/applications/a1/applicant-info", "PATCH"],

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.schemas import (
     ApplicantEducationUpdate, ApplicantExperienceUpdate, ApplicantLinkUpdate, ApplicantProfileRead,
-    ApplicantProfileUpdate, ApplicantSkillUpdate, RecordOrder,
+    ApplicantProfileUpdate, ApplicantProjectUpdate, ApplicantSkillUpdate, RecordOrder,
 )
 from app.services import applicant_profile as service
 
@@ -73,5 +73,6 @@ def _register(name: str, update: type[BaseModel]) -> None:
 
 
 for _name, _update in (("links", ApplicantLinkUpdate), ("education", ApplicantEducationUpdate),
-                       ("experience", ApplicantExperienceUpdate), ("skills", ApplicantSkillUpdate)):
+                       ("experience", ApplicantExperienceUpdate), ("skills", ApplicantSkillUpdate),
+                       ("projects", ApplicantProjectUpdate)):
     _register(_name, _update)

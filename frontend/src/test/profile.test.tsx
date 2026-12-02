@@ -15,7 +15,7 @@ function emptyProfile(): ApplicantProfile {
     first_name: null, middle_name: null, last_name: null, preferred_name: null, email: null, phone: null, street_address: null,
     city: null, region: null, postal_code: null, country: null, work_authorized_us: null, requires_sponsorship: null,
     willing_to_relocate: null, preferred_workplace: null, preferred_employment_type: null, earliest_start_date: null,
-    notice_period: null, desired_compensation: null, preferred_locations: [], updated_at: null, links: [], education: [], experience: [], skills: [],
+    notice_period: null, desired_compensation: null, preferred_locations: [], updated_at: null, links: [], education: [], experience: [], skills: [], projects: [],
   };
   return { ...fields, completeness: profileCompleteness(fields) };
 }

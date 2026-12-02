@@ -12,7 +12,7 @@ type Methods = Pick<DataAdapter, "getApplicantInfo" | "updateApplicantInfo" | "c
 type Rec = Record<string, unknown>;
 interface Store { applicant: ApplicantState; applicantInfo: Record<string, StoredInfo>; apps: { id: string; status: string }[] }
 
-const SECTIONS: ProfileCollection[] = ["links", "education", "experience", "skills"];
+const SECTIONS: ProfileCollection[] = ["links", "education", "experience", "skills", "projects"];
 const META = new Set(["id", "source_id", "created_at", "updated_at", "position"]);
 /** A record's content with sorted keys, so two copies compare equal by JSON. */
 const content = (r: object): Rec =>
@@ -30,7 +30,10 @@ function masterRecords(a: ApplicantState, c: ProfileCollection): ProfileRecord[]
 function snapshotFrom(a: ApplicantState): ApplicantSnapshot {
   const { updated_at: _u, ...profile } = a.fields;
   const copy = (c: ProfileCollection) => masterRecords(a, c).map((r) => ({ ...content(r), id: crypto.randomUUID(), source_id: r.id }));
-  return { schema_version: 1, profile, links: copy("links"), education: copy("education"), experience: copy("experience"), skills: copy("skills") } as ApplicantSnapshot;
+  return {
+    schema_version: 2, profile, links: copy("links"), education: copy("education"), experience: copy("experience"), skills: copy("skills"),
+    projects: copy("projects"),
+  } as ApplicantSnapshot;
 }
 
 export function newInfo(applicationId: string, a: ApplicantState): StoredInfo {
@@ -64,7 +67,7 @@ export function applicantInfoMethods(get: () => Store, set: (info: Record<string
     const info = find(id);
     if (!read(info).editable) throw new Error("This application is recorded as submitted, so its applicant information can't be changed.");
     if (info.version !== version) throw new Error("This applicant information was changed elsewhere (for example in another tab). Reload to get the latest version.");
-    const snapshot = clone(info.snapshot);
+    const snapshot = { ...clone(info.snapshot), schema_version: 2 } as ApplicantSnapshot; // a version-1 copy is upgraded on save
     change(snapshot);
     for (const c of SECTIONS) for (const r of snapshot[c] as Rec[]) { r.id ??= crypto.randomUUID(); r.source_id ??= null; }
     validate(snapshot);

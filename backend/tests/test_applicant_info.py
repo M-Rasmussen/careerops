@@ -47,14 +47,14 @@ def test_start_application_copies_everything_in_my_profile(client: TestClient) -
     master = fill_profile(client)
     info = ok(client.get(info_url(new_draft(client))))
     snap = info["snapshot"]
-    assert info["version"] == 1 and info["editable"] is True and snap["schema_version"] == 1
+    assert info["version"] == 1 and info["editable"] is True and snap["schema_version"] == 2
     assert {k: v for k, v in snap["profile"].items() if v not in (None, [])} == {
         "first_name": "Jordan", "last_name": "Sample", "email": "jordan.sample@example.com", "phone": "+1 555 010 0199",
         "city": "Springfield", "region": "OR", "work_authorized_us": True, "requires_sponsorship": False,
         "preferred_workplace": "remote", "earliest_start_date": "2027-01-04", "desired_compensation": "Negotiable",
         "preferred_locations": ["Remote (US)", "Portland, OR"]}
     assert snap["profile"]["willing_to_relocate"] is None  # unanswered stays unanswered
-    for c in ("links", "education", "experience", "skills"):
+    for c in ("links", "education", "experience", "skills", "projects"):
         assert [r["source_id"] for r in snap[c]] == [r["id"] for r in master[c]]  # same records, same order
         assert all(r["id"] not in (m["id"] for m in master[c]) for r in snap[c])  # the copies have their own ids
     exp = snap["experience"][0]

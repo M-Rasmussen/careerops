@@ -49,8 +49,11 @@ function withMatching(s: Pick<State, "jobs" | "apps"> & Partial<State>): Omit<St
   return { profile: { resume_text: matching.profile, created_at: at, updated_at: at }, matches, applicant: seedApplicant(), applicantInfo: {}, ...s };
 }
 
-/** Every demo draft has its copy of the demo profile (also for drafts saved before Stage 2B). */
+/** Every demo draft has its copy of the demo profile (also for drafts saved before Stage 2B). Demo states saved before
+ * projects existed get none: an empty Projects list, and their copies read like the API's version-1 snapshots. */
 function withApplicantInfo(s: State): State {
+  s = { ...s, applicant: { ...s.applicant, projects: s.applicant.projects ?? [] } };
+  for (const info of Object.values(s.applicantInfo ?? {})) info.snapshot.projects ??= [];
   const missing = s.apps.filter((a) => a.status === "preparing" && !s.applicantInfo?.[a.id]);
   if (!missing.length && s.applicantInfo) return s;
   return { ...s, applicantInfo: { ...s.applicantInfo, ...Object.fromEntries(missing.map((a) => [a.id, newInfo(a.id, s.applicant)])) } };

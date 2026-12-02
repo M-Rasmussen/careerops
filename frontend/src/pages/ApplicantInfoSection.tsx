@@ -13,7 +13,7 @@ import type {
   ApplicantInfo, ApplicantInfoComparison, ApplicantInfoUpdate, ApplicantSnapshot, ProfileCollection, RecordDifference, SnapshotRecord,
 } from "../types";
 
-const COLLECTIONS: ProfileCollection[] = ["links", "education", "experience", "skills"];
+const COLLECTIONS: ProfileCollection[] = ["links", "education", "experience", "projects", "skills"];
 const FIELD_LABELS = Object.fromEntries([...CONTACT_FIELDS, ...QUESTION_FIELDS].map((f) => [f.key, f.label]));
 
 function show(v: unknown): string {
@@ -42,7 +42,8 @@ function RefreshFromProfile({ applicationId, onApplied, onClose }: { application
     setError(null);
     try {
       onApplied(await data.refreshApplicantInfo(applicationId, {
-        version: d.version, fields: of("field"), links: of("links"), education: of("education"), experience: of("experience"), skills: of("skills"),
+        version: d.version, fields: of("field"), links: of("links"), education: of("education"), experience: of("experience"),
+        skills: of("skills"), projects: of("projects"),
       }));
     } catch (err) {
       setError((err as Error).message);
@@ -99,7 +100,7 @@ function RefreshFromProfile({ applicationId, onApplied, onClose }: { application
             )}
             {COLLECTIONS.filter((c) => d[c].length > 0).map((c) => (
               <div key={c}>
-                <h3>{SECTION_LABELS[c]}</h3>
+                <h3>{SPECS[c].title}</h3>
                 <ul className="refresh-list">{d[c].map((r) => recordLine(c, r))}</ul>
               </div>
             ))}
@@ -205,6 +206,7 @@ export function ApplicantInfoSection({ applicationId }: { applicationId: string 
       <RecordSection {...SPECS.links} items={snap.links} {...ops("links")} />
       <RecordSection {...SPECS.education} items={snap.education} {...ops("education")} />
       <RecordSection {...SPECS.experience} items={snap.experience} {...ops("experience")} />
+      <RecordSection {...SPECS.projects} items={snap.projects} {...ops("projects")} />
       <RecordSection {...SPECS.skills} items={snap.skills} {...ops("skills")} />
       <section className="card" aria-labelledby="questions-h">
         <h2 id="questions-h">{SECTION_LABELS.questions}</h2>

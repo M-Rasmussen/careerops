@@ -87,6 +87,7 @@ export function ProfilePage() {
       <RecordSection {...SPECS.links} items={profile.links} {...ops("links")} />
       <RecordSection {...SPECS.education} items={profile.education} {...ops("education")} />
       <RecordSection {...SPECS.experience} items={profile.experience} {...ops("experience")} />
+      <RecordSection {...SPECS.projects} items={profile.projects} {...ops("projects")} />
       <RecordSection {...SPECS.skills} items={profile.skills} {...ops("skills")} />
 
       <section className="card" aria-labelledby="questions-h">

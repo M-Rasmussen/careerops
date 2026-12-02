@@ -638,7 +638,7 @@ class ApplicantProfileUpdate(BaseModel):
     preferred_locations: _str_list(20, 100) = Field(default_factory=list)
 
 
-def _check_dates(m: Any, open_flag: str | None = None) -> Any:
+def _check_dates(m: Any, open_flag: str | None = None, open_error: str = "A current position has no end date") -> Any:
     for p in ("start", "end"):
         if getattr(m, f"{p}_month") is not None and getattr(m, f"{p}_year") is None:
             raise ValueError(f"{p}_month needs {p}_year")
@@ -646,7 +646,7 @@ def _check_dates(m: Any, open_flag: str | None = None) -> Any:
             (m.end_year, m.end_month or 12) < (m.start_year, m.start_month or 1):
         raise ValueError("The end date can't be before the start date")
     if open_flag and getattr(m, open_flag) and m.end_year is not None:
-        raise ValueError("A current position has no end date")
+        raise ValueError(open_error)
     return m
 
 
@@ -695,6 +695,22 @@ class ApplicantExperienceCreate(_Dated):
         return _check_dates(self, "is_current")
 
 
+class ApplicantProjectCreate(_Dated):
+    """A project (personal, academic, open-source or within a job). `technologies` are the ones used on this project
+    only, so they can be attributed to it; the Skills list stays global. Dates are optional."""
+
+    name: _required(200)
+    role: _text(200) = None  # role or context: "Personal project", "Capstone, team of 4", ...
+    url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # http(s) only
+    is_ongoing: bool = False
+    description: Annotated[OptionalStr | None, Field(max_length=20_000), AfterValidator(_empty_to_none)] = None
+    technologies: _str_list(50, 60) = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "ApplicantProjectCreate":
+        return _check_dates(self, "is_ongoing", "An ongoing project has no end date")
+
+
 class ApplicantSkillCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -714,6 +730,7 @@ ApplicantLinkUpdate = _partial(ApplicantLinkCreate)
 ApplicantEducationUpdate = _partial(ApplicantEducationCreate)
 ApplicantExperienceUpdate = _partial(ApplicantExperienceCreate)
 ApplicantSkillUpdate = _partial(ApplicantSkillCreate)
+ApplicantProjectUpdate = _partial(ApplicantProjectCreate)
 
 
 class _RecordRead(BaseModel):
@@ -757,6 +774,20 @@ class ApplicantExperienceRead(_RecordRead):
     is_current: bool
     location: str | None
     workplace_type: str | None
+    description: str | None
+    technologies: list[str]
+
+
+class ApplicantProjectRead(_RecordRead):
+    position: int
+    name: str
+    role: str | None
+    url: str | None
+    start_year: int | None
+    start_month: int | None
+    end_year: int | None
+    end_month: int | None
+    is_ongoing: bool
     description: str | None
     technologies: list[str]
 
@@ -806,6 +837,7 @@ class ApplicantProfileRead(BaseModel):
     education: list[ApplicantEducationRead] = Field(default_factory=list)
     experience: list[ApplicantExperienceRead] = Field(default_factory=list)
     skills: list[ApplicantSkillRead] = Field(default_factory=list)
+    projects: list[ApplicantProjectRead] = Field(default_factory=list)
     completeness: ProfileCompleteness | None = None
 
 
@@ -919,10 +951,11 @@ class ResumeImportResult(ResumeImportSummary):
 
 
 # --- Application-specific applicant information (Stage 2B) ---
-# Data contract for later document generation and ATS autofill: ApplicantSnapshot, schema_version 1. `profile` has the
-# same fields as the Applicant Profile (null = not provided / not answered); each record has the profile's Create
-# fields plus a stable `id` and `source_id` (the My Profile record it was copied from; null = added for this
-# application). List order is the user's order.
+# Data contract for later document generation and ATS autofill: ApplicantSnapshot, schema_version 2 (2 added
+# `projects`; a stored version-1 snapshot reads as one without projects and is written as version 2 on its next
+# save). `profile` has the same fields as the Applicant Profile (null = not provided / not answered); each record
+# has the profile's Create fields plus a stable `id` and `source_id` (the My Profile record it was copied from;
+# null = added for this application). List order is the user's order.
 
 
 class _SnapshotRecord(BaseModel):
@@ -946,20 +979,25 @@ class SnapshotSkill(ApplicantSkillCreate, _SnapshotRecord):
     pass
 
 
+class SnapshotProject(ApplicantProjectCreate, _SnapshotRecord):
+    pass
+
+
 class ApplicantSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     profile: ApplicantProfileUpdate = Field(default_factory=ApplicantProfileUpdate)
     links: Annotated[list[SnapshotLink], Field(max_length=50)] = Field(default_factory=list)
     education: Annotated[list[SnapshotEducation], Field(max_length=50)] = Field(default_factory=list)
     experience: Annotated[list[SnapshotExperience], Field(max_length=50)] = Field(default_factory=list)
     skills: Annotated[list[SnapshotSkill], Field(max_length=200)] = Field(default_factory=list)
+    projects: Annotated[list[SnapshotProject], Field(max_length=50)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_records(self) -> "ApplicantSnapshot":
         """The same uniqueness rules as My Profile (no values in the messages)."""
-        for name in ("links", "education", "experience", "skills"):
+        for name in ("links", "education", "experience", "skills", "projects"):
             ids = [r.id for r in getattr(self, name)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{name}: record ids must be unique")
@@ -996,6 +1034,7 @@ class ApplicantInfoUpdate(BaseModel):
     education: Annotated[list[SnapshotEducation], Field(max_length=50)] | None = None
     experience: Annotated[list[SnapshotExperience], Field(max_length=50)] | None = None
     skills: Annotated[list[SnapshotSkill], Field(max_length=200)] | None = None
+    projects: Annotated[list[SnapshotProject], Field(max_length=50)] | None = None
 
 
 class FieldDifference(BaseModel):
@@ -1021,6 +1060,7 @@ class ApplicantInfoComparison(BaseModel):
     education: list[RecordDifference]
     experience: list[RecordDifference]
     skills: list[RecordDifference]
+    projects: list[RecordDifference]
 
 
 class ApplicantInfoRefresh(BaseModel):
@@ -1035,6 +1075,7 @@ class ApplicantInfoRefresh(BaseModel):
     education: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     experience: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     skills: Annotated[list[uuid.UUID], Field(max_length=200)] = Field(default_factory=list)
+    projects: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
 
 
 # --- Document library (Stage 2C). Metadata only: file bytes are only ever returned by the download endpoint. ---

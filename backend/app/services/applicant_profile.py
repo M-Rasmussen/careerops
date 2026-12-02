@@ -12,11 +12,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import Base
-from app.models import ApplicantEducation, ApplicantExperience, ApplicantLink, ApplicantProfile, ApplicantSkill
+from app.models import (
+    ApplicantEducation, ApplicantExperience, ApplicantLink, ApplicantProfile, ApplicantProject, ApplicantSkill,
+)
 from app.schemas import (
     ApplicantEducationCreate, ApplicantEducationRead, ApplicantExperienceCreate, ApplicantExperienceRead,
-    ApplicantLinkCreate, ApplicantLinkRead, ApplicantProfileRead, ApplicantProfileUpdate, ApplicantSkillCreate,
-    ApplicantSkillRead, ProfileCompleteness,
+    ApplicantLinkCreate, ApplicantLinkRead, ApplicantProfileRead, ApplicantProfileUpdate, ApplicantProjectCreate,
+    ApplicantProjectRead, ApplicantSkillCreate, ApplicantSkillRead, ProfileCompleteness,
 )
 
 PROFILE_ID = 1  # single-user app (same convention as candidate_profiles)
@@ -50,11 +52,13 @@ COLLECTIONS: dict[str, Collection] = {
     "experience": Collection(ApplicantExperience, ApplicantExperienceCreate, ApplicantExperienceRead, True, "Duplicate record."),
     "skills": Collection(ApplicantSkill, ApplicantSkillCreate, ApplicantSkillRead, False,
                          "That skill is already in your profile."),
+    "projects": Collection(ApplicantProject, ApplicantProjectCreate, ApplicantProjectRead, True, "Duplicate record."),
 }
 
 
 def completeness(p: ApplicantProfileRead) -> ProfileCompleteness:
-    """Deterministic: a section counts only when its core information is present. Informational only."""
+    """Deterministic: a section counts only when its core information is present. Informational only. Projects are
+    optional (not everyone has them), so they don't count."""
     sections = {
         "contact": bool(p.first_name and p.last_name and p.email),
         "links": bool(p.links),

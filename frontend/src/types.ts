@@ -521,6 +521,18 @@ export interface ProfileExperience extends ProfileRecordBase, DateRange {
   technologies: string[];
 }
 
+/** A project; `technologies` are the ones used on this project only (the Skills list stays global). Dates optional. */
+export interface ProfileProject extends ProfileRecordBase, DateRange {
+  position: number;
+  name: string;
+  /** Role or context: "Personal project", "Capstone, team of 4", ... */
+  role: string | null;
+  url: string | null;
+  is_ongoing: boolean;
+  description: string | null;
+  technologies: string[];
+}
+
 export interface ProfileSkill extends ProfileRecordBase {
   name: string;
   category: string;
@@ -538,11 +550,15 @@ export interface ApplicantProfile extends ApplicantProfileFields {
   education: ProfileEducation[];
   experience: ProfileExperience[];
   skills: ProfileSkill[];
+  projects: ProfileProject[];
+  /** Projects are optional and don't count. */
   completeness: { sections: Record<ProfileSection, boolean>; completed: number; total: number };
 }
 
-export type ProfileCollection = "links" | "education" | "experience" | "skills";
-export type ProfileRecord = ProfileLink | ProfileEducation | ProfileExperience | ProfileSkill;
+export type ProfileCollection = "links" | "education" | "experience" | "skills" | "projects";
+export type ProfileRecord = ProfileLink | ProfileEducation | ProfileExperience | ProfileSkill | ProfileProject;
+/** What a resume import can fill (projects are entered manually). */
+export type ImportedCollection = Exclude<ProfileCollection, "projects">;
 
 // --- Resume import (/api/applicant-profile/resume). Suggestions only; nothing is saved until the import is confirmed. ---
 
@@ -600,14 +616,15 @@ export interface ResumeImportRequest {
 
 export interface ResumeImportResult {
   contact_fields: string[];
-  added: Record<ProfileCollection, number>;
-  updated: Record<ProfileCollection, number>;
-  skipped_duplicates: Record<ProfileCollection, number>;
+  added: Record<ImportedCollection, number>;
+  updated: Record<ImportedCollection, number>;
+  skipped_duplicates: Record<ImportedCollection, number>;
   replayed: boolean;
   profile: ApplicantProfile;
 }
 
-// --- Application-specific applicant information (/api/applications/{id}/applicant-info), snapshot schema_version 1 ---
+// --- Application-specific applicant information (/api/applications/{id}/applicant-info), snapshot schema_version 2 ---
+// (version 2 added `projects`; a snapshot stored as version 1 reads with no projects and becomes version 2 when saved.)
 // A copy of My Profile made when the draft starts, edited for that application only. `source_id`: the My Profile
 // record a record was copied from (null = added for this application).
 
@@ -616,15 +633,17 @@ export type SnapshotLink = SnapshotOf<ProfileLink>;
 export type SnapshotEducation = SnapshotOf<ProfileEducation>;
 export type SnapshotExperience = SnapshotOf<ProfileExperience>;
 export type SnapshotSkill = SnapshotOf<ProfileSkill>;
-export type SnapshotRecord = SnapshotLink | SnapshotEducation | SnapshotExperience | SnapshotSkill;
+export type SnapshotProject = SnapshotOf<ProfileProject>;
+export type SnapshotRecord = SnapshotLink | SnapshotEducation | SnapshotExperience | SnapshotSkill | SnapshotProject;
 
 export interface ApplicantSnapshot {
-  schema_version: 1;
+  schema_version: 1 | 2;
   profile: ApplicantProfileFields;
   links: SnapshotLink[];
   education: SnapshotEducation[];
   experience: SnapshotExperience[];
   skills: SnapshotSkill[];
+  projects: SnapshotProject[];
 }
 
 export interface ApplicantInfo {
@@ -648,6 +667,7 @@ export interface ApplicantInfoUpdate {
   education?: Record<string, unknown>[];
   experience?: Record<string, unknown>[];
   skills?: Record<string, unknown>[];
+  projects?: Record<string, unknown>[];
 }
 
 export interface RecordDifference {
@@ -664,6 +684,7 @@ export interface ApplicantInfoComparison {
   education: RecordDifference[];
   experience: RecordDifference[];
   skills: RecordDifference[];
+  projects: RecordDifference[];
 }
 
 /** Field names and My Profile record ids (`source_id`) to copy into the application. */
@@ -674,6 +695,7 @@ export interface ApplicantInfoRefresh {
   education: string[];
   experience: string[];
   skills: string[];
+  projects: string[];
 }
 
 /** One data-access contract shared by the live API and the browser-only demo. */
