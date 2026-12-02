@@ -104,7 +104,9 @@ def request_match(
                 return existing, True
         session.execute(select(func.pg_advisory_xact_lock(RUN_LIMIT_LOCK)))
         since = datetime.now(timezone.utc) - timedelta(days=1)
-        recent = session.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.started_at >= since))
+        # Matching's own runs only: document-generation calls in the same ledger never use up the matching quota.
+        recent = session.scalar(select(func.count()).select_from(AgentRun)
+                                .where(AgentRun.kind == "job_match", AgentRun.started_at >= since))
         if recent >= settings.max_runs_per_day:
             raise RateLimitedError
         run = AgentRun(

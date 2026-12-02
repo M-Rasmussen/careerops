@@ -6,17 +6,26 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
-from app.config import AISettings
+from app.config import OPENROUTER_BASE_URL, AISettings, GenerationModel, GenerationSettings
 
 
 class ProviderError(Exception):
-    """A provider call failed. `kind` is a stable category stored on the run."""
+    """A provider call failed. `kind` is a stable category stored on the run. `status` is the HTTP status (or the
+    error code of an error reported inside a 200 response); `reason` a finer category for callers that need one
+    (auth, credits, spending_limit, rate_limited, no_provider, timeout, ...). `reply` carries what a response that
+    reported an error still contained (e.g. usage and cost), so the caller can account for it. Messages never contain
+    response bodies, prompts or credentials."""
 
-    def __init__(self, kind: str, message: str) -> None:
+    def __init__(self, kind: str, message: str, *, status: int | None = None, reason: str | None = None,
+                 reply: "ModelReply | None" = None) -> None:
         super().__init__(message)
         self.kind = kind
+        self.status = status
+        self.reason = reason or kind
+        self.reply = reply
 
 
 @dataclass(frozen=True)
@@ -32,17 +41,47 @@ class ModelReply:
     tool_calls: list[ToolCall] = field(default_factory=list)
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cost_usd: Decimal | None = None  # provider-reported cost (OpenRouter `usage.cost`); None = not reported
+    finish_reason: str | None = None  # "stop", "length" (output truncated), "error", "content_filter", ...
+    response_id: str | None = None  # provider's id for the request (for reconciliation; never shown to the model)
 
 
 class ModelProvider(Protocol):
     name: str
     model: str
 
-    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelReply: ...
+    def complete(self, messages: list[dict[str, Any]], tools: Sequence[dict[str, Any]] = (), *,
+                 response_format: dict[str, Any] | None = None, extra: dict[str, Any] | None = None) -> ModelReply: ...
 
 
 Opener = Callable[..., Any]
 MAX_RESPONSE_BYTES = 2_000_000
+MAX_ERROR_BYTES = 65_536  # error bodies are read only to classify them (never logged or returned)
+TIMEOUT_STATUSES = {408, 504, 524}
+
+
+def _limit_source(body: bytes) -> str | None:
+    """`error.metadata.limit_source` of an OpenRouter error body ("openrouter_key_limit", ...), or None."""
+    try:
+        meta = json.loads(body).get("error", {}).get("metadata") or {}
+        value = meta.get("limit_source")
+        return value if isinstance(value, str) and len(value) <= 64 else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def http_error(status: int, body: bytes = b"") -> ProviderError:
+    """A non-2xx response as a safe ProviderError. kind stays "provider_http_error" (stored on matching runs);
+    `reason` tells budget, credential and routing failures apart."""
+    limit = _limit_source(body) if status in (402, 403) else None
+    reason = {401: "auth", 402: "credits", 429: "rate_limited", 503: "no_provider"}.get(status, "http_error")
+    if limit:
+        reason = "spending_limit"  # a key / workspace / guardrail budget, not the account balance
+    elif status == 403:
+        reason = "forbidden"  # e.g. moderation
+    elif status in TIMEOUT_STATUSES:
+        reason = "timeout"
+    return ProviderError("provider_http_error", f"Provider returned HTTP {status}", status=status, reason=reason)
 
 
 class OpenAICompatibleProvider:
@@ -50,22 +89,23 @@ class OpenAICompatibleProvider:
 
     name = "openai"
 
-    def __init__(self, settings: AISettings, opener: Opener = urllib.request.urlopen) -> None:
+    def __init__(self, settings: AISettings, opener: Opener = urllib.request.urlopen, name: str = "openai") -> None:
+        self.name = name
         self.model = settings.model
         self._settings = settings
         self._open = opener
 
-    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelReply:
+    def complete(self, messages: list[dict[str, Any]], tools: Sequence[dict[str, Any]] = (), *,
+                 response_format: dict[str, Any] | None = None, extra: dict[str, Any] | None = None) -> ModelReply:
+        """`response_format`: e.g. {"type": "json_schema", "json_schema": {...}}. `extra`: further top-level request
+        fields chosen by server code (e.g. OpenRouter's `provider` routing object); never from a client."""
         s = self._settings
-        body = json.dumps(
-            {
-                "model": s.model,
-                "messages": messages,
-                "tools": tools,
-                "tool_choice": "auto",
-                s.token_param: s.max_output_tokens,
-            }
-        ).encode()
+        payload: dict[str, Any] = {**(extra or {}), "model": s.model, "messages": messages, s.token_param: s.max_output_tokens}
+        if tools:
+            payload |= {"tools": list(tools), "tool_choice": "auto"}
+        if response_format is not None:
+            payload["response_format"] = response_format
+        body = json.dumps(payload).encode()
         headers = {"Content-Type": "application/json"}
         if s.api_key:
             headers["Authorization"] = f"Bearer {s.api_key}"
@@ -76,8 +116,13 @@ class OpenAICompatibleProvider:
             with self._open(req, timeout=s.timeout_seconds) as res:
                 raw = res.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
-            # Status only: response bodies can echo request details we don't want in logs.
-            raise ProviderError("provider_http_error", f"Provider returned HTTP {exc.code}") from None
+            # Status only in the message: response bodies can echo request details we don't want in logs. The body is
+            # read (bounded) only to classify budget errors.
+            try:
+                body = exc.read(MAX_ERROR_BYTES) if exc.fp is not None else b""
+            except (OSError, http.client.HTTPException):
+                body = b""
+            raise http_error(exc.code, body) from None
         except TimeoutError:
             raise timed_out from None
         except urllib.error.URLError as exc:
@@ -105,9 +150,38 @@ def _arguments(value: object) -> str:
     raise TypeError("tool arguments must be a JSON string or object")
 
 
+def _cost(value: object) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        cost = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return cost if cost.is_finite() and cost >= 0 else None
+
+
+def _error_code(error: object) -> int | None:
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, int) and not isinstance(code, bool) else None
+
+
 def parse_chat_completion(raw: bytes) -> ModelReply:
+    """A chat completion response as a ModelReply. An error reported inside a 200 response (top level, or on the
+    choice with finish_reason "error") raises ProviderError carrying whatever usage/cost the response reported."""
     try:
         data = json.loads(raw)
+        usage = data.get("usage") or {}
+        rid = data.get("id")
+        meta = dict(
+            input_tokens=_count(usage.get("prompt_tokens")), output_tokens=_count(usage.get("completion_tokens")),
+            cost_usd=_cost(usage.get("cost")), response_id=rid if isinstance(rid, str) and len(rid) <= 200 else None,
+        )
+        choice = (data.get("choices") or [None])[0]
+        if data.get("error") is not None or (isinstance(choice, dict) and (
+                choice.get("error") is not None or choice.get("finish_reason") == "error")):
+            code = _error_code(data.get("error")) or (_error_code(choice.get("error")) if isinstance(choice, dict) else None)
+            raise ProviderError("provider_error", "Provider reported an error during generation", status=code,
+                                reason="provider_error", reply=ModelReply(finish_reason="error", **meta))
         message = data["choices"][0]["message"]
         calls = [
             ToolCall(
@@ -118,12 +192,12 @@ def parse_chat_completion(raw: bytes) -> ModelReply:
             for i, c in enumerate(message.get("tool_calls") or [])
         ]
         content = message.get("content")
-        usage = data.get("usage") or {}
+        finish = data["choices"][0].get("finish_reason")
         return ModelReply(
             content=content if isinstance(content, str) else None,
             tool_calls=calls,
-            input_tokens=_count(usage.get("prompt_tokens")),
-            output_tokens=_count(usage.get("completion_tokens")),
+            finish_reason=finish if isinstance(finish, str) and len(finish) <= 40 else None,
+            **meta,
         )
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         raise ProviderError("invalid_response", "Provider returned a malformed response") from None
@@ -138,9 +212,12 @@ class ScriptedProvider:
     def __init__(self, replies: Sequence[ModelReply | Exception]) -> None:
         self._replies = list(replies)
         self.calls: list[list[dict[str, Any]]] = []
+        self.requests: list[dict[str, Any]] = []
 
-    def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ModelReply:
+    def complete(self, messages: list[dict[str, Any]], tools: Sequence[dict[str, Any]] = (), *,
+                 response_format: dict[str, Any] | None = None, extra: dict[str, Any] | None = None) -> ModelReply:
         self.calls.append([dict(m) for m in messages])
+        self.requests.append({"tools": list(tools), "response_format": response_format, "extra": extra})
         if not self._replies:
             raise ProviderError("invalid_response", "Scripted provider ran out of replies")
         reply = self._replies.pop(0)
@@ -152,3 +229,12 @@ class ScriptedProvider:
 def build_provider(settings: AISettings) -> ModelProvider | None:
     """The configured provider, or None when AI is not configured."""
     return OpenAICompatibleProvider(settings) if settings.configured else None
+
+
+def build_generation_provider(settings: GenerationSettings, model: GenerationModel,
+                              opener: Opener = urllib.request.urlopen) -> OpenAICompatibleProvider:
+    """An allowlisted generation model on its fixed endpoint: local Ollama (no key) or OpenRouter over HTTPS."""
+    base_url, key = (settings.ollama_base_url, "") if model.local else (OPENROUTER_BASE_URL, settings.openrouter_api_key)
+    endpoint = AISettings(provider="openai", model=model.model, base_url=base_url, api_key=key,
+                          max_output_tokens=settings.max_output_tokens, timeout_seconds=settings.timeout_seconds)
+    return OpenAICompatibleProvider(endpoint, opener, name=model.provider)

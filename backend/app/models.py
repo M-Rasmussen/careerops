@@ -3,12 +3,13 @@
 import enum
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text,
-    UniqueConstraint, func, text,
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, Numeric, String,
+    Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -116,8 +117,19 @@ class CandidateProfile(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_candidate_profiles_singleton"),)
 
 
+COST_STATUSES = ("none", "reserved", "reported", "assumed")
+
+
 class AgentRun(Base):
-    """One agent execution (success or failure). Holds metadata only: no credentials, no resume text."""
+    """One agent execution or metered model call (success or failure); also the AI usage ledger. Holds metadata only:
+    no credentials, prompts, resume text or provider error bodies.
+
+    Cost accounting (Stage 2D.1), counted toward the monthly cloud budget by `started_at` (UTC month):
+    - none: nothing to count (local model, or refused by the provider before any work, e.g. 401/402/429/503);
+    - reserved: in flight; the worst-case estimate counts until settled;
+    - reported: the provider reported the actual cost (`reported_cost_usd`), which counts instead of the estimate;
+    - assumed: the outcome or the cost is uncertain (timeout, lost response, no cost reported), so the estimate counts.
+    """
 
     __tablename__ = "agent_runs"
 
@@ -137,13 +149,28 @@ class AgentRun(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # One user-visible operation (e.g. a generation plus a repair call) shares an operation_id: its calls together
+    # stay within the per-generation cost cap.
+    operation_id: Mapped[uuid.UUID | None] = mapped_column()
+    cost_status: Mapped[str] = mapped_column(String(10), default="none", server_default="none")
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))  # worst case, reserved before the call
+    reported_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))  # as reported by the provider
+    provider_request_id: Mapped[str | None] = mapped_column(String(200))  # for reconciliation with the provider
 
     __table_args__ = (
         CheckConstraint(
             "status IN ('running', 'succeeded', 'failed')", name="ck_agent_runs_status"
         ),
+        CheckConstraint(f"cost_status IN {COST_STATUSES}", name="ck_agent_runs_cost_status"),
+        CheckConstraint("(estimated_cost_usd IS NULL OR estimated_cost_usd >= 0) AND "
+                        "(reported_cost_usd IS NULL OR reported_cost_usd >= 0)", name="ck_agent_runs_cost_amounts"),
+        CheckConstraint("cost_status <> 'reserved' OR (status = 'running' AND estimated_cost_usd IS NOT NULL)",
+                        name="ck_agent_runs_reserved"),
+        CheckConstraint("cost_status <> 'assumed' OR estimated_cost_usd IS NOT NULL", name="ck_agent_runs_assumed"),
+        CheckConstraint("cost_status <> 'reported' OR reported_cost_usd IS NOT NULL", name="ck_agent_runs_reported"),
         Index("ix_agent_runs_started_at", "started_at"),
         Index("ix_agent_runs_job_id", "job_id"),
+        Index("ix_agent_runs_operation_id", "operation_id"),
     )
 
 

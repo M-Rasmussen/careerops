@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
@@ -1146,3 +1147,41 @@ class ApplicationDocuments(BaseModel):
     editable: bool  # Preparing drafts only; a submitted application's selections never change
     selections: list[ApplicationDocumentSelectionRead]  # at most one per kind
     own_documents: list[DocumentRead]  # documents owned by this application (may or may not be selected)
+
+
+# --- AI document generation (Stage 2D): read-only status. No secrets; money as decimal strings (USD). ---
+
+
+class GenerationModelRead(BaseModel):
+    id: str  # what a client sends to choose this model; anything else is refused
+    provider: Literal["ollama", "openrouter"]
+    model: str
+    local: bool
+    available: bool  # cloud models need an OpenRouter API key
+
+
+class GenerationBudget(BaseModel):
+    """CareerOps' own estimates for the current UTC month. The only hard cap is the OpenRouter key's spending limit."""
+
+    month: str
+    monthly_budget_usd: Decimal
+    max_cost_per_generation_usd: Decimal
+    reported_spent_usd: Decimal  # actual costs reported by OpenRouter
+    estimated_spent_usd: Decimal  # charged at the estimate because the actual cost wasn't reported
+    reserved_usd: Decimal  # requests in progress (worst case)
+    remaining_usd: Decimal
+
+
+class GenerationPrivacy(BaseModel):
+    data_collection: Literal["deny"]
+    zdr_required: bool
+    disclosure: str
+
+
+class GenerationStatus(BaseModel):
+    cloud_configured: bool
+    default_model: str | None
+    models: list[GenerationModelRead]
+    max_output_tokens: int
+    budget: GenerationBudget
+    privacy: GenerationPrivacy
