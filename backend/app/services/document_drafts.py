@@ -1,0 +1,311 @@
+"""Persistent AI resume drafts for Preparing applications (Stage 2D.2B).
+
+Lifecycle: generating -> ready | failed; ready | failed -> discarded. A structurally valid result is stored as ready
+even with blocking findings: the report says what is unsupported, and nothing is called verified.
+
+Generation runs in three short steps, with no database connection held while the model works:
+1. start   - one transaction: lock the application (lock order: application, then its drafts), check it is Preparing,
+             apply the idempotency key, refuse a second generating draft, store the evidence and a generating draft;
+2. run     - in the background (in-process): one budgeted model call (ai_usage.metered_completion, operation_id =
+             the draft id, so the ledger ties every call to its draft);
+3. finish  - one transaction: lock the application again and re-check it. A result for an application submitted in
+             the meantime is not kept (the draft fails; the cost stays recorded in the ledger).
+
+A generating draft whose API process is gone (restart) or that is older than STALE_AFTER becomes failed when next
+read; its ledger reservation stays charged until settled or swept (ai_usage). Nothing here logs prompts, evidence,
+generated text or provider error bodies."""
+
+import hashlib
+import logging
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.agent import pricing
+from app.agent.provider import ModelProvider, ProviderError
+from app.agent.resume_draft import PROMPT_VERSION, ResumeDraftOutput, ValidationReport, assemble, check
+from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
+from app.config import GenerationSettings
+from app.models import AgentRun, Application, ApplicationApplicantInfo, ApplicationStatus, DocumentDraft
+from app.schemas import ApplicantSnapshot
+from app.services import ai_usage
+from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
+
+log = logging.getLogger(__name__)
+
+RUNNER = str(uuid.uuid4())  # this API process. shortcut: assumes one API process; with several, use a worker id table
+STALE_AFTER = timedelta(hours=1)
+SUBMITTED = "This application is recorded as submitted, so its drafts can't change."
+
+
+class DraftNotFoundError(Exception):
+    pass
+
+
+class DraftConflictError(Exception):
+    """A user-facing reason the request conflicts with the draft's or application's state (no private data)."""
+
+
+class DraftEditError(ValueError):
+    """An edit that references records or facts the draft doesn't have."""
+
+
+@dataclass(frozen=True)
+class Started:
+    draft: DocumentDraft
+    created: bool  # False: an earlier request with the same idempotency key (no new generation)
+    job: JobPosting | None = None
+    evidence: ResumeEvidence | None = None
+
+
+def _lock_application(session: Session, application_id: uuid.UUID) -> Application:
+    application = session.scalar(select(Application).where(Application.id == application_id)
+                                 .with_for_update(of=Application))
+    if application is None:
+        raise DraftNotFoundError
+    return application
+
+
+def expire_interrupted(session: Session, application_id: uuid.UUID | None = None, now: datetime | None = None) -> int:
+    """Generating drafts whose process is gone (restart) or that ran too long become failed. Caller commits."""
+    now = now or datetime.now(timezone.utc)
+    stmt = update(DocumentDraft).where(
+        DocumentDraft.status == "generating",
+        or_(DocumentDraft.runner.is_distinct_from(RUNNER), DocumentDraft.created_at < now - STALE_AFTER),
+    ).values(status="failed", error_type="interrupted", updated_at=now,
+             error="Generation didn't finish (for example, CareerOps restarted). Any cost of the request stays recorded.")
+    if application_id is not None:
+        stmt = stmt.where(DocumentDraft.application_id == application_id)
+    return session.execute(stmt).rowcount or 0
+
+
+def start(session: Session, settings: GenerationSettings, application_id: uuid.UUID, model_id: str,
+          idempotency_key: uuid.UUID) -> Started:
+    """Records a generating draft, or returns the draft an earlier request with this key created. Raises
+    ai_usage.ModelNotAllowedError, DraftNotFoundError, DraftConflictError or GenerationInputError."""
+    if settings.find(model_id) is None:
+        raise ai_usage.ModelNotAllowedError("This model isn't one of the configured generation models.")
+    try:
+        application = _lock_application(session, application_id)
+        existing = session.scalar(select(DocumentDraft).where(DocumentDraft.idempotency_key == idempotency_key))
+        if existing is not None:
+            if existing.application_id != application_id or existing.model_id != model_id:
+                raise DraftConflictError("This request key was already used for a different request.")
+            session.commit()
+            return Started(existing, created=False)
+        if application.status != ApplicationStatus.PREPARING:
+            raise DraftConflictError("Only applications being prepared can get a generated resume.")
+        expire_interrupted(session, application_id)
+        if session.scalar(select(DocumentDraft.id).where(DocumentDraft.application_id == application_id,
+                                                         DocumentDraft.status == "generating")):
+            raise DraftConflictError("A resume is already being generated for this application.")
+        info = session.scalar(select(ApplicationApplicantInfo)
+                              .where(ApplicationApplicantInfo.application_id == application_id))
+        if info is None:
+            raise DraftNotFoundError
+        evidence = require_evidence(build_evidence(ApplicantSnapshot.model_validate(info.snapshot)))
+        job = application.job
+        posting = JobPosting(job.id, job.company, job.title, job.description)
+        draft = DocumentDraft(
+            id=uuid.uuid4(), application_id=application_id, kind="resume", status="generating", version=1,
+            model_id=model_id, prompt_version=PROMPT_VERSION, idempotency_key=idempotency_key,
+            snapshot_version=info.version, runner=RUNNER, evidence=evidence_to_json(evidence),
+            job_description_sha256=hashlib.sha256((job.description or "").encode()).hexdigest(),
+        )
+        session.add(draft)
+        session.commit()
+    except IntegrityError:
+        # Backstops: the same key used concurrently elsewhere, or a second generating draft.
+        session.rollback()
+        raise DraftConflictError("A resume is already being generated for this application, or this request key was "
+                                 "already used.") from None
+    except Exception:
+        session.rollback()
+        raise
+    return Started(draft, created=True, job=posting, evidence=evidence)
+
+
+USAGE_ERRORS: dict[type[Exception], str] = {
+    ai_usage.MonthlyBudgetExceededError: "monthly_budget", ai_usage.CostCapExceededError: "cost_cap",
+    ai_usage.ModelNotAllowedError: "model_not_allowed", ai_usage.CloudNotConfiguredError: "cloud_not_configured",
+    ai_usage.StructuredOutputUnsupportedError: "structured_output_unsupported",
+    pricing.PricingUnavailableError: "pricing_unavailable", GenerationInputError: "insufficient_evidence",
+}
+
+
+def run(factory: Callable[[], Session], settings: GenerationSettings, draft_id: uuid.UUID, model_id: str,
+        evidence: ResumeEvidence, job: JobPosting, *, catalog: pricing.PriceCatalog | None = None,
+        provider: ModelProvider | None = None) -> None:
+    """The background step. Never raises; every outcome ends in finish(). No automatic retry."""
+    try:
+        result = generate_from_evidence(factory, settings, model_id, evidence, job, operation_id=draft_id,
+                                        catalog=catalog, provider=provider)
+    except ProviderError as exc:
+        finish(factory, draft_id, error=(exc.reason[:40], ai_usage.describe(exc)))
+    except tuple(USAGE_ERRORS) as exc:
+        finish(factory, draft_id, error=(USAGE_ERRORS[type(exc)], str(exc)[:500]))
+    except Exception as exc:
+        log.error("Unexpected %s while generating draft %s", type(exc).__name__, draft_id)  # type only: no content
+        finish(factory, draft_id, error=("internal_error", "Unexpected error while generating the draft."))
+    else:
+        finish(factory, draft_id, output=result.output, report=result.report)
+
+
+def finish(factory: Callable[[], Session], draft_id: uuid.UUID, *, output: ResumeDraftOutput | None = None,
+           report: ValidationReport | None = None, error: tuple[str, str] | None = None) -> str | None:
+    """Stores the outcome if the draft is still generating. Returns the final status (None: draft gone)."""
+    try:
+        with factory() as session, session.begin():
+            owner = session.scalar(select(DocumentDraft.application_id).where(DocumentDraft.id == draft_id))
+            if owner is None:
+                return None  # deleted with its Preparing application
+            app_status = session.scalar(select(Application.status).where(Application.id == owner)
+                                        .with_for_update(of=Application))  # lock order: application first
+            draft = session.scalar(select(DocumentDraft).where(DocumentDraft.id == draft_id).with_for_update())
+            if draft is None or draft.status != "generating":
+                return draft.status if draft else None  # e.g. already marked interrupted: keep that outcome
+            draft.run_id = session.scalar(select(AgentRun.id).where(AgentRun.operation_id == draft_id)
+                                          .order_by(AgentRun.started_at.desc()).limit(1))
+            if output is not None and app_status == ApplicationStatus.PREPARING:
+                draft.generated = draft.content = output.model_dump(mode="json")
+                draft.report = (report or ValidationReport()).model_dump(mode="json")
+                draft.status = "ready"
+            elif output is not None:
+                draft.status, draft.error_type = "failed", "application_submitted"
+                draft.error = ("The application was recorded as submitted while this resume was being generated, so the "
+                               "result wasn't kept. Its cost is still recorded.")
+            else:
+                draft.status, (draft.error_type, draft.error) = "failed", error or ("internal_error", "Generation failed.")
+            return draft.status
+    except Exception as exc:
+        # The draft stays generating and becomes "interrupted" when next read; the ledger already has the cost.
+        log.error("Could not store the outcome of draft %s (%s)", draft_id, type(exc).__name__)
+        return None
+
+
+def _draft(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, lock: bool = False) -> DocumentDraft:
+    stmt = select(DocumentDraft).where(DocumentDraft.id == draft_id, DocumentDraft.application_id == application_id)
+    draft = session.scalar(stmt.with_for_update() if lock else stmt)
+    if draft is None:
+        raise DraftNotFoundError  # also for another application's draft
+    return draft
+
+
+def _editable(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> DocumentDraft:
+    application = _lock_application(session, application_id)  # lock order: application, then the draft
+    draft = _draft(session, application_id, draft_id, lock=True)
+    if application.status != ApplicationStatus.PREPARING:
+        raise DraftConflictError(SUBMITTED)
+    return draft
+
+
+def _check_sources(evidence: ResumeEvidence, content: ResumeDraftOutput) -> None:
+    """The editor can reorder, reword, remove and re-cite, but never point at records or facts the draft doesn't have
+    (and so never change an employer, title, date, school or record id)."""
+    problems = []
+    for kind, prefix, sections in (("experience", "X", content.experience), ("projects", "P", content.projects)):
+        for i, section in enumerate(sections):
+            if not section.ref.startswith(prefix) or evidence.record(section.ref) is None:
+                problems.append(f"{kind}[{i}]: unknown record")
+            for j, bullet in enumerate(section.bullets):
+                if any(f not in evidence.facts for f in bullet.facts):
+                    problems.append(f"{kind}[{i}].bullets[{j}]: unknown fact")
+    education = {e.ref for e in evidence.education}
+    problems += [f"summary[{i}]: unknown fact" for i, s in enumerate(content.summary)
+                 if any(f not in evidence.facts and f not in education for f in s.facts)]
+    problems += [f"education[{i}]: unknown record" for i, ref in enumerate(content.education) if ref not in education]
+    problems += [f"omitted[{i}]: unknown record" for i, ref in enumerate(content.omitted) if evidence.record(ref) is None]
+    if problems:
+        raise DraftEditError("; ".join(problems[:10]))
+
+
+def edit(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, version: int,
+         content: ResumeDraftOutput) -> DocumentDraft:
+    """Replaces the editable content of a ready draft and re-runs the same checks as for generated text. The generated
+    original is never changed."""
+    try:
+        draft = _editable(session, application_id, draft_id)
+        if draft.status != "ready":
+            raise DraftConflictError("Only a ready draft can be edited.")
+        if draft.version != version:
+            raise DraftConflictError("This draft was changed elsewhere (for example in another tab). Reload it first.")
+        evidence = evidence_from_json(draft.evidence)
+        _check_sources(evidence, content)
+        draft.content = content.model_dump(mode="json")
+        draft.report = check(evidence, content).model_dump(mode="json")
+        draft.version += 1
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return draft
+
+
+def discard(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> DocumentDraft:
+    try:
+        draft = _editable(session, application_id, draft_id)
+        if draft.status == "generating":
+            raise DraftConflictError("This draft is still being generated; it can be discarded once it's finished.")
+        if draft.status != "discarded":
+            draft.status = "discarded"
+            draft.version += 1
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    return draft
+
+
+def get(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> tuple[DocumentDraft, bool]:
+    """(draft, editable). Interrupted generations are settled first."""
+    if expire_interrupted(session, application_id):
+        session.commit()
+    application = session.get(Application, application_id)
+    draft = _draft(session, application_id, draft_id)
+    return draft, draft.status == "ready" and application is not None and application.status == ApplicationStatus.PREPARING
+
+
+def list_drafts(session: Session, application_id: uuid.UUID) -> list[DocumentDraft]:
+    if session.get(Application, application_id) is None:
+        raise DraftNotFoundError
+    if expire_interrupted(session, application_id):
+        session.commit()
+    return list(session.scalars(select(DocumentDraft).where(DocumentDraft.application_id == application_id)
+                                .order_by(DocumentDraft.created_at.desc(), DocumentDraft.id)))
+
+
+def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, Any]:
+    """The draft for the review screen: evidence (the applicant's own facts, no contact details), the generated
+    original, the editable content assembled under the authoritative facts (edited text marked), the checks, usage."""
+    evidence = evidence_from_json(draft.evidence)
+    generated = ResumeDraftOutput.model_validate(draft.generated) if draft.generated else None
+    content = ResumeDraftOutput.model_validate(draft.content) if draft.content else None
+    run = session.get(AgentRun, draft.run_id) if draft.run_id else None
+    report = ValidationReport.model_validate(draft.report) if draft.report else None
+    return {
+        **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,
+        "snapshot_version": draft.snapshot_version, "evidence": draft.evidence, "generated": generated,
+        "content": content, "resume": assemble(evidence, content, original=generated) if content else None,
+        "report": report,
+        "usage": None if run is None else {
+            "provider": run.provider, "model": run.model, "status": run.status, "cost_status": run.cost_status,
+            "estimated_cost_usd": run.estimated_cost_usd, "reported_cost_usd": run.reported_cost_usd,
+            "input_tokens": run.input_tokens, "output_tokens": run.output_tokens},
+    }
+
+
+def summary(draft: DocumentDraft) -> dict[str, Any]:
+    issues = (draft.report or {}).get("issues", [])
+    return {
+        "id": draft.id, "application_id": draft.application_id, "kind": draft.kind, "status": draft.status,
+        "model_id": draft.model_id, "created_at": draft.created_at, "updated_at": draft.updated_at,
+        "error_type": draft.error_type, "error": draft.error,
+        "blocking_issues": sum(i["severity"] == "blocking" for i in issues) if draft.report else None,
+        "warnings": sum(i["severity"] == "warning" for i in issues) if draft.report else None,
+    }

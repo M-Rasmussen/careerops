@@ -846,3 +846,53 @@ class ApplicationDocumentSelection(Base):
                              name="fk_selection_document_kind", ondelete="RESTRICT"),
         Index("ix_application_document_selections_version", "version_id"),
     )
+
+
+DRAFT_KINDS = ("resume",)  # cover letters later
+DRAFT_STATUSES = ("generating", "ready", "failed", "discarded")
+
+
+class DocumentDraft(Base):
+    """An AI-generated document draft for one application (Stage 2D.2B). `generated` is the model's validated output,
+    written once and never changed; `content` is the user's editable copy; `report` the checks of `content`.
+    `evidence` is exactly what the draft was generated and is checked against (no contact details). Model, tokens and
+    cost live on the agent_runs row (`run_id`). Identity, evidence and `generated` are immutable (trigger); nothing
+    returns to generating, failed can only become discarded, discarded is final. One generating draft per application."""
+
+    __tablename__ = "document_drafts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # CASCADE: drafts are working material of a Preparing application (submitted applications can't be deleted).
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(12), default="generating")
+    version: Mapped[int] = mapped_column(Integer, default=1)  # optimistic concurrency for edits
+    model_id: Mapped[str] = mapped_column(String(220))  # the allowlisted model requested ("openrouter:vendor/model")
+    prompt_version: Mapped[str] = mapped_column(String(40))
+    idempotency_key: Mapped[uuid.UUID] = mapped_column()
+    snapshot_version: Mapped[int] = mapped_column(Integer)  # application_applicant_info.version used
+    job_description_sha256: Mapped[str] = mapped_column(String(64))
+    runner: Mapped[str | None] = mapped_column(String(36))  # API process running the generation (restart detection)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    generated: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    content: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    error_type: Mapped[str | None] = mapped_column(String(40))
+    error: Mapped[str | None] = mapped_column(String(500))  # a safe, user-facing message (never provider bodies)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('resume')", name="ck_document_drafts_kind"),  # DRAFT_KINDS
+        CheckConstraint(f"status IN {DRAFT_STATUSES}", name="ck_document_drafts_status"),
+        CheckConstraint("version >= 1", name="ck_document_drafts_version"),
+        CheckConstraint("status <> 'generating' OR generated IS NULL", name="ck_document_drafts_generating"),
+        CheckConstraint("status <> 'ready' OR (generated IS NOT NULL AND content IS NOT NULL AND report IS NOT NULL)",
+                        name="ck_document_drafts_ready"),
+        CheckConstraint("status <> 'failed' OR error_type IS NOT NULL", name="ck_document_drafts_failed"),
+        UniqueConstraint("idempotency_key", name="uq_document_drafts_idempotency_key"),
+        Index("ix_document_drafts_application", "application_id"),
+        Index("uq_document_drafts_one_generating", "application_id", unique=True,
+              postgresql_where=text("status = 'generating'")),
+    )

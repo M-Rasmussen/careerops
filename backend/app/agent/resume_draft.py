@@ -373,8 +373,9 @@ def _check_summary(evidence: ResumeEvidence, output: ResumeDraftOutput, vocab: t
 
 
 class SourcedText(BaseModel):
-    text: str  # generated wording
+    text: str  # generated wording (or the user's edit of it)
     facts: list[str]  # the evidence it cites (fact ids / education refs)
+    edited: bool = False  # changed by the user after generation: the checks still apply, nothing is "verified" by editing
 
 
 class ResumeSection(BaseModel):
@@ -412,20 +413,28 @@ class GeneratedResume(BaseModel):
     gaps: list[Gap]
 
 
-def assemble(evidence: ResumeEvidence, output: ResumeDraftOutput) -> GeneratedResume:
+def assemble(evidence: ResumeEvidence, output: ResumeDraftOutput, original: ResumeDraftOutput | None = None) -> GeneratedResume:
     """Puts the generated wording under the snapshot's own employer / title / dates / project / school. Unknown refs
-    (already blocking issues) are left out of the sections, never given invented headings."""
+    (already blocking issues) are left out of the sections, never given invented headings. With `original` (the
+    model's output), text that isn't exactly as generated (wording or citations) is marked `edited`."""
+    generated: set[tuple[str, str, tuple[str, ...]]] = set()
+    if original is not None:
+        generated |= {("summary", b.text, tuple(b.facts)) for b in original.summary}
+        generated |= {(s.ref, b.text, tuple(b.facts)) for s in original.experience + original.projects for b in s.bullets}
+
+    def sourced(where: str, b: CitedText) -> SourcedText:
+        return SourcedText(text=b.text, facts=b.facts, edited=original is not None and (where, b.text, tuple(b.facts)) not in generated)
 
     def section(draft: SectionDraft) -> ResumeSection | None:
         r = evidence.record(draft.ref)
         if r is None:
             return None
         return ResumeSection(ref=r.ref, record_id=r.record_id, name=r.name, title=r.title, dates=r.dates,
-                             location=r.location, bullets=[SourcedText(text=b.text, facts=b.facts) for b in draft.bullets])
+                             location=r.location, bullets=[sourced(r.ref, b) for b in draft.bullets])
 
     education = {e.ref: e for e in evidence.education}
     return GeneratedResume(
-        summary=[SourcedText(text=s.text, facts=s.facts) for s in output.summary],
+        summary=[sourced("summary", s) for s in output.summary],
         experience=[s for d in output.experience if d.ref.startswith("X") and (s := section(d))],
         projects=[s for d in output.projects if d.ref.startswith("P") and (s := section(d))],
         skills=list(output.skills),

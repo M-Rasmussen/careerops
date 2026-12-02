@@ -1185,3 +1185,38 @@ class GenerationStatus(BaseModel):
     max_output_tokens: int
     budget: GenerationBudget
     privacy: GenerationPrivacy
+
+
+# --- Document drafts (Stage 2D.2B) ---
+
+
+class DocumentDraftCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: Annotated[str, Field(min_length=1, max_length=220)]  # an id from GET /api/ai/generation; nothing else
+    idempotency_key: uuid.UUID  # the same key again returns the same draft (no second generation)
+
+
+class DocumentDraftSummary(BaseModel):
+    id: uuid.UUID
+    application_id: uuid.UUID
+    kind: str
+    status: Literal["generating", "ready", "failed", "discarded"]
+    model_id: str
+    created_at: datetime
+    updated_at: datetime
+    error_type: str | None
+    error: str | None
+    blocking_issues: int | None  # None until generated; 0 means no blocking finding, not "verified"
+    warnings: int | None
+
+
+class DraftUsage(BaseModel):
+    provider: str
+    model: str
+    status: str
+    cost_status: str  # none / reserved / reported / assumed (see the AI usage ledger)
+    estimated_cost_usd: Decimal | None
+    reported_cost_usd: Decimal | None
+    input_tokens: int | None
+    output_tokens: int | None

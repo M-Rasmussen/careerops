@@ -9,7 +9,7 @@ skills are referenced by name. Contact details and application answers are not e
 
 import re
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from app.schemas import ApplicantSnapshot
@@ -174,3 +174,36 @@ def attributable(record: RecordEvidence, vocabulary: tuple[str, ...]) -> set[str
     """What a bullet about this record may name: its technologies list and what its own description mentions. Global
     skills don't count: knowing a skill doesn't show it was used at this employer or on this project."""
     return {canonical(t) for t in record.technologies} | technologies_in(record.text, vocabulary)
+
+
+# --- Stored form (a draft keeps the exact evidence it was generated and checked against) ---
+
+
+def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
+    def record(r: RecordEvidence) -> dict[str, Any]:
+        return {"ref": r.ref, "record_id": str(r.record_id), "name": r.name, "title": r.title, "dates": r.dates,
+                "location": r.location, "technologies": list(r.technologies),
+                "facts": [{"id": f.id, "kind": f.kind, "text": f.text} for f in r.facts]}
+
+    return {
+        "experience": [record(r) for r in ev.experience],
+        "projects": [record(r) for r in ev.projects],
+        "education": [{"ref": e.ref, "record_id": str(e.record_id), "institution": e.institution, "degree": e.degree,
+                       "field_of_study": e.field_of_study, "dates": e.dates} for e in ev.education],
+        "skills": [{"name": s.name, "category": s.category} for s in ev.skills],
+    }
+
+
+def evidence_from_json(data: dict[str, Any]) -> ResumeEvidence:
+    def record(r: dict[str, Any]) -> RecordEvidence:
+        return RecordEvidence(
+            ref=r["ref"], record_id=UUID(r["record_id"]), name=r["name"], title=r["title"], dates=r["dates"],
+            location=r["location"], technologies=tuple(r["technologies"]),
+            facts=tuple(Fact(f["id"], r["ref"], f["kind"], f["text"]) for f in r["facts"]))
+
+    experience = tuple(record(r) for r in data["experience"])
+    projects = tuple(record(r) for r in data["projects"])
+    education = tuple(EducationEvidence(e["ref"], UUID(e["record_id"]), e["institution"], e["degree"], e["field_of_study"],
+                                        e["dates"]) for e in data["education"])
+    skills = tuple(SkillEvidence(s["name"], s["category"]) for s in data["skills"])
+    return ResumeEvidence(experience, projects, education, skills, {f.id: f for r in (*experience, *projects) for f in r.facts})
