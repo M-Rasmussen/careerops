@@ -427,8 +427,11 @@ describe("employer-source discovery", () => {
 });
 
 describe("background sync progress", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("polls a running run, updates progress and counts without a reload, and marks partial completion", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Only the poll interval is fake, so it fires only when advanced; React, user-event and waitFor keep real timers.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const adapter = spiedAdapter();
     const [base] = await adapter.listDiscoveryRuns(1, 0);
     const running = { ...base, id: "r1", status: "running" as const, trigger: "manual" as const, tasks_total: 3, tasks_done: 0,
@@ -446,15 +449,18 @@ describe("background sync progress", () => {
     const status = await screen.findByRole("region", { name: "Discovery run status" });
     expect(status).toHaveTextContent("3 sources queued · 0 completed · 3 remaining");
     expect(screen.getByRole("button", { name: "Discovery running…" })).toBeDisabled();
-    const summaryCalls = (adapter.getDiscoverySummary as ReturnType<typeof vi.fn>).mock.calls.length;
+    // Baseline once page load and the post-click refresh have both fetched counts, before any poll.
+    await waitFor(() => expect(adapter.getDiscoverySummary).toHaveBeenCalledTimes(2));
+    expect(adapter.getDiscoveryRun).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2100);
     await waitFor(() => expect(status).toHaveTextContent("1 completed · 2 remaining"));
-    expect((adapter.getDiscoverySummary as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(summaryCalls);  // counts refresh
+    expect(adapter.getDiscoveryRun).toHaveBeenCalledTimes(1);
+    // The counts refetch runs in an effect after the status renders, so wait for it rather than checking at once.
+    await waitFor(() => expect(adapter.getDiscoverySummary).toHaveBeenCalledTimes(3));  // counts refresh
     await vi.advanceTimersByTimeAsync(2100);
     await waitFor(() => expect(status).toHaveTextContent("partially completed"));
     expect(status).toHaveTextContent("3 completed · 0 remaining · 1 failed");
     expect(status).toHaveTextContent("Error — Acme (Greenhouse): HTTP 503");
     expect(screen.getByRole("button", { name: "Run discovery" })).toBeEnabled();
-    vi.useRealTimers();
   });
 });
