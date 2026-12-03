@@ -26,7 +26,7 @@ from app.agent.resume_draft import (
     ValidationReport, _check_education, _check_records, _check_summary, _overlap, _quantity_issues, _strip,
 )
 from app.agent.resume_facts import (
-    Fact, RecordEvidence, ResumeEvidence, attributable, canonical, chronological, is_group_heading, technologies_in,
+    Fact, RecordEvidence, ResumeEvidence, canonical, chronological, is_group_heading, technologies_in,
 )
 from app.agent.skill_categories import CATEGORIES, category
 from app.services.technologies import BY_NAME
@@ -196,6 +196,53 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
 
 
+# --- Technology evidence (v5) ---
+
+# Nouns that make a nearby ambiguous name read as the technology ("celery jobs", "express api", "spark cluster"), not
+# the ordinary word ("spring planning", "express concerns", "rust prevention").
+TECH_CONTEXT = frozenset("""
+    api apis app apps application applications service services server servers backend back-end frontend front-end
+    framework frameworks library libraries lib job jobs task tasks worker workers queue queues broker cluster clusters
+    code codebase endpoint endpoints route routes routing middleware component components store reducer reducers module
+    modules package packages script scripts pipeline pipelines container containers deployment deployments schema query
+    queries cli crate crates cargo sdk ui ios macos android microservice microservices dataframe dataframes etl
+    streaming controller controllers migrations
+""".split())
+_WORDS = re.compile(r"[a-z0-9][a-z0-9+#-]*")
+WINDOW = 3  # words on each side
+
+
+def _technical_context(text: str, start: int, end: int, vocab: tuple[str, ...]) -> bool:
+    if text[end:end + 3] == ".js":  # "express.js", "vue.js": written as the library
+        return True
+    before = _WORDS.findall(text[:start])[-WINDOW:]
+    after = _WORDS.findall(text[end:])[:WINDOW]
+    near = before + after
+    return bool(TECH_CONTEXT.intersection(near)) or bool(technologies_in(" ".join(near), vocab))
+
+
+def evidenced(text: str, vocab: tuple[str, ...], candidates: tuple[str, ...]) -> set[str]:
+    """Technologies `text` shows (canonical names). The shared matcher (`technologies_in`), plus, for `candidates` it
+    only accepts written exactly (ambiguous words such as Celery, Express, Spring, Rust), any capitalization when the
+    word appears whole and next to technical context. `candidates` are names the applicant lists for this record (its
+    technology inventory) or as skills: an inventory only helps read an ambiguous word, it is never evidence by itself.
+    One- and two-letter names (Go, R, C, JS) still need their exact spelling."""
+    found = technologies_in(text, vocab)
+    lowered = text.casefold()
+    for name in dict.fromkeys(candidates):
+        if len(name) <= 2 or canonical(name) in found:
+            continue
+        for m in re.finditer(rf"(?<![\w+#.]){re.escape(name.casefold())}(?![\w+#])", lowered):
+            if _technical_context(lowered, m.start(), m.end(), vocab):
+                found.add(canonical(name))
+                break
+    return found
+
+
+def _candidates(evidence: ResumeEvidence, record: RecordEvidence) -> tuple[str, ...]:
+    return (*record.technologies, *(s.name for s in evidence.skills))
+
+
 # --- Deterministic checks ---
 
 # A leading leadership verb -> the words in the cited facts or the record's title that support that kind of claim.
@@ -216,7 +263,8 @@ _FIRST_WORD = re.compile(r"^\W*([A-Za-z]+)")
 
 def _check_bullets(evidence: ResumeEvidence, record: RecordEvidence, section: Any, where: str,
                    vocab: tuple[str, ...], add: Any) -> None:
-    allowed_tech = attributable(record, vocab)
+    candidates = _candidates(evidence, record)
+    allowed_tech = {canonical(t) for t in record.technologies} | evidenced(record.text, vocab, candidates)
     texts: Counter[str] = Counter()
     for j, bullet in enumerate(section.bullets):
         at = f"{where}.bullets[{j}]"
@@ -240,12 +288,12 @@ def _check_bullets(evidence: ResumeEvidence, record: RecordEvidence, section: An
         title = record.title or ""
         record_meta = f"{record.dates}\n{title}" if own else ""
         _quantity_issues(bullet.text, f"{cited_text}\n{record_meta}", at, add)
-        named = technologies_in(bullet.text, vocab)
+        named = technologies_in(bullet.text, vocab)  # the claim: as strict as before (the model writes names properly)
         unsupported = named - allowed_tech
         if unsupported:
             add("blocking", "unsupported_technology", at,
                 f"Names {', '.join(sorted(unsupported))}, which {record.name}'s description and technologies don't mention.")
-        loose = (named & allowed_tech) - technologies_in(f"{cited_text}\n{title if own else ''}", vocab)
+        loose = (named & allowed_tech) - evidenced(f"{cited_text}\n{title if own else ''}", vocab, candidates)
         if loose:  # v4: a warning. v5: a technology list alone never shows what this task used.
             add("blocking", "technology_not_in_cited_facts", at,
                 f"Names {', '.join(sorted(loose))}, which the cited facts don't mention (only {record.name}'s technology "
@@ -285,7 +333,7 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
 
     # Skills: the applicant's own skills, or technologies a record's facts show being used (not a list alone).
     own = {canonical(s.name) for s in evidence.skills}
-    shown = {t for r in (*evidence.experience, *evidence.projects) for t in technologies_in(r.text, vocab)}
+    shown = {t for r in (*evidence.experience, *evidence.projects) for t in evidenced(r.text, vocab, _candidates(evidence, r))}
     seen: dict[str, str] = {}
     for g, group in enumerate(output.skill_groups):
         for i, name in enumerate(group.skills):
@@ -407,7 +455,7 @@ def review_aids(evidence: ResumeEvidence) -> dict[str, Any]:
     for s in evidence.skills:
         offer(s.name, s.category)
     for r in (*evidence.experience, *evidence.projects):
-        shown = technologies_in(r.text, vocab)
+        shown = evidenced(r.text, vocab, _candidates(evidence, r))
         for t in r.technologies:
             if canonical(t) in shown:
                 offer(t, "")
