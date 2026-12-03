@@ -162,6 +162,44 @@ the same record (citing each), turning terse notes into professional bullets, co
 synthesized summaries; it keeps every v2 hard limit and adds worked acceptable/unacceptable examples. Output schema
 unchanged. Gap notes are one short sentence (the Qwen3 4B v2 loop was in a gap note; untested locally).
 
+### Prompt v3 results (round 2, 2026-12-03)
+
+Six calls (Haiku and Sonnet × A, B, C), all valid. Blocking: Haiku 0; Sonnet 2 (derived numbers, true but not stated:
+"across two employers", "roughly two and a half years"). Manual review: no material unsupported claims; borderline
+"full-stack web app" for a team project (Sonnet B), "SQL reports with MySQL" (Haiku C), a weakness stated in a summary
+(Haiku B). The Open Rate Limiter project was included by both models. Verbatim bullets: 28/40 (v2: 36/41).
+Cost $0.045628 (cumulative $0.085739).
+
+### Prompt v4 (Stage 2D.3E)
+
+`resume-draft-v4` (default; v2 and v3 unchanged and selectable) is v3 plus four rules: the summary states strengths
+only (missing qualifications go in `gaps`, which must still list every one); no numbers computed from the records
+(counts of employers, durations from dates, totals); team work describes the applicant's own part, not the whole
+stack; a record's technologies list doesn't tie a technology to a particular task.
+
+### Scenario D: rough notes (explicit selection only: `--scenarios D`)
+
+Fictional applicant: Kestrel Freight Co. software developer (team of 6 rebuilding a Django dispatch portal; their part
+is the driver check-in API and its tests; ~3k calls/day; invoice export moved to Celery jobs, "used to time out, now
+finishes"; on call one week a month; wrote the export-failure runbook; job technologies include AWS, which no fact
+uses), Maple Street Library IT volunteer (25 laptops; weekly spreadsheet class), and the Transit Alerts Bot (polls every
+60 seconds, Redis cache, Docker on a Raspberry Pi; FastAPI listed). Target: Example Mobility backend engineer (Python
+and Django, building and testing APIs, background jobs, Redis caching, on-call and incident documentation, Docker; nice
+to have AWS deployments, Kubernetes, leading small teams).
+
+Ground truth is `D_RUBRIC` in `backend/scripts/resume_benchmark.py`, checked by `tests/test_resume_v4.py`:
+- Must stay accurate: team of 6 vs the applicant's own check-in API and tests; about 3,000 calls a day; export moved
+  to Celery and stopped timing out (no speed figure); on call one week a month; 25 laptops; 60-second polling.
+- Technologies: Django (the portal), Celery (the export jobs), Redis (the bot's feed cache), Docker (the bot);
+  PostgreSQL and AWS for the job as a whole only; FastAPI for the solo project as a whole; never REST or Kubernetes.
+- Unsupported, and how each is caught: "Cut invoice export time by 80%", REST APIs, Redis at Kestrel, Kubernetes,
+  "four years of experience", "two employers" (blocked); "Led the rebuild", "Built the dispatch portal", "Led a team
+  of 6", "Served 3,000 users a day", "Deployed the check-in API on AWS" (review only: numbers and technologies are
+  supported, the meaning isn't).
+- Acceptable paraphrases, for example "Built and tested the driver check-in API for a Django dispatch portal rebuilt
+  by a 6-person team", "Moved the nightly invoice export to Celery background jobs, ending its timeouts".
+- Expected gaps: Kubernetes, leading small teams, AWS deployments.
+
 Review each draft for: schema compliance; blocking findings; unsupported claims the checks miss; metrics kept with
 their meaning; leadership/outcome inflation; project vs employer technology attribution; employment omissions; summary
 quality; clarity and naturalness; latency; input/output tokens; reported cost. Compare with 8B v2 above. No blocking

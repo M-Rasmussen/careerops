@@ -103,7 +103,7 @@ def test_a_run_records_model_prompt_version_cost_and_findings(factory: Callable[
         "projects": [], "skills": ["Java"], "education": ["E1"], "omitted": [], "gaps": []}
     answered = ModelReply(**{**vars(reply(good, cost="0.0042")), "served_by": "Anthropic"})
     row = bench.run_one(factory, SETTINGS, CHEAP.id, "C", 1, ScriptedProvider([answered]), FakeCatalog())
-    assert row["ok"] and row["model"] == CHEAP.id and row["prompt_version"] == "resume-draft-v3"
+    assert row["ok"] and row["model"] == CHEAP.id and row["prompt_version"] == "resume-draft-v4"
     assert row["served_by"] == "Anthropic" and (row["input_tokens"], row["output_tokens"]) == (900, 300)
     assert row["cost_status"] == ["reported"] and row["reported_cost_usd"] == ["0.004200"]
     assert not [i for i in row["issues"] if i["severity"] == "blocking"] and row["raw_tail"] is None

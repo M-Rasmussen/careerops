@@ -18,6 +18,7 @@ from app.schemas import ApplicantSnapshot
 from scripts.resume_benchmark import SCENARIOS
 
 V2_SHA256 = "ecd71f8193a951b4ba265856c6a682778b2c54b3d91dd528d6784505ce075417"  # resume-draft-v2 as committed (aba66ae)
+V3_SHA256 = "679d094c3b01b0b5b298f7bb2dbeef601c46deb98af0c2b5b0067585699ae319"  # resume-draft-v3 as committed (686da6a)
 SCHEMA_SHA256 = "6e2237c60ef4e626fdc111f21f52a3f994b34e91abfe3e6c9b195864e5a43b3c"  # unchanged since Stage 2D.2A
 
 
@@ -50,11 +51,15 @@ A_JOBS = [{"ref": "X1", "bullets": [bullet("Designed and built a FastAPI REST AP
 # --- Versions and contract ---
 
 
-def test_v3_is_the_default_and_v2_is_preserved_unchanged() -> None:
-    assert PROMPT_VERSION == "resume-draft-v3" and set(SYSTEM_PROMPTS) == {"resume-draft-v2", "resume-draft-v3"}
+def test_earlier_prompt_versions_are_preserved_unchanged_and_selectable() -> None:
+    assert PROMPT_VERSION == "resume-draft-v4"
+    assert set(SYSTEM_PROMPTS) == {"resume-draft-v2", "resume-draft-v3", "resume-draft-v4"}
     assert hashlib.sha256(SYSTEM_PROMPTS["resume-draft-v2"].encode()).hexdigest() == V2_SHA256
+    assert hashlib.sha256(SYSTEM_PROMPTS["resume-draft-v3"].encode()).hexdigest() == V3_SHA256
     ev, (_, job) = evidence("A"), SCENARIOS["A"]
-    assert build_messages(ev, job.company, job.title, job.description)[0]["content"] == SYSTEM_PROMPTS["resume-draft-v3"]
+    assert build_messages(ev, job.company, job.title, job.description)[0]["content"] == SYSTEM_PROMPTS["resume-draft-v4"]
+    v3 = build_messages(ev, job.company, job.title, job.description, "resume-draft-v3")
+    assert v3[0]["content"] == SYSTEM_PROMPTS["resume-draft-v3"]
     v2 = build_messages(ev, job.company, job.title, job.description, "resume-draft-v2")
     assert v2[0]["content"] == SYSTEM_PROMPTS["resume-draft-v2"]
     assert v2[1] == build_messages(ev, job.company, job.title, job.description)[1]  # same evidence and job either way
@@ -224,5 +229,5 @@ def test_a_number_only_in_the_job_posting_is_blocked() -> None:
 
 def test_assembled_drafts_record_the_prompt_version_used() -> None:
     out = output(experience=A_JOBS, omitted=["P1"])
-    assert assemble(evidence("A"), out).prompt_version == "resume-draft-v3"
+    assert assemble(evidence("A"), out).prompt_version == "resume-draft-v4"
     assert assemble(evidence("A"), out, prompt_version="resume-draft-v2").prompt_version == "resume-draft-v2"

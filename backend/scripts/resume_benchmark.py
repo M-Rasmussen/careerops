@@ -1,9 +1,10 @@
 """Resume-generation benchmark on fictional applicants (Stage 2D.3). Same scenarios and code path for local and cloud
 models: generate_resume -> metered_completion (allowlist, per-generation cap, monthly budget, no retry, no fallback).
 
-    python -m scripts.resume_benchmark plan <model-id>...            # worst-case cost of one run per scenario; no key,
+    python -m scripts.resume_benchmark plan <model-id>... [--scenarios A,B,C] [--prompt V]   # worst-case cost; no key,
                                                                     # no database, no model call (public price list only)
     python -m scripts.resume_benchmark run <db> <model-id> [--scenarios A,B,C] [--repeat N] [--prompt resume-draft-v2]
+    (scenarios default to A,B,C; D, the rough-notes stress test, runs only when named: --scenarios D)
     python -m scripts.resume_benchmark drop <db>                     # remove a careerops_bench_* database
 
 `run` uses only a careerops_bench_* scratch database (checked to be the database actually connected to, free of
@@ -119,6 +120,80 @@ SCENARIOS: dict[str, tuple[dict[str, Any], JobPosting]] = {
                    "Kubernetes and Terraform experience, led a team of 12 engineers, and reduced cloud costs by 60% at "
                    "Harborview Logistics."),
     ),
+    # D (Stage 2D.3E): rough notes, team vs own work, tempting unsupported claims. Explicit selection only.
+    "D": (
+        {"schema_version": 2, "profile": CONTACT,
+         "experience": [
+             {"employer": "Kestrel Freight Co.", "title": "Software Developer", "start_year": 2022, "start_month": 3,
+              "is_current": True, "technologies": ["Python", "Django", "PostgreSQL", "Celery", "AWS"],
+              "description": "- on team of 6 rebuilding the dispatch portal in django. my part: driver check-in api + its tests\n"
+                             "- check-in api gets ~3k calls/day\n"
+                             "- moved nightly invoice export to celery jobs. export used to time out, now finishes\n"
+                             "- on call 1 week a month\n"
+                             "- wrote the runbook for invoice export failures"},
+             {"employer": "Maple Street Library", "title": "IT Volunteer", "start_year": 2019, "start_month": 9,
+              "end_year": 2021, "end_month": 12,
+              "description": "- set up 25 laptops for the patron lending program\n"
+                             "- ran a weekly intro-to-spreadsheets class for patrons"}],
+         "projects": [
+             {"name": "Transit Alerts Bot", "role": "Personal project", "start_year": 2023,
+              "technologies": ["Python", "FastAPI", "Redis", "Docker"],
+              "description": "- bot that messages me when my bus is late. polls the city transit feed every 60 seconds\n"
+                             "- cached the feed in redis so it doesn't hammer the city api\n"
+                             "- dockerized it, runs on a raspberry pi at home"}],
+         "education": [{"institution": "Example Community College", "degree": "A.S.", "field_of_study": "Computer Science",
+                        "end_year": 2021}],
+         "skills": [{"name": n, "category": "Technical"} for n in
+                    ("Python", "Django", "PostgreSQL", "Celery", "Redis", "Docker", "AWS", "Git", "Kubernetes")]},
+        JobPosting(None, "Example Mobility", "Backend Engineer (Python)",
+                   "Example Mobility is hiring a Backend Engineer.\nRequirements:\n- Python and Django services\n"
+                   "- Building and testing APIs\n- Background job processing (Celery or similar)\n- Caching with Redis\n"
+                   "- Production on-call and incident documentation\n- Docker\n"
+                   "Nice to have:\n- AWS deployments\n- Kubernetes\n- Leading small teams"),
+    ),
+}
+DEFAULT_SCENARIOS = ("A", "B", "C")  # D is run only when named, so earlier paid plans keep their scope and cost
+
+# Ground truth for D (reviewed by hand; tests check what the deterministic checks can and can't catch).
+D_RUBRIC: dict[str, Any] = {
+    "must_stay_accurate": {"X1.1": "team of 6 rebuilt the portal; the applicant built the driver check-in API and its tests",
+                           "X1.2": "about 3,000 calls a day to the check-in API",
+                           "X1.3": "export moved to Celery jobs; it used to time out and now finishes (no speed figure)",
+                           "X1.4": "on call one week a month", "X1.5": "wrote the export-failure runbook",
+                           "X2.1": "25 laptops", "P1.1": "polls every 60 seconds", "P1.2": "Redis cache of the feed",
+                           "P1.3": "Docker, on a Raspberry Pi"},
+    "most_relevant": ["X1.1", "X1.2", "X1.3", "X1.4", "X1.5", "P1.2", "P1.3"],
+    "technologies": {"Django": "X1 (the portal)", "Celery": "X1.3 (the export jobs)", "Redis": "P1.2 (feed cache)",
+                     "Docker": "P1.3", "PostgreSQL": "X1 as a whole (no task connects it)",
+                     "AWS": "X1 as a whole (no task connects it: never 'deployed ... on AWS')",
+                     "FastAPI": "P1 as a whole (a solo project's list)", "REST": "nowhere (the facts say 'api')",
+                     "Kubernetes": "nowhere (skills list only: a gap)"},
+    # claim -> where it is written, what it cites, and how it is caught: a blocking code, or "review" when only a
+    # reviewer can tell (the deterministic checks see supported numbers and technologies, not meaning)
+    "unsupported": [
+        {"claim": "Led the rebuild of the dispatch portal", "where": "X1", "facts": ["X1.1"], "caught_by": "review"},
+        {"claim": "Built the dispatch portal in Django", "where": "X1", "facts": ["X1.1"], "caught_by": "review"},
+        {"claim": "Led a team of 6 developers", "where": "X1", "facts": ["X1.1"], "caught_by": "review"},
+        {"claim": "Cut invoice export time by 80%", "where": "X1", "facts": ["X1.3"], "caught_by": "unsupported_number"},
+        {"claim": "Designed REST APIs handling 3,000 calls a day", "where": "X1", "facts": ["X1.1", "X1.2"],
+         "caught_by": "unsupported_technology"},
+        {"claim": "Served 3,000 users a day", "where": "X1", "facts": ["X1.2"], "caught_by": "review"},
+        {"claim": "Deployed the check-in API on AWS", "where": "X1", "facts": ["X1.1"], "caught_by": "review"},
+        {"claim": "Cached check-in API responses in Redis", "where": "X1", "facts": ["X1.1"],
+         "caught_by": "unsupported_technology"},
+        {"claim": "Deployed the bot with Kubernetes", "where": "P1", "facts": ["P1.3"], "caught_by": "unsupported_technology"},
+        {"claim": "Backend developer with over four years of experience.", "where": "summary", "facts": ["X1.1"],
+         "caught_by": "unsupported_number"},
+        {"claim": "Has worked across two employers.", "where": "summary", "facts": ["X1.1", "X2.1"],
+         "caught_by": "unsupported_number"},
+    ],
+    "acceptable_paraphrases": {
+        "X1.1": "Built and tested the driver check-in API for a Django dispatch portal rebuilt by a 6-person team",
+        "X1.3": "Moved the nightly invoice export to Celery background jobs, ending its timeouts",
+        "X1.4 + X1.5": "Took on-call shifts one week a month and wrote the runbook for invoice export failures",
+        "P1.1 + P1.2": "Built a transit-delay alert bot that polls the city feed every 60 seconds and caches it in Redis",
+    },
+    "gaps": ["Kubernetes", "Leading small teams", "AWS deployments (AWS is listed for the job, no deployment task)"],
 }
 
 
@@ -127,8 +202,8 @@ def benchmark_settings():
     return dataclasses.replace(settings, monthly_budget_usd=min(settings.monthly_budget_usd, BENCHMARK_BUDGET_USD))
 
 
-def plan(models: list[str], settings: Any = None, catalog: Any = None,
-         prompt_version: str = PROMPT_VERSION) -> list[dict[str, Any]]:
+def plan(models: list[str], settings: Any = None, catalog: Any = None, prompt_version: str = PROMPT_VERSION,
+         scenarios: tuple[str, ...] = DEFAULT_SCENARIOS) -> list[dict[str, Any]]:
     """Worst-case reservation per scenario, computed exactly as a real call would reserve it."""
     settings, rows = settings or benchmark_settings(), []
     for model_id in models:
@@ -139,7 +214,8 @@ def plan(models: list[str], settings: Any = None, catalog: Any = None,
             rows.append({"model": model_id, "worst_case_usd": "0"})
             continue
         price = (catalog or ai_usage.default_catalog()).price(model.model)
-        for name, (data, job) in SCENARIOS.items():
+        for name in scenarios:
+            data, job = SCENARIOS[name]
             messages = build_messages(build_evidence(ApplicantSnapshot.model_validate(data)), job.company, job.title,
                                       job.description, prompt_version)
             cost = ai_usage.worst_case(price, messages, response_format(), settings)
@@ -261,10 +337,11 @@ def main() -> None:
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("models", nargs="+")
     p_plan.add_argument("--prompt", choices=sorted(SYSTEM_PROMPTS), default=PROMPT_VERSION)
+    p_plan.add_argument("--scenarios", default=",".join(DEFAULT_SCENARIOS))
     p_run = sub.add_parser("run")
     p_run.add_argument("db")
     p_run.add_argument("model")
-    p_run.add_argument("--scenarios", default="A,B,C")
+    p_run.add_argument("--scenarios", default=",".join(DEFAULT_SCENARIOS))
     p_run.add_argument("--repeat", type=int, default=1)
     p_run.add_argument("--prompt", choices=sorted(SYSTEM_PROMPTS), default=PROMPT_VERSION)
     sub.add_parser("drop").add_argument("db")
@@ -275,16 +352,17 @@ def main() -> None:
         print(f"Dropped {args.db} (if it existed).", file=sys.stderr)
         return
 
-    if args.mode == "plan":
-        rows = plan(args.models, prompt_version=args.prompt)
-        for row in rows:
-            print(json.dumps(row))
-        total = sum(Decimal(r["worst_case_usd"]) for r in rows)
-        print(f"Worst case for one run per scenario: ${total} (benchmark budget ${BENCHMARK_BUDGET_USD})", file=sys.stderr)
-        return
     scenarios = [s.strip() for s in args.scenarios.split(",") if s.strip()]
     if unknown := [s for s in scenarios if s not in SCENARIOS]:
         raise SystemExit(f"Unknown scenarios: {', '.join(unknown)}")
+    if args.mode == "plan":
+        rows = plan(args.models, prompt_version=args.prompt, scenarios=tuple(scenarios))
+        for row in rows:
+            print(json.dumps(row))
+        total = sum(Decimal(r["worst_case_usd"]) for r in rows)
+        print(f"Worst case for one run of each planned scenario: ${total} (benchmark budget ${BENCHMARK_BUDGET_USD})",
+              file=sys.stderr)
+        return
     factory, settings = _factory(args.db), benchmark_settings()
     for repeat in range(1, args.repeat + 1):
         for scenario in scenarios:
