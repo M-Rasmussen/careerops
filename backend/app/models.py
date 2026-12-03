@@ -682,7 +682,9 @@ class ApplicantProject(_Timestamps, Base):
     position: Mapped[int] = mapped_column(Integer, default=0)
     name: Mapped[str] = mapped_column(String(200))
     role: Mapped[str | None] = mapped_column(String(200))  # role or context
-    url: Mapped[str | None] = mapped_column(String(2048))
+    url: Mapped[str | None] = mapped_column(String(2048))  # unlabelled link (meaning not stated)
+    repository_url: Mapped[str | None] = mapped_column(String(2048))  # GitHub repository (github.com only)
+    demo_url: Mapped[str | None] = mapped_column(String(2048))  # live demo
     start_year: Mapped[int | None] = mapped_column(Integer)
     start_month: Mapped[int | None] = mapped_column(Integer)
     end_year: Mapped[int | None] = mapped_column(Integer)

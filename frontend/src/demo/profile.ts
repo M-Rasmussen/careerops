@@ -58,7 +58,8 @@ export function seedApplicant(): ApplicantState {
       { ...base(), name: "Docker", category: "DevOps", proficiency: null, years_experience: null },
     ],
     projects: [{
-      ...base(), position: 1, name: "Trail Conditions Tracker", role: "Personal project", url: "https://github.com/jordan-sample-demo/trails",
+      ...base(), position: 1, name: "Trail Conditions Tracker", role: "Personal project", url: null,
+      repository_url: "https://github.com/jordan-sample-demo/trails", demo_url: null,
       start_year: 2023, start_month: 4, end_year: null, end_month: null, is_ongoing: true,
       description: "- Collects fictional trail reports into a searchable map\n- Nightly import job with retry and alerting",
       technologies: ["Go", "SQLite", "Leaflet"],
@@ -83,8 +84,11 @@ const REQUIRED: Record<ProfileCollection, string[]> = {
 
 export function checkRecord(c: ProfileCollection, r: Record<string, unknown>, others: ProfileRecord[]): void {
   for (const f of REQUIRED[c]) if (!String(r[f] ?? "").trim()) throw new Error(`${f}: Field required`);
-  if ((c === "links" || c === "projects") && r.url != null && r.url !== "" && !http.test(String(r.url))) {
-    throw new Error("url: Input should be a valid URL");
+  for (const key of c === "projects" ? ["url", "repository_url", "demo_url"] : c === "links" ? ["url"] : []) {
+    if (r[key] != null && r[key] !== "" && !http.test(String(r[key]))) throw new Error(`${key}: Input should be a valid URL`);
+  }
+  if (c === "projects" && r.repository_url && !/^https?:\/\/(www\.)?github\.com\/[^/\s]+\/[^/\s]+/i.test(String(r.repository_url))) {
+    throw new Error("repository_url: Enter a GitHub repository link (https://github.com/owner/repository)");
   }
   if (c === "links") {
     if (!http.test(String(r.url))) throw new Error("url: Input should be a valid URL");

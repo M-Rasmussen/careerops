@@ -65,6 +65,24 @@ describe("Projects in My Profile", () => {
     expect((await adapter.getApplicantProfile()).skills.map((s) => s.name)).not.toContain("Rust");
   });
 
+  it("keeps a GitHub repository and a live demo as separately labelled links", async () => {
+    const adapter = await openProfile();
+    const projects = region("Projects");
+    expect(within(projects).getByText(/GitHub repository:/)).toHaveTextContent("https://github.com/jordan-sample-demo/trails");
+    await expect(adapter.createProfileRecord("projects", { name: "X", repository_url: "https://gitlab.com/a/b" }))
+      .rejects.toThrow(/GitHub repository link/);
+    await expect(adapter.createProfileRecord("projects", { name: "X", demo_url: "javascript:alert(1)" })).rejects.toThrow(/valid URL/);
+
+    await userEvent.click(within(projects).getByRole("button", { name: `Edit ${SEEDED}` }));
+    const edit = within(projects).getByRole("form", { name: `Edit ${SEEDED}` });
+    await userEvent.type(within(edit).getByLabelText("Live demo"), "https://trails.example.com/");
+    await userEvent.click(within(edit).getByRole("button", { name: "Save changes" }));
+    expect(await within(projects).findByText(/Live demo:/)).toHaveTextContent("https://trails.example.com/");
+    expect(adapter.updateProfileRecord).toHaveBeenCalledWith("projects", expect.any(String), expect.objectContaining({
+      demo_url: "https://trails.example.com/", repository_url: "https://github.com/jordan-sample-demo/trails" }));
+    expect(within(projects).queryByText(/^Link:/)).not.toBeInTheDocument(); // the unlabelled link stays empty
+  });
+
   it("refuses unsafe links and removes projects after confirming", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const adapter = await openProfile();

@@ -527,7 +527,12 @@ export interface ProfileProject extends ProfileRecordBase, DateRange {
   name: string;
   /** Role or context: "Personal project", "Capstone, team of 4", ... */
   role: string | null;
+  /** An unlabelled link (its meaning was never stated). */
   url: string | null;
+  /** GitHub repository (github.com only). */
+  repository_url: string | null;
+  /** Live demo. */
+  demo_url: string | null;
   is_ongoing: boolean;
   description: string | null;
   technologies: string[];

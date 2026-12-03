@@ -92,13 +92,17 @@ export const PROJECT_SPEC: SectionSpec<Content<ProfileProject>> = {
   intro: "Optional. List the technologies you used on each project there, so they're credited to that project and not to a job.",
   name: (r) => r.name,
   summary: (r) => {
-    const url = r.url && safeExternalUrl(r.url);
+    const links = ([["GitHub repository", r.repository_url], ["Live demo", r.demo_url], ["Link", r.url]] as [string, string | null][])
+      .filter((l): l is [string, string] => Boolean(l[1]));
     const dates = r.start_year != null || r.end_year != null || r.is_ongoing ? dateRange(r, r.is_ongoing, "Ongoing") : null;
     return (
       <>
         <strong>{r.name}</strong>{r.role && <> · {r.role}</>}
         {dates && <div className="muted small">{dates}</div>}
-        {r.url && <div className="small">{url ? <ExternalLink href={url}>{r.url}</ExternalLink> : r.url}</div>}
+        {links.map(([label, href]) => {
+          const safe = safeExternalUrl(href);
+          return <div key={label} className="small">{label}: {safe ? <ExternalLink href={safe}>{href}</ExternalLink> : href}</div>;
+        })}
         {(r.description || r.technologies.length > 0) && (
           <details>
             <summary>Description and technologies</summary>

@@ -5,7 +5,12 @@ Each employment record becomes X1, X2, ... and each project P1, P2, ... (in the 
 description becomes a numbered fact (X1.1, X1.2, ...), kept word for word. Bullet lines and prose sentences are
 accomplishment claims; a short heading-like line ("Platform team:") is context: it can be cited alongside an
 accomplishment but never supports a bullet on its own. Nothing substantive is discarded. Education is E1, E2, ...;
-skills are referenced by name. Contact details and application answers are not evidence and are never included."""
+skills are referenced by name. Contact details and application answers are not evidence and are never included.
+
+Stage 2D.5A adds structure for later composition, without changing any fact id, kind or text: an employment
+accomplishment's `group` is the id of the nearest heading above it in the same record (a client or engagement heading
+exactly as the applicant wrote it), records carry structured dates (`period`) for date ordering, and projects carry their
+labelled links. The prompts' projections (`resume_draft._record_json`) don't include any of it."""
 
 import re
 from dataclasses import dataclass, field
@@ -27,6 +32,16 @@ class Fact:
     record: str  # "X1" / "P2"
     kind: FactKind
     text: str  # the source line, bullet marker removed, otherwise verbatim
+    group: str | None = None  # employment accomplishments: id of the heading (context fact) they fall under, if any
+
+
+@dataclass(frozen=True)
+class Period:
+    """A record's dates as entered (month None = not stated). `current`: a current job / ongoing project."""
+
+    start: tuple[int, int | None] | None
+    end: tuple[int, int | None] | None
+    current: bool
 
 
 @dataclass(frozen=True)
@@ -42,6 +57,8 @@ class RecordEvidence:
     location: str | None
     technologies: tuple[str, ...]  # listed on this record (attributable to it)
     facts: tuple[Fact, ...]
+    period: Period | None = None  # structured dates; None in evidence stored before 2D.5A
+    links: tuple[tuple[str, str], ...] = ()  # projects: ("link" | "repository" | "demo", http(s) URL), as labelled
 
     @property
     def text(self) -> str:
@@ -109,17 +126,69 @@ def _is_context(line: str, is_bullet: bool, next_is_bullet: bool) -> bool:
         and not any(c.isdigit() for c in text)
 
 
-def split_facts(ref: str, description: str | None) -> tuple[Fact, ...]:
+# First words that make a short context line read as an accomplishment rather than a heading ("Led platform team").
+ACTION_WORDS = frozenset(
+    "led lead built build ran run wrote write won drove drive made make grew grow cut set own owned develop design "
+    "implement create manage improve reduce increase deliver mentor migrate automate support maintain work".split())
+
+
+def is_group_heading(text: str) -> bool:
+    """A context line that may head a group of accomplishments (a client, engagement or team name). Stricter than
+    `_is_context`: a short line without a trailing colon that starts like an action ("Led platform team",
+    "Mentored interns") is not a group heading."""
+    if text.endswith(":"):
+        return True
+    first = text.split()[0].casefold()
+    return not (first in ACTION_WORDS or (len(first) > 3 and first.endswith("ed")))
+
+
+def split_facts(ref: str, description: str | None, grouped: bool = False) -> tuple[Fact, ...]:
+    """`grouped` (employment records): each accomplishment gets the id of the nearest group heading above it. A context
+    line that isn't a group heading ends the current group, so nothing is attributed across an unclear boundary."""
     lines = [ln for ln in (description or "").splitlines() if ln.strip()]
     bullets = [bool(BULLET.match(ln)) for ln in lines]
-    facts = []
+    facts: list[Fact] = []
+    group: str | None = None
     for i, line in enumerate(lines):
         text = BULLET.sub("", line, count=1).strip()
         if not text:
             continue
-        kind: FactKind = "context" if _is_context(text, bullets[i], i + 1 < len(lines) and bullets[i + 1]) else "accomplishment"
-        facts.append(Fact(f"{ref}.{len(facts) + 1}", ref, kind, text))
+        fid = f"{ref}.{len(facts) + 1}"
+        if _is_context(text, bullets[i], i + 1 < len(lines) and bullets[i + 1]):
+            group = fid if grouped and is_group_heading(text) else None
+            facts.append(Fact(fid, ref, "context", text))
+        else:
+            facts.append(Fact(fid, ref, "accomplishment", text, group))
     return tuple(facts)
+
+
+def _period(r: Any, current: bool) -> Period:
+    def point(year: int | None, month: int | None) -> tuple[int, int | None] | None:
+        return None if year is None else (year, month)
+    return Period(point(r.start_year, r.start_month), point(r.end_year, r.end_month), current)
+
+
+def _project_links(r: Any) -> tuple[tuple[str, str], ...]:
+    return tuple((label, str(url)) for label, url in (("link", r.url), ("repository", getattr(r, "repository_url", None)),
+                                                      ("demo", getattr(r, "demo_url", None))) if url)
+
+
+def chronological(records: tuple[RecordEvidence, ...]) -> list[RecordEvidence]:
+    """Newest first: current records (latest start first), then by end date (or start date when there's no end), then
+    start date; a missing month counts as earlier in that year. Records without dates go last. Ties keep the
+    applicant's order. Nothing is computed from the dates (no durations)."""
+    def value(point: tuple[int, int | None] | None) -> int:
+        return -1 if point is None else point[0] * 100 + (point[1] or 0)
+
+    def key(item: tuple[int, RecordEvidence]) -> tuple[int, int, int, int]:
+        index, r = item
+        p = r.period
+        if p is None or (p.start is None and p.end is None):
+            return (2 if not (p and p.current) else 0, 0, 0, index)
+        latest = p.start if p.current else (p.end or p.start)
+        return (0 if p.current else 1, -value(latest), -value(p.start), index)
+
+    return [r for _, r in sorted(enumerate(records), key=key)]
 
 
 def build_evidence(snapshot: ApplicantSnapshot) -> ResumeEvidence:
@@ -128,7 +197,8 @@ def build_evidence(snapshot: ApplicantSnapshot) -> ResumeEvidence:
         RecordEvidence(
             ref=f"X{i}", record_id=r.id, name=r.employer, title=r.title,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_current, "Present"),
-            location=r.location, technologies=tuple(r.technologies), facts=split_facts(f"X{i}", r.description),
+            location=r.location, technologies=tuple(r.technologies), facts=split_facts(f"X{i}", r.description, grouped=True),
+            period=_period(r, r.is_current),
         )
         for i, r in enumerate(snapshot.experience, start=1)
     )
@@ -137,6 +207,7 @@ def build_evidence(snapshot: ApplicantSnapshot) -> ResumeEvidence:
             ref=f"P{i}", record_id=r.id, name=r.name, title=r.role,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_ongoing, "Ongoing"),
             location=None, technologies=tuple(r.technologies), facts=split_facts(f"P{i}", r.description),
+            period=_period(r, r.is_ongoing), links=_project_links(r),
         )
         for i, r in enumerate(snapshot.projects, start=1)
     )
@@ -181,9 +252,16 @@ def attributable(record: RecordEvidence, vocabulary: tuple[str, ...]) -> set[str
 
 def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
     def record(r: RecordEvidence) -> dict[str, Any]:
-        return {"ref": r.ref, "record_id": str(r.record_id), "name": r.name, "title": r.title, "dates": r.dates,
-                "location": r.location, "technologies": list(r.technologies),
-                "facts": [{"id": f.id, "kind": f.kind, "text": f.text} for f in r.facts]}
+        out = {"ref": r.ref, "record_id": str(r.record_id), "name": r.name, "title": r.title, "dates": r.dates,
+               "location": r.location, "technologies": list(r.technologies),
+               "facts": [{"id": f.id, "kind": f.kind, "text": f.text, **({"group": f.group} if f.group else {})}
+                         for f in r.facts]}
+        if r.period is not None:
+            out["period"] = {"start": r.period.start and list(r.period.start), "end": r.period.end and list(r.period.end),
+                             "current": r.period.current}
+        if r.links:
+            out["links"] = [list(link) for link in r.links]
+        return out
 
     return {
         "experience": [record(r) for r in ev.experience],
@@ -196,10 +274,13 @@ def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
 
 def evidence_from_json(data: dict[str, Any]) -> ResumeEvidence:
     def record(r: dict[str, Any]) -> RecordEvidence:
+        p = r.get("period")  # absent in evidence stored before 2D.5A: read as unknown, never derived afterwards
         return RecordEvidence(
             ref=r["ref"], record_id=UUID(r["record_id"]), name=r["name"], title=r["title"], dates=r["dates"],
             location=r["location"], technologies=tuple(r["technologies"]),
-            facts=tuple(Fact(f["id"], r["ref"], f["kind"], f["text"]) for f in r["facts"]))
+            facts=tuple(Fact(f["id"], r["ref"], f["kind"], f["text"], f.get("group")) for f in r["facts"]),
+            period=p and Period(p["start"] and tuple(p["start"]), p["end"] and tuple(p["end"]), p["current"]),
+            links=tuple(tuple(link) for link in r.get("links", ())))
 
     experience = tuple(record(r) for r in data["experience"])
     projects = tuple(record(r) for r in data["projects"])

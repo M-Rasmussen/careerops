@@ -227,7 +227,9 @@ export const EXPERIENCE_FIELDS: Field[] = [
 export const PROJECT_FIELDS: Field[] = [
   { key: "name", label: "Project name", required: true, max: 200 },
   { key: "role", label: "Role or context", max: 200 },
-  { key: "url", label: "Link", type: "url", max: 2048, wide: true },
+  { key: "repository_url", label: "GitHub repository", type: "url", max: 2048, wide: true },
+  { key: "demo_url", label: "Live demo", type: "url", max: 2048, wide: true },
+  { key: "url", label: "Other link", type: "url", max: 2048, wide: true },
   { key: "start_month", label: "Start month", type: "month" }, { key: "start_year", label: "Start year", type: "year" },
   { key: "end_month", label: "End month", type: "month" }, { key: "end_year", label: "End year", type: "year" },
   { key: "is_ongoing", label: "Ongoing", type: "checkbox" },

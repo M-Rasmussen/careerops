@@ -696,13 +696,22 @@ class ApplicantExperienceCreate(_Dated):
         return _check_dates(self, "is_current")
 
 
+def _github_repository(url: HttpUrl) -> HttpUrl:
+    """A GitHub repository link: github.com/<owner>/<repository>[/...]."""
+    if (url.host or "").lower() not in ("github.com", "www.github.com") or len([p for p in (url.path or "").split("/") if p]) < 2:
+        raise ValueError("Enter a GitHub repository link (https://github.com/owner/repository)")
+    return url
+
+
 class ApplicantProjectCreate(_Dated):
     """A project (personal, academic, open-source or within a job). `technologies` are the ones used on this project
     only, so they can be attributed to it; the Skills list stays global. Dates are optional."""
 
     name: _required(200)
     role: _text(200) = None  # role or context: "Personal project", "Capstone, team of 4", ...
-    url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # http(s) only
+    url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # http(s) only; an unlabelled link
+    repository_url: Annotated[HttpUrl, Field(max_length=2048), AfterValidator(_github_repository)] | None = None
+    demo_url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # live demo, http(s) only
     is_ongoing: bool = False
     description: Annotated[OptionalStr | None, Field(max_length=20_000), AfterValidator(_empty_to_none)] = None
     technologies: _str_list(50, 60) = Field(default_factory=list)
@@ -784,6 +793,8 @@ class ApplicantProjectRead(_RecordRead):
     name: str
     role: str | None
     url: str | None
+    repository_url: str | None
+    demo_url: str | None
     start_year: int | None
     start_month: int | None
     end_year: int | None
