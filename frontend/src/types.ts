@@ -820,6 +820,17 @@ export interface DraftApproval {
   approved_at: string;
   warnings: number; // acknowledged at approval (blocking findings are never approved)
   warnings_acknowledged: boolean;
+  /** Documents rendered from this approval that still exist (download: downloadDocumentVersion(version_id)). */
+  documents: RenderedDocumentRef[];
+}
+export type RenderFormat = "pdf" | "docx";
+export interface RenderedDocumentRef { format: RenderFormat; renderer_version: string; document_id: string; version_id: string; created_at: string }
+export interface RenderedDocument {
+  created: boolean; // false: this approval was already rendered in this format (nothing new stored)
+  format: RenderFormat;
+  renderer_version: string;
+  version_id: string;
+  document: DocumentDetail; // owned by the application; never selected or made master
 }
 export interface GenerationStatus {
   cloud_configured: boolean;
@@ -932,6 +943,9 @@ export interface DataAdapter {
   /** Freezes the reviewed revision `version` (409 if it changed since; 422 with blocking findings or unacknowledged
    * warnings). Never creates or selects a document and never calls a model. */
   approveDocumentDraft(applicationId: string, draftId: string, version: number, acknowledgeWarnings: boolean): Promise<DraftApproval>;
+  /** Renders an approval as PDF/DOCX into a new document owned by the application (or returns the existing one). No
+   * model call; the document is never selected. */
+  createDocumentFromApproval(applicationId: string, draftId: string, approvalId: string, format: RenderFormat): Promise<RenderedDocument>;
   /** Applies only the confirmed selections, all or nothing. */
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */

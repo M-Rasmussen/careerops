@@ -930,3 +930,27 @@ class DocumentDraftApproval(Base):
         UniqueConstraint("draft_id", "draft_version", name="uq_document_draft_approvals_revision"),
         Index("ix_document_draft_approvals_application", "application_id"),
     )
+
+
+class RenderedDocumentVersion(Base):
+    """Provenance of a document version rendered from an approval (Stage 2D.4C), one row per generated version.
+    The approval, application and draft ids are copied values, not foreign keys: an approval goes with its draft when
+    a Preparing application is deleted, while a document kept in the library must keep saying where it came from.
+    Insert-only (trigger); removed only with its version. One rendering per approval, format and renderer version
+    (unique), so a repeated request returns the existing document instead of storing another."""
+
+    __tablename__ = "rendered_document_versions"
+
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_versions.id", ondelete="CASCADE"), primary_key=True)
+    approval_id: Mapped[uuid.UUID] = mapped_column()
+    application_id: Mapped[uuid.UUID] = mapped_column()
+    draft_id: Mapped[uuid.UUID] = mapped_column()
+    draft_version: Mapped[int] = mapped_column(Integer)
+    format: Mapped[str] = mapped_column(String(10))
+    renderer_version: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("format IN ('pdf', 'docx')", name="ck_rendered_document_versions_format"),
+        UniqueConstraint("approval_id", "format", "renderer_version", name="uq_rendered_document_versions_render"),
+    )

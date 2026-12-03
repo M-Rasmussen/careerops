@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { useData } from "../api/context";
 import { ApiError } from "../api/errors";
 import { useAsync } from "../hooks/useAsync";
-import { ErrorBox, Loading } from "../components/ui";
+import { ErrorBox, Loading, saveBlob } from "../components/ui";
 import { useUnsavedWarning } from "../components/ProfileSections";
 import { formatTimestamp } from "../dates";
 import type {
-  CitedText, DocumentDraft, DocumentDraftSummary, DraftEvidence, DraftIssue, EvidenceRecord, GenerationStatus,
-  ResumeDraftContent,
+  CitedText, DocumentDraft, DocumentDraftSummary, DraftApproval, DraftEvidence, DraftIssue, EvidenceRecord, GenerationStatus,
+  RenderFormat, ResumeDraftContent,
 } from "../types";
 
 const POLL_MS = 3000;
@@ -21,7 +21,9 @@ const STATUS_LABELS: Record<DocumentDraftSummary["status"], string> = {
  * recorded when it was generated (this application's applicant information at the time, never My Profile), the
  * model's original output and the editable version. A draft is not a document: nothing here saves it to Documents or
  * selects it for the application. */
-export function ResumeDraftSection({ applicationId, preparing }: { applicationId: string; preparing: boolean }) {
+export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated }: {
+  applicationId: string; preparing: boolean; onDocumentCreated?: () => void;
+}) {
   const data = useData();
   const drafts = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId]);
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
@@ -63,7 +65,8 @@ export function ResumeDraftSection({ applicationId, preparing }: { applicationId
                 </select>
               </label>
             )}
-            {current && <DraftView key={current.id} applicationId={applicationId} preparing={preparing} summary={current} onChanged={drafts.reload} />}
+            {current && <DraftView key={current.id} applicationId={applicationId} preparing={preparing} summary={current}
+              onChanged={drafts.reload} onDocumentCreated={onDocumentCreated} />}
           </>
         )}
     </section>
@@ -149,8 +152,9 @@ function withEdits(content: ResumeDraftContent, edits: Edits): ResumeDraftConten
   };
 }
 
-function DraftView({ applicationId, preparing, summary, onChanged }: {
+function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCreated }: {
   applicationId: string; preparing: boolean; summary: DocumentDraftSummary; onChanged: () => void;
+  onDocumentCreated?: () => void;
 }) {
   const data = useData();
   const loaded = useAsync(() => data.getDocumentDraft(applicationId, summary.id), [data, applicationId, summary.id, summary.status]);
@@ -274,7 +278,8 @@ function DraftView({ applicationId, preparing, summary, onChanged }: {
       </div>
 
       {(draft.status === "ready" || draft.approvals.length > 0) && (
-        <ApprovalPanel applicationId={applicationId} draft={draft} dirty={dirty} onApproved={reloadLatest} />
+        <ApprovalPanel applicationId={applicationId} draft={draft} dirty={dirty} preparing={preparing} onApproved={reloadLatest}
+          onDocumentCreated={() => { loaded.reload(); onDocumentCreated?.(); }} />
       )}
     </div>
   );
@@ -282,8 +287,9 @@ function DraftView({ applicationId, preparing, summary, onChanged }: {
 
 /** Approval freezes the exact saved revision the user reviewed (the server refuses if it changed since, if blocking
  * findings remain, or if warnings weren't acknowledged). It isn't a PDF/DOCX and doesn't select anything. */
-function ApprovalPanel({ applicationId, draft, dirty, onApproved }: {
-  applicationId: string; draft: DocumentDraft; dirty: boolean; onApproved: () => void;
+function ApprovalPanel({ applicationId, draft, dirty, preparing, onApproved, onDocumentCreated }: {
+  applicationId: string; draft: DocumentDraft; dirty: boolean; preparing: boolean; onApproved: () => void;
+  onDocumentCreated: () => void;
 }) {
   const data = useData();
   const [ack, setAck] = useState(false);
@@ -321,7 +327,7 @@ function ApprovalPanel({ applicationId, draft, dirty, onApproved }: {
         <p className="notice" role="status">
           <span className="badge badge-applied">Approved</span> Revision {current.draft_version} was approved on{" "}
           {formatTimestamp(current.approved_at)}{current.warnings_acknowledged && ` (${current.warnings} acknowledged warning${current.warnings === 1 ? "" : "s"})`}.
-          It's frozen: later edits make a new revision. It isn't a PDF or DOCX yet, and it isn't selected for this application.
+          It's frozen: later edits make a new revision.
         </p>
       ) : draft.editable ? (
         <>
@@ -349,12 +355,84 @@ function ApprovalPanel({ applicationId, draft, dirty, onApproved }: {
           {result.conflict && <button type="button" className="btn btn-small" onClick={onApproved}>Reload latest draft</button>}
         </div>
       )}
+      {current && <ApprovalDocuments applicationId={applicationId} draftId={draft.id} approval={current} preparing={preparing}
+        onCreated={onDocumentCreated} />}
       {earlier.length > 0 && (
-        <p className="muted small">
-          Earlier approved revisions: {earlier.map((a) => `${a.draft_version} (${formatTimestamp(a.approved_at)})`).join(", ")}.
-        </p>
+        <details className="evidence">
+          <summary>Earlier approved revisions ({earlier.length})</summary>
+          {earlier.map((a) => (
+            <div key={a.id}>
+              <p className="small">Revision {a.draft_version}, approved {formatTimestamp(a.approved_at)}</p>
+              <ApprovalDocuments applicationId={applicationId} draftId={draft.id} approval={a} preparing={preparing}
+                onCreated={onDocumentCreated} />
+            </div>
+          ))}
+        </details>
       )}
     </section>
+  );
+}
+
+const FORMAT_LABELS: Record<RenderFormat, string> = { pdf: "PDF", docx: "DOCX" };
+
+/** PDF/DOCX documents of one approval: created on request from the frozen approval only (no model call), stored as
+ * this application's own document, never selected for it. */
+function ApprovalDocuments({ applicationId, draftId, approval, preparing, onCreated }: {
+  applicationId: string; draftId: string; approval: DraftApproval; preparing: boolean; onCreated: () => void;
+}) {
+  const data = useData();
+  const [busy, setBusy] = useState<RenderFormat | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const create = async (format: RenderFormat) => {
+    setBusy(format);
+    setResult(null);
+    try {
+      const made = await data.createDocumentFromApproval(applicationId, draftId, approval.id, format);
+      setResult({ ok: true, message: made.created
+        ? `Created “${made.document.title}”. It's listed under this application's documents below and isn't selected: choose it in the Resume picker when you want to use it.`
+        : `This revision already has a ${FORMAT_LABELS[format]}: “${made.document.title}”.` });
+      onCreated();
+    } catch (e) {
+      setResult({ ok: false, message: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const download = async (versionId: string) => {
+    try {
+      const { blob, filename } = await data.downloadDocumentVersion(versionId);
+      saveBlob(blob, filename);
+    } catch (e) {
+      setResult({ ok: false, message: (e as Error).message });
+    }
+  };
+
+  return (
+    <div className="draft-documents" role="group" aria-label={`Documents from revision ${approval.draft_version}`}>
+      {(["pdf", "docx"] as const).map((format) => {
+        const existing = approval.documents.find((d) => d.format === format);
+        return existing ? (
+          <span key={format} className="small">
+            <strong>{FORMAT_LABELS[format]}</strong> created {formatTimestamp(existing.created_at)}{" "}
+            <button type="button" className="btn btn-small" onClick={() => void download(existing.version_id)}>
+              Download {FORMAT_LABELS[format]}
+            </button>
+          </span>
+        ) : preparing ? (
+          <button key={format} type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void create(format)}>
+            {busy === format ? "Creating…" : `Create ${FORMAT_LABELS[format]}`}
+          </button>
+        ) : null;
+      })}
+      {approval.documents.length > 0 && <a className="small" href="#docs-h">See this application's documents</a>}
+      <p className="muted small">
+        A document is created from this approval exactly as approved and kept with this application. It isn't selected
+        for the application: choose it yourself in the Resume picker.
+      </p>
+      {result && (result.ok ? <p className="saved small" role="status">{result.message}</p> : <ErrorBox message={`Not created: ${result.message}`} />)}
+    </div>
   );
 }
 

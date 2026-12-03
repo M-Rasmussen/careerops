@@ -32,7 +32,10 @@ from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import PROMPT_VERSION, ResumeDraftOutput, ValidationReport, assemble, check
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
-from app.models import AgentRun, Application, ApplicationApplicantInfo, ApplicationStatus, DocumentDraft, DocumentDraftApproval
+from app.models import (
+    AgentRun, Application, ApplicationApplicantInfo, ApplicationStatus, DocumentDraft, DocumentDraftApproval, DocumentVersion,
+    RenderedDocumentVersion,
+)
 from app.schemas import ApplicantSnapshot
 from app.services import ai_usage
 from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
@@ -351,10 +354,31 @@ def get_approval(session: Session, application_id: uuid.UUID, draft_id: uuid.UUI
     return approval
 
 
+def renderings(session: Session, approval_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    """Documents rendered from these approvals that still exist (Stage 2D.4C), oldest first."""
+    out: dict[uuid.UUID, list[dict[str, Any]]] = {i: [] for i in approval_ids}
+    if approval_ids:
+        rows = session.execute(
+            select(RenderedDocumentVersion, DocumentVersion.document_id)
+            .join(DocumentVersion, DocumentVersion.id == RenderedDocumentVersion.version_id)
+            .where(RenderedDocumentVersion.approval_id.in_(approval_ids))
+            .order_by(RenderedDocumentVersion.created_at, RenderedDocumentVersion.format))
+        for r, document_id in rows:
+            out[r.approval_id].append({"format": r.format, "renderer_version": r.renderer_version,
+                                       "document_id": document_id, "version_id": r.version_id, "created_at": r.created_at})
+    return out
+
+
 def approval_summary(a: DocumentDraftApproval) -> dict[str, Any]:
     issues = a.report.get("issues", [])
     return {"id": a.id, "draft_id": a.draft_id, "draft_version": a.draft_version, "approved_at": a.approved_at,
             "warnings": sum(i["severity"] == "warning" for i in issues), "warnings_acknowledged": a.warnings_acknowledged}
+
+
+def _approval_summaries(session: Session, draft_id: uuid.UUID) -> list[dict[str, Any]]:
+    found = approvals(session, draft_id)
+    documents = renderings(session, [a.id for a in found])
+    return [{**approval_summary(a), "documents": documents[a.id]} for a in found]
 
 
 def get(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> tuple[DocumentDraft, bool]:
@@ -389,7 +413,7 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
         "content": content,
         "resume": assemble(evidence, content, original=generated, prompt_version=draft.prompt_version) if content else None,
         "report": report,
-        "approvals": [approval_summary(a) for a in approvals(session, draft.id)],
+        "approvals": _approval_summaries(session, draft.id),
         "usage": None if run is None else {
             "provider": run.provider, "model": run.model, "status": run.status, "cost_status": run.cost_status,
             "estimated_cost_usd": run.estimated_cost_usd, "reported_cost_usd": run.reported_cost_usd,

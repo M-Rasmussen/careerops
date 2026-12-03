@@ -5,7 +5,7 @@ the localhost / CSRF protections of every other route. No secrets, contact detai
 import uuid
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict
@@ -14,14 +14,28 @@ from sqlalchemy.orm import Session
 from app.agent import pricing
 from app.agent.provider import ModelProvider
 from app.agent.resume_draft import GeneratedResume, ResumeDraftOutput, ValidationReport
-from app.config import GenerationSettings, get_generation_settings
+from app.config import GenerationSettings, get_document_settings, get_generation_settings
 from app.db import get_db, get_session_factory
-from app.schemas import DocumentDraftCreate, DocumentDraftSummary, DraftUsage
+from app.schemas import DocumentDetail, DocumentDraftCreate, DocumentDraftSummary, DraftUsage
 from app.services import ai_usage
 from app.services import document_drafts as service
+from app.services import resume_documents
+from app.services.application_documents import ApplicationNotFoundError
+from app.services.document_storage import LibraryQuotaExceededError
+from app.services.document_validation import DocumentRejectedError
+from app.services.documents import DocumentConflictError
 from app.services.resume_generation import GenerationInputError
+from app.services.resume_render import RENDERER_VERSION, RenderError
 
 router = APIRouter(prefix="/api/applications/{application_id}/document-drafts", tags=["document drafts"])
+
+
+class RenderedDocumentRef(BaseModel):
+    format: Literal["pdf", "docx"]
+    renderer_version: str
+    document_id: uuid.UUID
+    version_id: uuid.UUID  # download with GET /api/documents/versions/{version_id}/content
+    created_at: datetime
 
 
 class ApprovalSummary(BaseModel):
@@ -31,6 +45,7 @@ class ApprovalSummary(BaseModel):
     approved_at: datetime
     warnings: int  # warnings present (and acknowledged) at approval; blocking findings are never approved
     warnings_acknowledged: bool
+    documents: list[RenderedDocumentRef] = []  # documents rendered from this approval (Stage 2D.4C)
 
 
 class ApprovalRead(ApprovalSummary):
@@ -149,18 +164,57 @@ def approve_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: Docum
     done = _errors(lambda: service.approve(session, application_id, draft_id, payload.version, payload.acknowledge_warnings))
     if not done.created:
         response.status_code = status.HTTP_200_OK
-    return ApprovalRead.model_validate(_approval(done.approval))
+    return ApprovalRead.model_validate(_approval(session, done.approval))
 
 
 @router.get("/{draft_id}/approvals/{approval_id}", response_model=ApprovalRead)
 def get_approval(application_id: uuid.UUID, draft_id: uuid.UUID, approval_id: uuid.UUID,
                  session: Session = Depends(get_db)) -> ApprovalRead:
-    return ApprovalRead.model_validate(_approval(_errors(lambda: service.get_approval(session, application_id, draft_id,
+    return ApprovalRead.model_validate(_approval(session, _errors(lambda: service.get_approval(session, application_id, draft_id,
                                                                                          approval_id))))
 
 
-def _approval(a: Any) -> dict[str, Any]:
-    return {**service.approval_summary(a), "application_id": a.application_id, "model_id": a.model_id,
+class RenderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["pdf", "docx"]
+
+
+class RenderedDocument(BaseModel):
+    created: bool  # False: this approval was already rendered in this format (nothing new was stored)
+    format: Literal["pdf", "docx"]
+    renderer_version: str
+    version_id: uuid.UUID
+    document: DocumentDetail  # the application-owned document; never selected or made master
+
+
+@router.post("/{draft_id}/approvals/{approval_id}/documents", response_model=RenderedDocument,
+             status_code=status.HTTP_201_CREATED)
+def render_approval(application_id: uuid.UUID, draft_id: uuid.UUID, approval_id: uuid.UUID, payload: RenderRequest,
+                    response: Response, session: Session = Depends(get_db)) -> RenderedDocument:
+    """Renders the frozen approval as PDF or DOCX into a new document owned by this Preparing application (201), or
+    returns the one already rendered for this approval, format and renderer version (200). No model call; the
+    document isn't selected. 404 unknown approval, 409 submitted, 422 can't render, 507 library quota."""
+    try:
+        done = resume_documents.create_from_approval(session, application_id, draft_id, approval_id, payload.format,
+                                                     get_document_settings().library_max_bytes)
+    except (service.DraftNotFoundError, ApplicationNotFoundError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval or application not found") from None
+    except DocumentConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    except (RenderError, DocumentRejectedError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except LibraryQuotaExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_507_INSUFFICIENT_STORAGE, detail=str(exc)) from None
+    if not done.created:
+        response.status_code = status.HTTP_200_OK
+    return RenderedDocument(created=done.created, format=payload.format, renderer_version=RENDERER_VERSION,
+                            version_id=done.version_id, document=done.document)
+
+
+def _approval(session: Session, a: Any) -> dict[str, Any]:
+    return {**service.approval_summary(a), "documents": service.renderings(session, [a.id])[a.id],
+            "application_id": a.application_id, "model_id": a.model_id,
             "prompt_version": a.prompt_version, "snapshot_version": a.snapshot_version,
             "applicant_info_version": a.applicant_info_version, "content": a.content, "evidence": a.evidence,
             "resume": a.resume, "contact": a.contact, "report": a.report}

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
@@ -29,6 +30,7 @@ export function ApplicationPreparationPage() {
   const data = useData();
   const { data: prep, error, loading, reload } = useAsync(() => data.getApplicationPreparation(draftId), [data, draftId]);
   const back = <Link className="btn btn-small btn-ghost" to="/jobs">← Back to Saved Jobs</Link>;
+  const [documentsShown, setDocumentsShown] = useState(0); // reloads the documents section after a résumé is created
 
   if (loading) return <>{back}<Loading what="application draft" /></>;
   if (error || !prep) {
@@ -99,9 +101,10 @@ export function ApplicationPreparationPage() {
 
       <ApplicantInfoSection applicationId={prep.id} />
 
-      <ResumeDraftSection applicationId={prep.id} preparing={prep.status === "preparing"} />
+      <ResumeDraftSection applicationId={prep.id} preparing={prep.status === "preparing"}
+        onDocumentCreated={() => setDocumentsShown((n) => n + 1)} />
 
-      <ApplicationDocumentsSection applicationId={prep.id} />
+      <ApplicationDocumentsSection key={documentsShown} applicationId={prep.id} />
 
       <nav className="actions" aria-label="Application navigation">
         {back}

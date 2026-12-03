@@ -7,6 +7,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Liberation Sans (SIL OFL, Arial-compatible metrics) for rendered resume PDFs; nothing else from apt.
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-liberation2 && rm -rf /var/lib/apt/lists/*
+
 # Local-development image: includes test dependencies so `pytest` runs in-container.
 COPY requirements.txt requirements-dev.txt ./
 RUN pip install --root-user-action=ignore -r requirements-dev.txt

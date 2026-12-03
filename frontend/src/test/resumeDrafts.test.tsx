@@ -1,9 +1,9 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
 import { liveAdapter } from "../api/live";
 import { today } from "../dates";
-import type { DataAdapter, DocumentDraft, GenerationStatus, ResumeDraftContent } from "../types";
+import type { DataAdapter, DocumentDraft, DraftApproval, GenerationStatus, ResumeDraftContent } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 
 // --- Fictional fixtures (no real applicant data) ---
@@ -88,7 +88,7 @@ function adapterWith(drafts: DocumentDraft[], over: Partial<DataAdapter> = {}) {
       const warnings = issues.filter((i) => i.severity === "warning").length;
       if (warnings && !ack) throw new ApiError(422, "Confirm you've reviewed the warnings.");
       const approval = { id: `approval-${version}`, draft_id: id, draft_version: version, approved_at: "2026-12-03T09:00:00Z",
-        warnings, warnings_acknowledged: warnings > 0 };
+        warnings, warnings_acknowledged: warnings > 0, documents: [] };
       store.set(id, { ...d, approvals: [approval, ...d.approvals] });
       return approval;
     },
@@ -344,11 +344,11 @@ describe("Approving a reviewed revision", () => {
     expect(confirm.mock.calls.at(-1)![0]).toMatch(/Approve revision 1\? This freezes exactly the saved text/);
     expect(adapter.approveDocumentDraft).toHaveBeenCalledWith(appId, "draft-1", 1, false);
     expect(await within(approvalPanel()).findByText(/Revision 1 was approved on/)).toBeInTheDocument();
-    expect(within(approvalPanel()).getByText(/It isn't a PDF or DOCX yet, and it isn't selected for this application/)).toBeInTheDocument();
+    expect(within(approvalPanel()).getByText(/It isn't selected for the application: choose it yourself/)).toBeInTheDocument();
     expect(within(section()).queryByRole("button", { name: /Approve revision/ })).not.toBeInTheDocument();
     for (const call of ["selectApplicationDocument", "copyApplicationDocument", "uploadDocument", "uploadDocumentVersion",
-      "createDocumentDraft"] as const) {
-      expect(adapter[call]).not.toHaveBeenCalled(); // no document, selection or model call
+      "createDocumentDraft", "createDocumentFromApproval"] as const) {
+      expect(adapter[call]).not.toHaveBeenCalled(); // approving alone: no document, selection or model call
     }
   });
 
@@ -403,15 +403,15 @@ describe("Approving a reviewed revision", () => {
 
   it("keeps earlier approvals listed when a later revision is edited", async () => {
     const approved = { id: "a1", draft_id: "draft-1", draft_version: 1, approved_at: "2026-12-02T09:00:00Z", warnings: 0,
-      warnings_acknowledged: false };
+      warnings_acknowledged: false, documents: [] };
     await open(adapterWith([makeDraft({ report: CLEAN, version: 2, approvals: [approved] })]));
     expect(await within(section()).findByRole("button", { name: "Approve revision 2" })).toBeEnabled();
-    expect(within(approvalPanel()).getByText(/Earlier approved revisions: 1 \(/)).toBeInTheDocument();
+    expect(within(approvalPanel()).getByText("Earlier approved revisions (1)")).toBeInTheDocument();
   });
 
   it("shows a submitted application's approval read-only", async () => {
     const approved = { id: "a1", draft_id: "draft-1", draft_version: 1, approved_at: "2026-12-02T09:00:00Z", warnings: 0,
-      warnings_acknowledged: false };
+      warnings_acknowledged: false, documents: [] };
     await open(adapterWith([makeDraft({ editable: false, report: CLEAN, approvals: [approved] })]), true);
     expect(await within(section()).findByText(/Revision 1 was approved on/)).toBeInTheDocument();
     expect(within(section()).queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
@@ -443,5 +443,84 @@ describe("Unsaved draft edits", () => {
     await userEvent.click(screen.getByRole("link", { name: "Saved jobs" }));
     expect(confirm).toHaveBeenCalled();
     expect(within(section()).getByDisplayValue("Cut p95 latency from 800 ms to 120 ms!")).toBeInTheDocument();
+  });
+});
+
+describe("Documents from an approval", () => {
+  const approval = { id: "a1", draft_id: "draft-1", draft_version: 1, approved_at: "2026-12-02T09:00:00Z", warnings: 0,
+    warnings_acknowledged: false, documents: [] as DraftApproval["documents"] };
+
+  function renderingAdapter(over: Partial<DataAdapter> = {}) {
+    const store = { approval: { ...approval, documents: [] as DraftApproval["documents"] } };
+    const draft = () => makeDraft({ report: CLEAN, approvals: [store.approval] });
+    return adapterWith([draft()], {
+      getDocumentDraft: async () => draft(),
+      createDocumentFromApproval: async (_a, _d, _id, format) => {
+        await new Promise((r) => setTimeout(r, 20));
+        const ref = { format, renderer_version: "resume-render-v1", document_id: `doc-${format}`, version_id: `ver-${format}`,
+          created_at: "2026-12-03T10:00:00Z" };
+        store.approval = { ...store.approval, documents: [...store.approval.documents, ref] };
+        return { created: true, format, renderer_version: "resume-render-v1", version_id: ref.version_id,
+          document: { title: `Generated resume, draft revision 1 (${format.toUpperCase()})` } as never };
+      },
+      downloadDocumentVersion: async () => ({ blob: new Blob(["%PDF"]), filename: "Generated-resume-v1.pdf" }),
+      ...over,
+    });
+  }
+
+  it("creates a PDF once per click, says it isn't selected, then offers its download", async () => {
+    const adapter = renderingAdapter();
+    const appId = await open(adapter);
+    const create = await within(section()).findByRole("button", { name: "Create PDF" });
+    await userEvent.click(create);
+    expect(adapter.createDocumentFromApproval).toHaveBeenCalledTimes(1);
+    expect(adapter.createDocumentFromApproval).toHaveBeenCalledWith(appId, "draft-1", "a1", "pdf");
+    expect(await within(section()).findByText(/Created “Generated resume, draft revision 1 \(PDF\)”.*isn't selected/)).toBeInTheDocument();
+    const download = await within(section()).findByRole("button", { name: "Download PDF" });
+    vi.stubGlobal("URL", { ...URL, createObjectURL: vi.fn(() => "blob:x"), revokeObjectURL: vi.fn() });
+    await userEvent.click(download);
+    expect(adapter.downloadDocumentVersion).toHaveBeenCalledWith("ver-pdf");
+    expect(within(section()).getByRole("button", { name: "Create DOCX" })).toBeEnabled();
+    expect(within(section()).getByRole("link", { name: "See this application's documents" })).toHaveAttribute("href", "#docs-h");
+    for (const call of ["selectApplicationDocument", "createDocumentDraft", "updateDocument"] as const) {
+      expect(adapter[call]).not.toHaveBeenCalled(); // nothing selected, no model call, no master change
+    }
+  });
+
+  it("disables both buttons while a document is being created, so a double click sends one request", async () => {
+    let finish: () => void = () => {};
+    const base = renderingAdapter();
+    const adapter = renderingAdapter({
+      createDocumentFromApproval: (...args) => new Promise((resolve) => {
+        finish = () => resolve(base.createDocumentFromApproval(...args));
+      }),
+    });
+    await open(adapter);
+    const pdf = await within(section()).findByRole("button", { name: "Create PDF" });
+    await userEvent.click(pdf);
+    expect(await within(section()).findByRole("button", { name: "Creating…" })).toBeDisabled();
+    expect(within(section()).getByRole("button", { name: "Create DOCX" })).toBeDisabled();
+    await userEvent.click(within(section()).getByRole("button", { name: "Creating…" }));
+    expect(adapter.createDocumentFromApproval).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); });
+    await waitFor(() => expect(within(section()).getByRole("button", { name: "Create DOCX" })).toBeEnabled());
+  });
+
+  it("shows a refusal from the server without creating anything", async () => {
+    const adapter = renderingAdapter({
+      createDocumentFromApproval: async () => { throw new ApiError(422, "The PDF font can't show some characters in this résumé (U+4E2D). Create a DOCX instead."); },
+    });
+    await open(adapter);
+    await userEvent.click(await within(section()).findByRole("button", { name: "Create PDF" }));
+    expect(await within(section()).findByText(/Not created: The PDF font can't show some characters.*Create a DOCX instead/)).toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: "Download PDF" })).not.toBeInTheDocument();
+  });
+
+  it("keeps existing documents downloadable but offers no creation once submitted", async () => {
+    const withPdf = { ...approval, documents: [{ format: "pdf" as const, renderer_version: "resume-render-v1", document_id: "d",
+      version_id: "v", created_at: "2026-12-03T10:00:00Z" }] };
+    await open(adapterWith([makeDraft({ editable: false, report: CLEAN, approvals: [withPdf] })]), true);
+    expect(await within(section()).findByRole("button", { name: "Download PDF" })).toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: /Create (PDF|DOCX)/ })).not.toBeInTheDocument();
   });
 });
