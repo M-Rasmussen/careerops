@@ -209,6 +209,12 @@ TECH_CONTEXT = frozenset("""
     streaming controller controllers migrations
 """.split())
 _WORDS = re.compile(r"[a-z0-9][a-z0-9+#-]*")
+# Established verb forms that name one technology unambiguously, listed explicitly (no general suffix stripping):
+# "dockerized it" is evidence of Docker. canonical name -> forms (any capitalization, whole words).
+DERIVATIVES = {
+    "docker": ("dockerize", "dockerized", "dockerizing", "dockerizes", "dockerise", "dockerised", "dockerising", "dockerises"),
+}
+_DERIVED = {key: re.compile(r"(?<![\w+#.])(?:" + "|".join(forms) + r")(?![\w+#])") for key, forms in DERIVATIVES.items()}
 WINDOW = 3  # words on each side
 
 
@@ -226,9 +232,11 @@ def evidenced(text: str, vocab: tuple[str, ...], candidates: tuple[str, ...]) ->
     only accepts written exactly (ambiguous words such as Celery, Express, Spring, Rust), any capitalization when the
     word appears whole and next to technical context. `candidates` are names the applicant lists for this record (its
     technology inventory) or as skills: an inventory only helps read an ambiguous word, it is never evidence by itself.
-    One- and two-letter names (Go, R, C, JS) still need their exact spelling."""
+    One- and two-letter names (Go, R, C, JS) still need their exact spelling. Listed DERIVATIVES ("dockerized") count
+    as their technology."""
     found = technologies_in(text, vocab)
     lowered = text.casefold()
+    found |= {key for key, pattern in _DERIVED.items() if pattern.search(lowered)}
     for name in dict.fromkeys(candidates):
         if len(name) <= 2 or canonical(name) in found:
             continue

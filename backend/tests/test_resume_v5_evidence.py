@@ -172,3 +172,44 @@ def test_v4_results_are_unchanged() -> None:
     v4 = ResumeDraftOutput.model_validate({"summary": [], "experience": [], "skills": [], "education": [], "omitted": [], "gaps": [],
                                            "projects": [{"ref": "P1", "bullets": [b("Built an Express backend", "P1.1")]}]})
     assert check_v4(ev, v4).ok  # v4 trusted the inventory (its own, unchanged rule)
+
+
+# --- Stage 2D.5F: explicit derivatives ("dockerized" -> Docker) ---
+
+
+@pytest.mark.parametrize("fact", ["- dockerized it, runs on a raspberry pi at home", "- Dockerized the bot",
+                                  "- DOCKERIZED the bot", "- dockerizing the service for the pi", "- dockerizes each release",
+                                  "- dockerised the bot"])
+def test_docker_derivatives_in_the_cited_fact_support_docker(fact: str) -> None:
+    ev = project(fact, ["Docker"])
+    assert "docker" in evidenced(ev.facts["P1.1"].text, ev.vocabulary, ("Docker",))
+    assert one(ev, "Containerized the bot with Docker") == set()
+
+
+def test_scenario_d_docker_bullet_from_the_final_benchmark() -> None:
+    assert D.facts["P1.3"].text == "dockerized it, runs on a raspberry pi at home"
+    bullet = b("Containerized the bot with Docker and run it on a Raspberry Pi at home", "P1.3")
+    assert blocking(D, projects=[{"ref": "P1", "bullets": [bullet]}]) == set()
+
+
+def test_containerized_alone_is_not_docker() -> None:
+    ev = project("- containerized the service for the pi", ["Docker"])
+    assert "docker" not in evidenced(ev.facts["P1.1"].text, ev.vocabulary, ("Docker",))
+    assert one(ev, "Containerized the service with Docker") == {"technology_not_in_cited_facts"}
+
+
+def test_docker_only_in_the_inventory_is_not_evidence() -> None:
+    assert one(project("- Built the intake form", ["Docker"]), "Built the intake form with Docker") == {"technology_not_in_cited_facts"}
+
+
+def test_dockerized_in_another_project_does_not_support_this_one() -> None:
+    ev = build_evidence(ApplicantSnapshot.model_validate({"projects": [
+        {"name": "Alpha", "description": "- Built the intake form", "technologies": ["Docker"]},
+        {"name": "Beta", "description": "- dockerized the exporter", "technologies": ["Docker"]}]}))
+    assert "technology_not_in_cited_facts" in blocking(ev, projects=[{"ref": "P1", "bullets": [b("Built the intake form with Docker", "P1.1")]}])
+
+
+@pytest.mark.parametrize("fact", ["- docked the boat at the dockyard", "- updated the dockerfile-free scripts", "- a dockers-only meetup"])
+def test_unlisted_forms_and_ordinary_words_are_not_docker(fact: str) -> None:
+    ev = project(fact, ["Docker"])
+    assert "docker" not in evidenced(ev.facts["P1.1"].text, ev.vocabulary, ("Docker",))
