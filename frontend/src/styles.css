@@ -341,3 +341,10 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .skill-add p { flex-basis: 100%; }
 .draft-pages { margin: 0.5rem 0; }
 .draft-offpage { border-top: 1px dashed var(--border, #ccc); margin-top: 1rem; padding-top: 0.5rem; }
+.draft-section-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.draft-section-head h3 { margin-right: auto; }
+.skill-rows { margin: 0.25rem 0; }
+.skill-rows > div { margin: 0.15rem 0; }
+.skill-rows dt { display: inline; font-weight: 600; }
+.skill-rows dd { display: inline; margin: 0; }
+.draft-available { margin-top: 0.75rem; }

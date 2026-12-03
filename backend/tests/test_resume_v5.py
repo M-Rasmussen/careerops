@@ -354,3 +354,35 @@ def test_a_v4_draft_stays_v4_through_edit_and_approval(client: TestClient, app_i
     assert approval["prompt_version"] == "resume-draft-v4" and "skill_groups" not in approval["resume"]
     assert "groups" not in approval["resume"]["experience"][0] and approval["content"]["skills"] == ["Python"]
     assert client.patch(url(app_id, f"/{draft['id']}"), json={"version": 2, "content": V5_PROFILE_OUTPUT}).status_code == 422
+
+
+# --- 2D.6A: projects added to My Profile after an application was started ---
+
+
+def test_profile_projects_reach_a_draft_only_after_a_refresh(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
+    """The real-world case: the application's snapshot was copied before the projects existed, so its draft had none."""
+    project = ok(client.post("/api/applicant-profile/projects", json={
+        "name": "Sample Tracker", "repository_url": "https://github.com/sample-owner/tracker",
+        "description": "- Built the intake API", "technologies": ["Python"]}), 201)
+    model(reply(V5_PROFILE_OUTPUT))
+    draft = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
+    assert draft["prompt_version"] == V5 and draft["evidence"]["projects"] == []  # frozen: nothing to select from
+    diff = ok(client.get(f"/api/applications/{app_id}/applicant-info/compare"))
+    assert [(d["source_id"], d["change"]) for d in diff["projects"]] == [(project["id"], "new")]  # offered, never automatic
+    info = ok(client.get(f"/api/applications/{app_id}/applicant-info"))
+    assert info["snapshot"]["projects"] == []
+
+
+def test_unaccounted_projects_are_flagged() -> None:
+    output = out(projects=[], omitted=["P2"])  # only P2 is listed as left out
+    warnings = issues(output, severity="warning")
+    assert ("project_omitted", "P1") in warnings and ("project_omitted", "P3") in warnings and ("project_omitted", "P2") not in warnings
+
+
+def test_catch_all_skill_categories_yield_to_specific_hints() -> None:
+    from app.agent.resume_draft_v5 import review_aids
+    ev = build_evidence(ApplicantSnapshot.model_validate({"skills": [
+        {"name": "REST APIs", "category": "Tools"}, {"name": "Claude Code", "category": "Platforms & Tools"},
+        {"name": "GitHub", "category": "Cloud & Devops"}]}))
+    assert {o["name"]: o["category"] for o in review_aids(ev)["skill_options"]} == {
+        "REST APIs": "Backend", "Claude Code": "Platforms & Tools", "GitHub": "Cloud & DevOps"}

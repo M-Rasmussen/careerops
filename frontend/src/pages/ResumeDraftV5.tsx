@@ -4,6 +4,8 @@
 // re-runs v5's checks), so nothing here can bypass them. Headings come from the evidence and are read-only; a bullet's
 // group follows from what it cites, so it can't be moved into another client's group.
 import { useState, type ReactNode } from "react";
+import { useData } from "../api/context";
+import { useAsync } from "../hooks/useAsync";
 import { Checks, DraftLine, MAX_TEXT, recordFor } from "./DraftParts";
 import {
   SKILL_CATEGORIES, type CitedText, type DocumentDraft, type DraftEvidence, type DraftSection, type EvidenceFact,
@@ -102,13 +104,17 @@ export function removeRecord(c: ResumeDraftV5Content, part: Part, i: number): Re
   return next;
 }
 
-/** Back on the resume: its generated bullets if it had any, else its first accomplishment, verbatim and cited. */
+const PROJECT_START = 4; // a project added by hand starts with up to this many of its accomplishments
+
+/** Back on the resume: its generated bullets if it had any; otherwise its own accomplishments, verbatim and cited
+ * (a job: the first; a project: up to PROJECT_START that fit one bullet). Headings and context lines never. */
 export function restoreRecord(c: ResumeDraftV5Content, generated: ResumeDraftV5Content | null, ev: DraftEvidence,
   kinds: Kinds, ref: string): ResumeDraftV5Content {
   const part: Part = ref.startsWith("X") ? "experience" : "projects";
   const original = generated?.[part].find((s) => s.ref === ref)?.bullets;
-  const first = recordFor(ev, ref)?.facts.find((f) => kinds[f.id] === "accomplishment");
-  const bullets = original?.length ? original : first ? [{ text: first.text, facts: [first.id] }] : [];
+  const facts = (recordFor(ev, ref)?.facts ?? []).filter((f) => kinds[f.id] === "accomplishment" && f.text.length <= MAX_TEXT)
+    .slice(0, part === "projects" ? PROJECT_START : 1);
+  const bullets = original?.length ? original : facts.map((f) => ({ text: f.text, facts: [f.id] }));
   if (!bullets.length || c[part].some((s) => s.ref === ref)) return c;
   const next = clone(c);
   next.omitted = next.omitted.filter((r) => r !== ref);
@@ -154,9 +160,17 @@ function linksOf(r: EvidenceRecord | undefined) {
   return (r?.links ?? []).filter(([, url]) => /^https?:\/\//i.test(url));
 }
 
-export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
+/** Projects of the draft's evidence that aren't on the resume: listed as left out, or never accounted for. */
+export function availableProjects(c: ResumeDraftV5Content, ev: DraftEvidence): { record: EvidenceRecord; listed: boolean }[] {
+  const included = new Set(c.projects.map((s) => s.ref));
+  return ev.projects.filter((r) => !included.has(r.ref)).map((record) => ({ record, listed: c.omitted.includes(record.ref) }));
+}
+
+export function V5DraftContent({ draft, work, editable, dirty, onChange, snapshotProjects }: {
   draft: DocumentDraft; work: ResumeDraftV5Content; editable: boolean; dirty: boolean;
   onChange: (next: ResumeDraftV5Content) => void;
+  /** Projects in this application's applicant information now (the draft keeps the evidence it was generated from). */
+  snapshotProjects?: number;
 }) {
   const ev = draft.evidence;
   const kinds: Kinds = draft.fact_kinds ?? {};
@@ -169,9 +183,9 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
     const match = source?.find((x) => factKey(x) === factKey(b));
     return match?.text;
   };
-  const line = (at: string, ref: string, item: CitedText, tools?: ReactNode) => (
+  const line = (at: string, ref: string, item: CitedText, tools?: ReactNode, canEdit = editable) => (
     <DraftLine key={at} at={at} item={item} evidence={ev} edited={undefined} original={originalOf(ref, item)} kinds={kinds}
-      issues={issuesAt(at)} editable={editable} onEdit={(where, text) => onChange(editText(work, where, text))}>{tools}</DraftLine>
+      issues={issuesAt(at)} editable={canEdit} onEdit={(where, text) => onChange(editText(work, where, text))}>{tools}</DraftLine>
   );
   // Employers newest first, as the server orders them (refs it didn't place, e.g. just restored, go last).
   const order = (draft.resume?.experience ?? []).map((s) => s.ref);
@@ -179,6 +193,7 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
   const experience = work.experience.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s.ref) - rank(b.s.ref));
   const options = draft.skill_options ?? [];
   const omitted = work.omitted.map((ref) => ({ ref, record: recordFor(ev, ref) }));
+  const available = availableProjects(work, ev);
 
   const section = (part: Part, s: DraftSection, i: number) => {
     const record = recordFor(ev, s.ref);
@@ -252,17 +267,13 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
     <>
       <Checks draft={draft} />
       {dirty && <p className="muted small" role="note">Checks and findings are from the last saved revision: save to re-run them.</p>}
-      <section aria-label="Summary">
-        <h3>Summary</h3>
-        {work.summary.length ? <p className="draft-summary">{work.summary.map((s) => s.text).join(" ")}</p>
-          : <p className="muted small">No summary.</p>}
-        {work.summary.length > 0 && (
-          <details className="evidence">
-            <summary>Summary sentences and their evidence</summary>
-            <ul className="draft-lines">{work.summary.map((s, i) => line(`summary[${i}]`, "summary", s))}</ul>
-          </details>
-        )}
-      </section>
+      <SummaryEditor draft={draft} work={work} editable={editable} onChange={onChange}
+        lines={(edit) => work.summary.map((s, i) => line(`summary[${i}]`, "summary", s, edit && (
+          <div className="draft-line-tools">
+            <button type="button" className="btn btn-small" onClick={() => onChange({ ...work, summary: work.summary.filter((_, n) => n !== i) })}>
+              Remove sentence</button>
+          </div>
+        ), edit && editable))} />
       <SkillsEditor work={work} options={options} editable={editable} onChange={onChange} />
       <section aria-label="Professional experience">
         <h3>Professional experience</h3>
@@ -270,7 +281,24 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
       </section>
       <section aria-label="Projects">
         <h3>Projects</h3>
-        {work.projects.length ? work.projects.map((s, i) => section("projects", s, i)) : <p className="muted small">No projects.</p>}
+        {work.projects.length ? work.projects.map((s, i) => section("projects", s, i)) : <p className="muted small">No projects on the resume.</p>}
+        {available.length > 0 && (
+          <div className="draft-available" role="group" aria-label="Available projects">
+            <h4>Available projects</h4>
+            <ul className="reasons">{available.map(({ record, listed }) => (
+              <li key={record.ref}>
+                <strong>{record.name}</strong>{record.title && <> — {record.title}</>}
+                <span className="muted small"> {listed ? "(left out by the draft)" : "(not used, and not listed as left out)"}</span>{" "}
+                {editable && (
+                  <button type="button" className="btn btn-small" onClick={() => onChange(restoreRecord(work, generated, ev, kinds, record.ref))}>
+                    Add to resume</button>
+                )}
+              </li>
+            ))}</ul>
+            <p className="muted small">Adding a project uses its own accomplishments, word for word and cited; edit or remove them before saving.</p>
+          </div>
+        )}
+        {ev.projects.length === 0 && <NoProjectsNotice snapshotProjects={snapshotProjects} />}
       </section>
       <section aria-label="Education">
         <h3>Education</h3>
@@ -286,13 +314,19 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
         {omitted.length ? (
           <ul className="reasons">{omitted.map(({ ref, record }) => (
             <li key={ref}>{record?.name ?? `${ref} (unknown record)`}{" "}
-              {editable && record && (
+              {editable && record && ref.startsWith("X") && ( // projects: "Available projects" above
                 <button type="button" className="btn btn-small" onClick={() => onChange(restoreRecord(work, generated, ev, kinds, ref))}>
                   Restore {ref.startsWith("P") ? "project" : "job"}</button>
               )}
             </li>
           ))}</ul>
         ) : <p className="muted small">Nothing listed.</p>}
+        {available.some((p) => !p.listed) && (
+          <p className="small notice-warn" role="note">
+            {available.filter((p) => !p.listed).map((p) => p.record.name).join(", ")} {available.filter((p) => !p.listed).length === 1 ? "isn't" : "aren't"} on
+            the resume and {available.filter((p) => !p.listed).length === 1 ? "wasn't" : "weren't"} listed as left out by the draft.
+          </p>
+        )}
         <h4>Job requirements without evidence</h4>
         {work.gaps.length ? <ul className="reasons">{work.gaps.map((g, n) => <li key={n}><strong>{g.requirement}:</strong> {g.note}</li>)}</ul>
           : <p className="muted small">None listed. That doesn't mean every requirement is met.</p>}
@@ -305,15 +339,27 @@ function SkillsEditor({ work, options, editable, onChange }: {
   work: ResumeDraftV5Content; options: SkillOption[]; editable: boolean; onChange: (c: ResumeDraftV5Content) => void;
 }) {
   const available = availableSkills(work, options);
+  const [editing, setEditing] = useState(false);
   const [choice, setChoice] = useState("");
   const [category, setCategory] = useState<SkillCategory | "">("");
   const option = available.find((o) => o.key === choice);
   const target = category || option?.category || "Platforms & Tools";
   return (
     <section aria-label="Technical skills">
-      <h3>Technical skills</h3>
+      <div className="draft-section-head">
+        <h3>Technical skills</h3>
+        {editable && (
+          <button type="button" className="btn btn-small" aria-expanded={editing} onClick={() => setEditing(!editing)}>
+            {editing ? "Done" : "Edit skills"}</button>
+        )}
+      </div>
       {work.skill_groups.length === 0 && <p className="muted small">No skills listed.</p>}
-      {work.skill_groups.map((g, gi) => (
+      {!editing && (
+        <dl className="skill-rows">{work.skill_groups.map((g) => (
+          <div key={g.category}><dt>{g.category}:</dt> <dd>{g.skills.join(", ")}</dd></div>
+        ))}</dl>
+      )}
+      {editing && work.skill_groups.map((g, gi) => (
         <div key={g.category} className="skill-group" role="group" aria-label={g.category}>
           <strong>{g.category}:</strong>{" "}
           <ul className="chips">{g.skills.map((name, i) => (
@@ -333,7 +379,7 @@ function SkillsEditor({ work, options, editable, onChange }: {
           ))}</ul>
         </div>
       ))}
-      {editable && (
+      {editing && (
         <div className="skill-add">
           <label>
             <span>Add a skill</span>
@@ -352,10 +398,70 @@ function SkillsEditor({ work, options, editable, onChange }: {
             onClick={() => { if (option) onChange(addSkill(work, option.name, target)); setChoice(""); setCategory(""); }}>Add skill</button>
           <p className="muted small">
             Only your own skills, or technologies your evidence shows you using, can be added. A category is presentation
-            only: moving a skill doesn't change what the evidence shows.
+            only: moving a skill doesn't change what the evidence shows. Changes are saved with Save changes below.
           </p>
         </div>
       )}
     </section>
+  );
+}
+
+/** One paragraph; "Edit summary" opens its sentences (each keeps its own citations, so evidence is never reassigned)
+ * with a live preview. Cancel returns to the saved sentences. */
+function SummaryEditor({ draft, work, editable, onChange, lines }: {
+  draft: DocumentDraft; work: ResumeDraftV5Content; editable: boolean; onChange: (c: ResumeDraftV5Content) => void;
+  lines: (editing: boolean) => ReactNode;
+}) {
+  const [editing, setEditing] = useState(false);
+  const saved = draft.content && "skill_groups" in draft.content ? draft.content.summary : [];
+  const paragraph = work.summary.map((s) => s.text).join(" ");
+  const words = paragraph.split(/\s+/).filter(Boolean).length;
+  return (
+    <section aria-label="Summary">
+      <div className="draft-section-head">
+        <h3>Summary</h3>
+        {editable && !editing && <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit summary</button>}
+        {editing && (
+          <>
+            <button type="button" className="btn btn-small" onClick={() => setEditing(false)}>Done</button>
+            <button type="button" className="btn btn-small btn-ghost"
+              onClick={() => { onChange({ ...work, summary: JSON.parse(JSON.stringify(saved)) }); setEditing(false); }}>Cancel</button>
+          </>
+        )}
+      </div>
+      {work.summary.length ? <p className="draft-summary">{paragraph}</p> : <p className="muted small">No summary.</p>}
+      {editing ? (
+        <>
+          <p className="muted small" role="note">
+            {words} words. Each sentence keeps the evidence it cites, so edit sentence by sentence; the paragraph above
+            updates as you type. Save changes below re-runs the checks.
+          </p>
+          <ul className="draft-lines" aria-label="Summary sentences">{lines(true)}</ul>
+        </>
+      ) : work.summary.length > 0 && (
+        <details className="evidence">
+          <summary>Evidence for the summary</summary>
+          <ul className="draft-lines">{lines(false)}</ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
+/** Why a draft has no projects, without guessing: what this application has now, and what My Profile has. */
+function NoProjectsNotice({ snapshotProjects }: { snapshotProjects?: number }) {
+  const data = useData();
+  const profile = useAsync(() => data.getApplicantProfile(), [data]);
+  const inProfile = profile.data?.projects.length ?? 0;
+  return (
+    <p className="notice" role="note">
+      {snapshotProjects ? (
+        <>This draft was generated before this application's applicant information had projects (it has {snapshotProjects} now).
+          A draft keeps the evidence it was generated from: generate a new draft to include them.</>
+      ) : inProfile > 0 ? (
+        <>This application's applicant information has no projects, but My Profile has {inProfile}. Use <strong>Refresh from
+          My Profile</strong> in the applicant information section to copy the ones you want, then generate a new draft.</>
+      ) : <>This application's applicant information has no projects.</>}
+    </p>
   );
 }

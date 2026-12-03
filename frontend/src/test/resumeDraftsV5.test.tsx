@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
-import { addSkill, grouped, moveBullet, moveSkill, restoreRecord, unusedFacts } from "../pages/ResumeDraftV5";
+import { addSkill, availableProjects, grouped, moveBullet, moveSkill, restoreRecord, unusedFacts } from "../pages/ResumeDraftV5";
 import type { DataAdapter, DocumentDraft, ResumeDraftV5Content } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 
@@ -112,7 +112,7 @@ describe("v5 structure", () => {
     const found = regions.map((name) => draftArea().getByRole("region", { name }));
     found.slice(1).forEach((r, i) => expect(found[i].compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy());
     expect(within(found[0]).getByText("Backend engineer who builds Java REST APIs. Reviews model-written code.")).toBeInTheDocument();
-    expect(within(draftArea().getByRole("group", { name: "Languages" })).getByText("Java")).toBeInTheDocument();
+    expect(within(found[1]).getByText("Languages:").closest("div")).toHaveTextContent("Languages: Java");
 
     const jobs = within(found[2]).getAllByRole("article").map((a) => a.getAttribute("aria-label"));
     expect(jobs).toEqual(["Example Labs", "Fictional Consulting Group"]);
@@ -198,8 +198,9 @@ describe("v5 editing through the screen", () => {
     const labs = draftArea().getByRole("article", { name: "Example Labs" });
     expect(within(labs).getByRole("button", { name: "Remove" })).toBeDisabled();
     await userEvent.click(draftArea().getByRole("button", { name: "Remove project" }));
-    const recipe = draftArea().getByText("Recipe Scaler").closest("li")!;
-    await userEvent.click(within(recipe).getByRole("button", { name: "Restore project" }));
+    const available = draftArea().getByRole("group", { name: "Available projects" });
+    const recipe = within(available).getByText("Recipe Scaler").closest("li")!;
+    await userEvent.click(within(recipe).getByRole("button", { name: "Add to resume" }));
     await save();
     const content = saved(adapter);
     expect(content.omitted).toEqual(["P1"]);
@@ -209,12 +210,15 @@ describe("v5 editing through the screen", () => {
   it("moves, removes and adds supported skills only", async () => {
     const adapter = adapterWith(makeDraft());
     await open(adapter);
+    await userEvent.click(draftArea().getByRole("button", { name: "Edit skills" }));
     await userEvent.selectOptions(draftArea().getByRole("combobox", { name: "Category of Java" }), "Backend");
     await userEvent.click(draftArea().getByRole("button", { name: "Remove skill Spring Boot" }));
     const add = draftArea().getByRole("combobox", { name: "Add a skill" });
     expect(within(add).queryByRole("option", { name: "Java" })).not.toBeInTheDocument(); // already listed
     await userEvent.selectOptions(add, "postgresql");
     await userEvent.click(draftArea().getByRole("button", { name: "Add skill" }));
+    await userEvent.click(draftArea().getByRole("button", { name: "Done" }));
+    expect(draftArea().getByText("Databases:").closest("div")).toHaveTextContent("Databases: PostgreSQL");
     await save();
     expect(saved(adapter).skill_groups).toEqual([{ category: "Backend", skills: ["Java"] }, { category: "Databases", skills: ["PostgreSQL"] }]);
   });
@@ -222,7 +226,7 @@ describe("v5 editing through the screen", () => {
   it("edits a summary sentence with its evidence", async () => {
     const adapter = adapterWith(makeDraft());
     await open(adapter);
-    await userEvent.click(draftArea().getByText("Summary sentences and their evidence"));
+    await userEvent.click(draftArea().getByRole("button", { name: "Edit summary" }));
     const box = draftArea().getByRole("textbox", { name: "Text of summary[1]" });
     await userEvent.clear(box);
     await userEvent.type(box, "Reviews model-written Python code.");
@@ -236,6 +240,7 @@ describe("v5 editing through the screen", () => {
       updateDocumentDraft: vi.fn(async () => { throw new ApiError(409, "This draft was changed elsewhere (for example in another tab). Reload it first."); }),
     });
     await open(adapter);
+    await userEvent.click(draftArea().getByRole("button", { name: "Edit skills" }));
     await userEvent.click(draftArea().getByRole("button", { name: "Remove skill Spring Boot" }));
     await save();
     expect(await draftArea().findByRole("button", { name: "Reload latest draft" })).toBeInTheDocument();
@@ -249,8 +254,75 @@ describe("v5 editing through the screen", () => {
     const button = draftArea().getByRole("button", { name: "Estimate pages" });
     await userEvent.click(button);
     expect(await draftArea().findByText(/About 1 page as a PDF \(revision 1, resume-render-v2\)/)).toBeInTheDocument();
+    await userEvent.click(draftArea().getByRole("button", { name: "Edit skills" }));
     await userEvent.click(draftArea().getByRole("button", { name: "Remove skill Java" }));
     expect(draftArea().getByRole("button", { name: "Estimate pages" })).toBeDisabled();
     await waitFor(() => expect(adapter.estimateDraftPages).toHaveBeenCalledTimes(1));
+  });
+});
+
+
+describe("2D.6A review improvements", () => {
+  it("shows skills as compact rows until Edit skills, and Done returns to them", async () => {
+    await open(adapterWith(makeDraft()));
+    const skills = draftArea().getByRole("region", { name: "Technical skills" });
+    expect(within(skills).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(skills).queryByRole("button", { name: /Remove skill/ })).not.toBeInTheDocument();
+    expect(within(skills).getByText("Backend:").closest("div")).toHaveTextContent("Backend: Spring Boot");
+    await userEvent.click(within(skills).getByRole("button", { name: "Edit skills" }));
+    expect(within(skills).getByRole("combobox", { name: "Category of Java" })).toBeInTheDocument();
+    await userEvent.click(within(skills).getByRole("button", { name: "Done" }));
+    expect(within(skills).queryByRole("combobox")).not.toBeInTheDocument();
+  });
+
+  it("edits the summary sentence by sentence with a live paragraph, keeps citations, and Cancel restores it", async () => {
+    const adapter = adapterWith(makeDraft());
+    await open(adapter);
+    const summary = draftArea().getByRole("region", { name: "Summary" });
+    expect(within(summary).queryByRole("textbox")).not.toBeInTheDocument(); // the normal view is a paragraph
+    await userEvent.click(within(summary).getByRole("button", { name: "Edit summary" }));
+    await userEvent.click(within(summary).getAllByRole("button", { name: "Remove sentence" })[1]);
+    expect(within(summary).getByText("Backend engineer who builds Java REST APIs.", { selector: "p.draft-summary" })).toBeInTheDocument();
+    await userEvent.click(within(summary).getByRole("button", { name: "Cancel" }));
+    expect(within(summary).getByText("Backend engineer who builds Java REST APIs. Reviews model-written code.", { selector: "p.draft-summary" }))
+      .toBeInTheDocument();
+    await userEvent.click(within(summary).getByRole("button", { name: "Edit summary" }));
+    const box = within(summary).getByRole("textbox", { name: "Text of summary[0]" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Backend engineer building Java REST APIs.");
+    await userEvent.click(within(summary).getByRole("button", { name: "Done" }));
+    await save();
+    expect(saved(adapter).summary).toEqual([{ text: "Backend engineer building Java REST APIs.", facts: ["X2.3"] },
+      { text: "Reviews model-written code.", facts: ["X1.1"] }]);
+  });
+
+  it("offers projects the draft left out or never accounted for, and adds them from their own facts", async () => {
+    const adapter = adapterWith(makeDraft({ content: { ...CONTENT, projects: [], omitted: [] } }));
+    await open(adapter);
+    const available = draftArea().getByRole("group", { name: "Available projects" });
+    expect(within(available).getAllByText(/not used, and not listed as left out/)).toHaveLength(2);
+    expect(draftArea().getByText(/weren't listed as left out by the draft/)).toBeInTheDocument();
+    const tracker = within(available).getByText("Incident Tracker").closest("li")!;
+    await userEvent.click(within(tracker).getByRole("button", { name: "Add to resume" }));
+    await save();
+    // The generated bullets come back when the draft had them; otherwise the project's own facts, verbatim and cited.
+    expect(saved(adapter).projects).toEqual([{ ref: "P1", bullets: [{ text: "Built the Express API for incident intake", facts: ["P1.1"] }] }]);
+    expect(saved(adapter).omitted).toEqual([]);
+  });
+
+  it("starts a hand-added project with its accomplishments when the draft had no bullets for it", () => {
+    const d = makeDraft();
+    const added = restoreRecord({ ...CONTENT, projects: [] }, { ...CONTENT, projects: [] }, d.evidence, d.fact_kinds!, "P1");
+    expect(added.projects).toEqual([{ ref: "P1", bullets: [
+      { text: "Built the Express API for incident intake", facts: ["P1.1"] }, { text: "Wrote PostgreSQL migrations", facts: ["P1.2"] }] }]);
+    expect(availableProjects(added, d.evidence).map((p) => [p.record.ref, p.listed])).toEqual([["P2", true]]);
+  });
+
+  it("explains a draft generated without projects instead of showing an empty list", async () => {
+    const d = makeDraft();
+    await open(adapterWith(makeDraft({ evidence: { ...d.evidence, projects: [] }, content: { ...CONTENT, projects: [], omitted: [] } })));
+    const projects = draftArea().getByRole("region", { name: "Projects" });
+    expect(await within(projects).findByRole("note")).toHaveTextContent(/applicant information/);
+    expect(within(projects).queryByRole("group", { name: "Available projects" })).not.toBeInTheDocument();
   });
 });

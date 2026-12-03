@@ -4,7 +4,8 @@ The applicant's own skills and categories are never changed: this only computes 
 Order of evidence, first that decides wins:
 1. The applicant's own category, when its words point to exactly one résumé category ("Programming Languages" ->
    Languages, "Cloud & Devops" -> Cloud & DevOps). A category naming several or none ("Frameworks and Libraries",
-   "Other") doesn't decide.
+   "Other") doesn't decide, and neither does a bare catch-all ("Tools", "Misc") when the vocabulary knows a specific
+   category (REST APIs filed under "Tools" -> Backend); "Platforms & Tools" written out is an explicit choice and kept.
 2. The shared technology vocabulary (app/services/technologies.py), with frameworks split into Backend and Frontend.
 3. Otherwise None: uncategorized. An uncategorized skill is kept and shown as such; it is never dropped or guessed.
 Duplicates (the same skill under another spelling or alias, "Postgres" / "PostgreSQL") are marked with the name they
@@ -65,8 +66,14 @@ def from_vocabulary(name: str) -> str | None:
     return _VOCABULARY.get(BY_NAME[known].category)
 
 
+_CATCH_ALL = {"tools", "tool", "tooling", "other", "others", "misc", "miscellaneous", "general", "technical", "and"}
+
+
 def category(name: str, original: str) -> str | None:
-    return from_original(original) or from_vocabulary(name)
+    own, known = from_original(original), from_vocabulary(name)
+    if known and set(_WORD.findall(original.casefold().replace("&", " "))) <= _CATCH_ALL:
+        return known  # a catch-all bucket isn't a deliberate category
+    return own or known
 
 
 def categorize(skills: Iterable[SkillEvidence]) -> list[CategorizedSkill]:

@@ -283,7 +283,12 @@ def test_vocabulary_decides_when_the_category_does_not() -> None:
              "Postgres": "Databases", "Kubernetes": "Cloud & DevOps", "pytest": "Testing", "pandas": "Data & AI",
              "Python": "Languages", "Postman": "Platforms & Tools", "REST APIs": "Backend", "Ollama": None}
     assert {n: sc.category(n, "Frameworks and Libraries") for n in cases} == cases
-    assert sc.category("Docker", "Tools") == "Platforms & Tools"  # the applicant's own choice comes first
+    assert sc.category("Docker", "Containers") == "Cloud & DevOps"  # the applicant's own specific choice comes first
+    assert sc.category("Docker", "Databases") == "Databases"  # even when the vocabulary would say otherwise
+    # A bare catch-all bucket yields to a specific vocabulary category (2D.6A); an explicit "Platforms & Tools" doesn't.
+    assert (sc.category("REST APIs", "Tools"), sc.category("Docker", "Misc"), sc.category("REST APIs", "Platforms & Tools")) == (
+        "Backend", "Cloud & DevOps", "Platforms & Tools")
+    assert (sc.category("Claude Code", "Tools"), sc.category("Claude Code", "Platforms & Tools")) == ("Platforms & Tools",) * 2
     assert set(sc.CATEGORIES) >= {c for c in cases.values() if c}
 
 

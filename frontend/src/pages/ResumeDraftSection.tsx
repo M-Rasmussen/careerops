@@ -275,6 +275,7 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
 
       {draft.content && (work ? (
         <V5DraftContent draft={draft} work={work} editable={draft.editable} dirty={dirty}
+          snapshotProjects={info.data?.snapshot.projects?.length}
           onChange={(next) => { setWork(next); setState({ kind: "idle" }); }} />
       ) : (
         <DraftContent draft={draft} edits={edits} editable={draft.editable}
