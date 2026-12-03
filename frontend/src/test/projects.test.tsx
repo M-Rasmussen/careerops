@@ -108,57 +108,6 @@ describe("Projects in My Profile", () => {
   });
 });
 
-describe("Projects in an application's applicant information", () => {
-  it("copies projects into a new draft and edits them for this application only", async () => {
-    const adapter = spiedAdapter();
-    const appId = await draft(adapter);
-    renderAt(`/applications/drafts/${appId}`, adapter);
-    const projects = await screen.findByRole("region", { name: "Projects" });
-    expect(within(projects).getByText(SEEDED, { selector: "strong" })).toBeInTheDocument();
-    await userEvent.click(within(projects).getByRole("button", { name: `Edit ${SEEDED}` }));
-    const form = within(projects).getByRole("form", { name: `Edit ${SEEDED}` });
-    const tech = within(form).getByLabelText(/^Technologies used on this project/);
-    await userEvent.clear(tech);
-    await userEvent.type(tech, "Go, SQLite");
-    await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
-    await waitFor(async () => expect((await adapter.getApplicantInfo(appId)).snapshot.projects[0].technologies).toEqual(["Go", "SQLite"]));
-    const info = await adapter.getApplicantInfo(appId);
-    expect(info.snapshot.schema_version).toBe(2);
-    expect((await adapter.getApplicantProfile()).projects[0].technologies).toEqual(["Go", "SQLite", "Leaflet"]); // My Profile untouched
-  });
-
-  it("offers new My Profile projects in the refresh and copies only the selected one", async () => {
-    const adapter = spiedAdapter();
-    const appId = await draft(adapter);
-    const added = await adapter.createProfileRecord("projects", { name: "Fictional Recipe Scaler", technologies: ["Python"] });
-    await adapter.createProfileRecord("projects", { name: "Not selected project" });
-    renderAt(`/applications/drafts/${appId}`, adapter);
-    await userEvent.click(await screen.findByRole("button", { name: "Refresh from My Profile" }));
-    const panel = await screen.findByRole("region", { name: "Refresh from My Profile" });
-    expect(await within(panel).findByRole("heading", { name: "Projects" })).toBeInTheDocument();
-    await userEvent.click(within(panel).getByRole("checkbox", { name: /Add Fictional Recipe Scaler from My Profile/ }));
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    await userEvent.click(within(panel).getByRole("button", { name: "Copy 1 selected" }));
-    expect(await screen.findByText("Copied the selected information from My Profile.")).toBeInTheDocument();
-    expect(adapter.refreshApplicantInfo).toHaveBeenCalledWith(appId, expect.objectContaining({ projects: [added.id], experience: [] }));
-    const projects = region("Projects");
-    expect(within(projects).getByText("Fictional Recipe Scaler", { selector: "strong" })).toBeInTheDocument();
-    expect(within(projects).queryByText("Not selected project", { selector: "strong" })).not.toBeInTheDocument();
-  });
-
-  it("keeps projects read-only once the application is submitted", async () => {
-    const adapter = spiedAdapter();
-    const appId = await draft(adapter);
-    const job = (await adapter.listJobs(50, 0)).find((j) => j.title === "Python Developer")!;
-    await adapter.createApplication({ job_id: job.id, status: "applied", applied_date: "2026-11-30", submission_confirmed: true } as never);
-    renderAt(`/applications/drafts/${appId}`, adapter);
-    const projects = await screen.findByRole("region", { name: "Projects" });
-    expect(within(projects).getByText(SEEDED, { selector: "strong" })).toBeInTheDocument();
-    expect(within(projects).queryByRole("button", { name: `Edit ${SEEDED}` })).not.toBeInTheDocument();
-    await expect(adapter.updateApplicantInfo(appId, { version: 1, projects: [] })).rejects.toThrow(/submitted/);
-  });
-});
-
 describe("demo states saved before projects existed", () => {
   it("load with no projects; their copies read as version 1 and become version 2 when saved", async () => {
     const fresh = createDemoAdapter();

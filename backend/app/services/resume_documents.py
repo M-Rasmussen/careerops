@@ -22,8 +22,7 @@ from pypdf import PdfReader
 
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_versions import assemble, parse
-from app.models import ApplicationApplicantInfo, Document, DocumentVersion, RenderedDocumentVersion
-from app.schemas import ApplicantSnapshot
+from app.models import Document, DocumentVersion, RenderedDocumentVersion
 from app.schemas import DocumentDetail
 from app.services import document_drafts, document_storage as storage
 from app.services.application_documents import _lock_preparing
@@ -68,13 +67,10 @@ def estimate_pages(session: Session, application_id: uuid.UUID, draft_id: uuid.U
     draft = document_drafts.get(session, application_id, draft_id)[0]
     if not draft.content:
         raise document_drafts.DraftConflictError("This draft has no content to estimate yet.")
-    info = session.scalar(select(ApplicationApplicantInfo).where(ApplicationApplicantInfo.application_id == application_id))
-    if info is None:
-        raise document_drafts.DraftNotFoundError
     evidence = evidence_from_json(draft.evidence)
     content = parse(draft.prompt_version, draft.content)
     resume = assemble(evidence, content, None, draft.prompt_version).model_dump(mode="json")
-    contact = document_drafts.contact_header(ApplicantSnapshot.model_validate(info.snapshot))
+    contact = document_drafts.contact_header(document_drafts.profile_snapshot(session))  # as an approval now would
     renderer = renderer_for(draft.prompt_version)
     pages = len(PdfReader(io.BytesIO(renderer.render("pdf", resume, contact))).pages)
     return PageEstimate(pages, renderer.RENDERER_VERSION, draft.version)

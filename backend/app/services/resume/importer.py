@@ -18,7 +18,9 @@ from app.schemas import (
     ApplicantProfileUpdate, ResumeContactSuggestion, ResumeFileInfo, ResumeImportRequest, ResumeImportResult,
     ResumePreview, ResumeRecordMatch, ResumeRecordSuggestion, ResumeUnrecognized,
 )
-from app.services.applicant_profile import COLLECTIONS, PROFILE_ID, DuplicateRecordError, _ensure_profile, get_profile
+from app.services.applicant_profile import (
+    COLLECTIONS, PROFILE_ID, DuplicateRecordError, _ensure_profile, get_profile, lock_profile,
+)
 from app.services.resume.files import ExtractedText
 from app.services.resume.parser import ParsedResume, Suggestion, link_key
 
@@ -208,6 +210,7 @@ def import_resume(session: Session, req: ResumeImportRequest) -> ResumeImportRes
         return ResumeImportResult(**done.summary, replayed=True, profile=get_profile(session))
 
     try:
+        lock_profile(session)
         _ensure_profile(session)
         profile = session.scalar(select(ApplicantProfile).where(ApplicantProfile.id == PROFILE_ID).with_for_update())
         # An empty value never clears a saved field: an import only adds or replaces.

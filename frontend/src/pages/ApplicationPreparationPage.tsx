@@ -7,7 +7,6 @@ import { ErrorBox, ExternalLink, Loading, StatusBadge, safeExternalUrl } from ".
 import { formatTimestamp } from "../dates";
 import type { ApplicationPreparation } from "../types";
 import { WORKPLACE_LABELS, salaryText } from "./DiscoveryPage";
-import { ApplicantInfoSection } from "./ApplicantInfoSection";
 import { ResumeDraftSection } from "./ResumeDraftSection";
 
 const ATS = ["greenhouse", "lever", "lever_eu", "ashby"];
@@ -99,7 +98,11 @@ export function ApplicationPreparationPage() {
         ) : <p className="muted">No job description was saved for this job.</p>}
       </section>
 
-      <ApplicantInfoSection applicationId={prep.id} />
+      <section className="card applicant-profile-card" aria-labelledby="profile-h">
+        <h2 id="profile-h">Applicant profile</h2>
+        <p className="muted">Using your latest saved My Profile information. Each new resume draft reads it when you generate.</p>
+        <Link className="btn" to="/profile">View My Profile</Link>
+      </section>
 
       <ResumeDraftSection applicationId={prep.id} preparing={prep.status === "preparing"}
         onDocumentCreated={() => setDocumentsShown((n) => n + 1)} />

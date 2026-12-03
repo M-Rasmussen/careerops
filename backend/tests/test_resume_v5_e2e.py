@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.models import ApplicationDocumentSelection, DocumentDraftApproval, RenderedDocumentVersion
 from app.services.resume_documents import approval_fingerprint
 from scripts.resume_benchmark import SCENARIOS
-from tests.test_applicant_info import fill_profile, info_url, new_draft, ok
+from tests.test_applicant_info import PROFILE, fill_profile, new_draft, ok
 from tests.test_document_drafts import model, post, reply, url  # noqa: F401 (fixtures)
 from tests.test_resume_v5 import EXAMPLE
 
@@ -31,11 +31,14 @@ def e_draft(client: TestClient, model: Any) -> tuple[str, dict]:  # noqa: F811
     fill_profile(client)  # fictional contact details for the header
     app_id = new_draft(client, "Example Freight")
     data = SCENARIOS["E"][0]
-    info = ok(client.get(info_url(app_id)))
-    # 1. this application's own snapshot = scenario E (records replaced in the application only)
-    ok(client.patch(info_url(app_id), json={"version": info["version"], "experience": data["experience"],
-                                            "projects": data["projects"], "education": data["education"],
-                                            "skills": data["skills"]}))
+    # 1. My Profile = scenario E (fill_profile's fictional records replaced), after the application was started: the
+    # generation reads the latest saved profile, never the application's earlier copy.
+    for name in ("experience", "education", "skills"):
+        for record in ok(client.get(f"{PROFILE}/{name}")):
+            ok(client.delete(f"{PROFILE}/{name}/{record['id']}"), 204)
+    for name in ("experience", "projects", "education", "skills"):
+        for record in data[name]:
+            ok(client.post(f"{PROFILE}/{name}", json=record), 201)
     model(reply(EXAMPLE))  # 2. scripted v5 output
     created = ok(post(client, app_id), 202)
     draft = ok(client.get(url(app_id, f"/{created['id']}")))  # 3. what the screen displays

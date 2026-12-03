@@ -322,7 +322,7 @@ describe("2D.6A review improvements", () => {
     const d = makeDraft();
     await open(adapterWith(makeDraft({ evidence: { ...d.evidence, projects: [] }, content: { ...CONTENT, projects: [], omitted: [] } })));
     const projects = draftArea().getByRole("region", { name: "Projects" });
-    expect(await within(projects).findByRole("note")).toHaveTextContent(/applicant information/);
+    expect(await within(projects).findByRole("note")).toHaveTextContent(/My Profile/);
     expect(within(projects).queryByRole("group", { name: "Available projects" })).not.toBeInTheDocument();
   });
 });

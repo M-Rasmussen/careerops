@@ -35,11 +35,13 @@ from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, o
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
 from app.models import (
-    AgentRun, Application, ApplicationApplicantInfo, ApplicationStatus, DocumentDraft, DocumentDraftApproval, DocumentVersion,
+    AgentRun, Application, ApplicationStatus, DocumentDraft, DocumentDraftApproval, DocumentVersion,
     RenderedDocumentVersion,
 )
 from app.schemas import ApplicantSnapshot
 from app.services import ai_usage
+from app.services.applicant_info import snapshot_from_profile
+from app.services.applicant_profile import get_profile, lock_profile
 from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
 
 log = logging.getLogger(__name__)
@@ -114,17 +116,15 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
         if session.scalar(select(DocumentDraft.id).where(DocumentDraft.application_id == application_id,
                                                          DocumentDraft.status == "generating")):
             raise DraftConflictError("A resume is already being generated for this application.")
-        info = session.scalar(select(ApplicationApplicantInfo)
-                              .where(ApplicationApplicantInfo.application_id == application_id))
-        if info is None:
-            raise DraftNotFoundError
-        evidence = require_evidence(build_evidence(ApplicantSnapshot.model_validate(info.snapshot)))
+        # The latest saved My Profile, captured here, before the model is called: this draft's evidence never changes
+        # afterwards, whatever happens to My Profile or the application's own (historical) applicant information.
+        evidence = require_evidence(build_evidence(profile_snapshot(session)))
         job = application.job
         posting = JobPosting(job.id, job.company, job.title, job.description)
         draft = DocumentDraft(
             id=uuid.uuid4(), application_id=application_id, kind="resume", status="generating", version=1,
             model_id=model_id, prompt_version=PROMPT_VERSION, idempotency_key=idempotency_key,
-            snapshot_version=info.version, runner=RUNNER, evidence=evidence_to_json(evidence),
+            snapshot_version=FROM_PROFILE, runner=RUNNER, evidence=evidence_to_json(evidence),
             job_description_sha256=hashlib.sha256((job.description or "").encode()).hexdigest(),
         )
         session.add(draft)
@@ -278,6 +278,18 @@ def discard(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) ->
 CONTACT_FIELDS = ("first_name", "middle_name", "last_name", "preferred_name", "email", "phone", "city", "region", "country")
 
 
+# snapshot_version / applicant_info_version 0: taken from My Profile when the draft was generated / approved (Stage
+# 2D.6B). Drafts and approvals made earlier record the application's applicant-information version (1 or more).
+FROM_PROFILE = 0
+
+
+def profile_snapshot(session: Session) -> ApplicantSnapshot:
+    """My Profile exactly as saved now, read under the shared profile lock, so a concurrent edit is either wholly in
+    or wholly out. Held until the caller's transaction ends (short: never across a model call)."""
+    lock_profile(session, shared=True)
+    return snapshot_from_profile(get_profile(session))
+
+
 def contact_header(snapshot: ApplicantSnapshot) -> dict[str, Any]:
     """The résumé header an approval freezes: contact fields and links of the application's applicant information."""
     contact: dict[str, Any] = {f: getattr(snapshot.profile, f) for f in CONTACT_FIELDS}
@@ -320,16 +332,12 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
         warnings = [i for i in report.issues if i.severity == "warning"]
         if warnings and not acknowledge_warnings:
             raise ApprovalRefusedError(f"This draft has {len(warnings)} warning(s): confirm you've reviewed them to approve.")
-        info = session.scalar(select(ApplicationApplicantInfo)
-                              .where(ApplicationApplicantInfo.application_id == application_id))
-        if info is None:
-            raise DraftNotFoundError
-        contact = contact_header(ApplicantSnapshot.model_validate(info.snapshot))
+        contact = contact_header(profile_snapshot(session))  # the header as My Profile has it now
         generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
         approval = DocumentDraftApproval(
             id=uuid.uuid4(), application_id=application_id, draft_id=draft.id, draft_version=draft.version,
             model_id=draft.model_id, prompt_version=draft.prompt_version, snapshot_version=draft.snapshot_version,
-            applicant_info_version=info.version, content=content.model_dump(mode="json"), evidence=draft.evidence,
+            applicant_info_version=FROM_PROFILE, content=content.model_dump(mode="json"), evidence=draft.evidence,
             resume=assemble(evidence, content, generated, draft.prompt_version).model_dump(mode="json"),
             contact=contact, report=report.model_dump(mode="json"), warnings_acknowledged=bool(warnings),
         )

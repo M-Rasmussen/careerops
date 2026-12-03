@@ -199,11 +199,13 @@ describe("Resume draft review", () => {
     expect(within(project).getByText("Not found in this draft's evidence")).toBeVisible();
   });
 
-  it("uses the draft's recorded evidence, and says when the application's information changed since", async () => {
+  it("shows the draft's recorded evidence only: neither the application's copy nor today's My Profile", async () => {
     const adapter = adapterWith([makeDraft({ snapshot_version: 0 })]);
     await open(adapter);
-    expect(await within(section()).findByText(/applicant information has changed since this draft was generated/)).toBeInTheDocument();
-    expect(adapter.getApplicantProfile).not.toHaveBeenCalled(); // never My Profile
+    expect(await within(section()).findByText(/written only from your saved My Profile as it was when you generated it/)).toBeInTheDocument();
+    expect(await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms")).toBeInTheDocument();
+    expect(adapter.getApplicantInfo).not.toHaveBeenCalled();
+    expect(adapter.getApplicantProfile).not.toHaveBeenCalled();
   });
 
   it("saves an edit with its version, keeps the generated original, and never selects a document", async () => {

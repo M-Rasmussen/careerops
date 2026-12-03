@@ -872,7 +872,7 @@ class DocumentDraft(Base):
     model_id: Mapped[str] = mapped_column(String(220))  # the allowlisted model requested ("openrouter:vendor/model")
     prompt_version: Mapped[str] = mapped_column(String(40))
     idempotency_key: Mapped[uuid.UUID] = mapped_column()
-    snapshot_version: Mapped[int] = mapped_column(Integer)  # application_applicant_info.version used
+    snapshot_version: Mapped[int] = mapped_column(Integer)  # 0: My Profile at generation (2D.6B); >=1: application_applicant_info.version used
     job_description_sha256: Mapped[str] = mapped_column(String(64))
     runner: Mapped[str | None] = mapped_column(String(36))  # API process running the generation (restart detection)
     run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
@@ -917,8 +917,8 @@ class DocumentDraftApproval(Base):
     draft_version: Mapped[int] = mapped_column(Integer)
     model_id: Mapped[str] = mapped_column(String(220))
     prompt_version: Mapped[str] = mapped_column(String(40))
-    snapshot_version: Mapped[int] = mapped_column(Integer)  # applicant information version the draft was generated from
-    applicant_info_version: Mapped[int] = mapped_column(Integer)  # ...and the version `contact` was copied from
+    snapshot_version: Mapped[int] = mapped_column(Integer)  # the draft's (0: generated from My Profile)
+    applicant_info_version: Mapped[int] = mapped_column(Integer)  # where `contact` came from (0: My Profile at approval)
     content: Mapped[dict[str, Any]] = mapped_column(JSONB)
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB)
     resume: Mapped[dict[str, Any]] = mapped_column(JSONB)

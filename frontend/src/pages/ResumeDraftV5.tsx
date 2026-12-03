@@ -4,6 +4,7 @@
 // re-runs v5's checks), so nothing here can bypass them. Headings come from the evidence and are read-only; a bullet's
 // group follows from what it cites, so it can't be moved into another client's group.
 import { useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
 import { Checks, DraftLine, MAX_TEXT, recordFor } from "./DraftParts";
@@ -166,11 +167,9 @@ export function availableProjects(c: ResumeDraftV5Content, ev: DraftEvidence): {
   return ev.projects.filter((r) => !included.has(r.ref)).map((record) => ({ record, listed: c.omitted.includes(record.ref) }));
 }
 
-export function V5DraftContent({ draft, work, editable, dirty, onChange, snapshotProjects }: {
+export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
   draft: DocumentDraft; work: ResumeDraftV5Content; editable: boolean; dirty: boolean;
   onChange: (next: ResumeDraftV5Content) => void;
-  /** Projects in this application's applicant information now (the draft keeps the evidence it was generated from). */
-  snapshotProjects?: number;
 }) {
   const ev = draft.evidence;
   const kinds: Kinds = draft.fact_kinds ?? {};
@@ -298,7 +297,7 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange, snapsho
             <p className="muted small">Adding a project uses its own accomplishments, word for word and cited; edit or remove them before saving.</p>
           </div>
         )}
-        {ev.projects.length === 0 && <NoProjectsNotice snapshotProjects={snapshotProjects} />}
+        {ev.projects.length === 0 && <NoProjectsNotice />}
       </section>
       <section aria-label="Education">
         <h3>Education</h3>
@@ -448,20 +447,18 @@ function SummaryEditor({ draft, work, editable, onChange, lines }: {
   );
 }
 
-/** Why a draft has no projects, without guessing: what this application has now, and what My Profile has. */
-function NoProjectsNotice({ snapshotProjects }: { snapshotProjects?: number }) {
+/** Why a draft has no projects: it keeps the evidence it was generated from; new drafts read the latest My Profile. */
+function NoProjectsNotice() {
   const data = useData();
   const profile = useAsync(() => data.getApplicantProfile(), [data]);
   const inProfile = profile.data?.projects.length ?? 0;
   return (
     <p className="notice" role="note">
-      {snapshotProjects ? (
-        <>This draft was generated before this application's applicant information had projects (it has {snapshotProjects} now).
-          A draft keeps the evidence it was generated from: generate a new draft to include them.</>
-      ) : inProfile > 0 ? (
-        <>This application's applicant information has no projects, but My Profile has {inProfile}. Use <strong>Refresh from
-          My Profile</strong> in the applicant information section to copy the ones you want, then generate a new draft.</>
-      ) : <>This application's applicant information has no projects.</>}
+      {inProfile > 0
+        ? <>This draft was generated without projects. My Profile has {inProfile} now: generate a new draft to include them
+            (a new draft always uses your latest saved My Profile).</>
+        : <>My Profile had no projects when this draft was generated. Add them in <Link to="/profile">My Profile</Link>, then
+            generate a new draft.</>}
     </p>
   );
 }

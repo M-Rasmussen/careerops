@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -83,11 +83,22 @@ def get_profile(session: Session) -> ApplicantProfileRead:
     return profile.model_copy(update={"completeness": completeness(profile)})
 
 
+PROFILE_LOCK = 4_041_003  # pg advisory lock key: profile writes (exclusive) vs. a generation's capture (shared)
+
+
+def lock_profile(session: Session, shared: bool = False) -> None:
+    """Held until the caller's transaction ends. Every My Profile write takes it exclusively, and a resume generation
+    takes it shared while it reads the profile, so a generation never captures half of a concurrent edit."""
+    fn = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    session.execute(text(f"SELECT {fn}(:key)"), {"key": PROFILE_LOCK})
+
+
 def _ensure_profile(session: Session) -> None:
     session.execute(insert(ApplicantProfile).values(id=PROFILE_ID).on_conflict_do_nothing(index_elements=["id"]))
 
 
 def update_profile(session: Session, data: ApplicantProfileUpdate) -> ApplicantProfileRead:
+    lock_profile(session)
     _ensure_profile(session)
     row = session.scalar(select(ApplicantProfile).where(ApplicantProfile.id == PROFILE_ID).with_for_update())
     for field, value in data.model_dump(exclude_unset=True).items():  # only declared fields (extra="forbid")
@@ -109,6 +120,7 @@ def _commit(session: Session, c: Collection) -> None:
 def create_record(session: Session, name: str, data: BaseModel) -> Any:
     c = COLLECTIONS[name]
     m: Any = c.model
+    lock_profile(session)
     _ensure_profile(session)
     values = data.model_dump(mode="json")  # URLs as plain strings
     if c.ordered:
@@ -130,6 +142,7 @@ def _get(session: Session, c: Collection, record_id: uuid.UUID) -> Any:
 def update_record(session: Session, name: str, record_id: uuid.UUID, patch: BaseModel) -> Any:
     """Merges the patch into the stored record and re-validates the whole record (raises pydantic ValidationError)."""
     c = COLLECTIONS[name]
+    lock_profile(session)
     row = _get(session, c, record_id)
     merged = {f: getattr(row, f) for f in c.create.model_fields} | patch.model_dump(exclude_unset=True)
     data = c.create.model_validate(merged)
@@ -142,6 +155,7 @@ def update_record(session: Session, name: str, record_id: uuid.UUID, patch: Base
 
 def delete_record(session: Session, name: str, record_id: uuid.UUID) -> None:
     c = COLLECTIONS[name]
+    lock_profile(session)
     session.delete(_get(session, c, record_id))
     session.commit()
 
@@ -150,6 +164,7 @@ def reorder(session: Session, name: str, ids: list[uuid.UUID]) -> list[Any]:
     """`ids` must list every record of the collection exactly once, in the new order."""
     c = COLLECTIONS[name]
     m: Any = c.model
+    lock_profile(session)
     rows = {r.id: r for r in session.scalars(select(m).with_for_update())}
     if len(ids) != len(set(ids)) or set(ids) != set(rows):
         raise ValueError("ids must list every record exactly once")

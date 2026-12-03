@@ -359,18 +359,22 @@ def test_a_v4_draft_stays_v4_through_edit_and_approval(client: TestClient, app_i
 # --- 2D.6A: projects added to My Profile after an application was started ---
 
 
-def test_profile_projects_reach_a_draft_only_after_a_refresh(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
-    """The real-world case: the application's snapshot was copied before the projects existed, so its draft had none."""
-    project = ok(client.post("/api/applicant-profile/projects", json={
+def test_a_project_added_to_my_profile_reaches_the_next_draft_and_earlier_drafts_keep_theirs(
+        client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
+    """The real-world case (2D.6A): the application was started before the projects existed. Since 2D.6B a new
+    generation reads the latest saved My Profile, so no refresh is needed; earlier drafts keep their evidence."""
+    model(reply(V5_PROFILE_OUTPUT), reply(V5_PROFILE_OUTPUT))
+    before = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
+    assert before["evidence"]["projects"] == [] and before["snapshot_version"] == 0
+    ok(client.post("/api/applicant-profile/projects", json={
         "name": "Sample Tracker", "repository_url": "https://github.com/sample-owner/tracker",
         "description": "- Built the intake API", "technologies": ["Python"]}), 201)
-    model(reply(V5_PROFILE_OUTPUT))
-    draft = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
-    assert draft["prompt_version"] == V5 and draft["evidence"]["projects"] == []  # frozen: nothing to select from
-    diff = ok(client.get(f"/api/applications/{app_id}/applicant-info/compare"))
-    assert [(d["source_id"], d["change"]) for d in diff["projects"]] == [(project["id"], "new")]  # offered, never automatic
+    after = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
+    [project] = after["evidence"]["projects"]
+    assert (project["name"], project["links"]) == ("Sample Tracker", [["repository", "https://github.com/sample-owner/tracker"]])
+    assert ok(client.get(url(app_id, f"/{before['id']}")))["evidence"] == before["evidence"]  # unchanged
     info = ok(client.get(f"/api/applications/{app_id}/applicant-info"))
-    assert info["snapshot"]["projects"] == []
+    assert info["snapshot"]["projects"] == [] and info["version"] == 1  # the application's own copy is never rewritten
 
 
 def test_unaccounted_projects_are_flagged() -> None:

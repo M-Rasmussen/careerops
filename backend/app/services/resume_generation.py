@@ -76,8 +76,8 @@ def generate_resume(
 
 def require_evidence(evidence: ResumeEvidence) -> ResumeEvidence:
     if not any(r.facts for r in (*evidence.experience, *evidence.projects)):
-        raise GenerationInputError("Add employment or project descriptions to this application's applicant information "
-                                   "first: there is nothing to tailor yet.")
+        raise GenerationInputError("Add employment or project descriptions to My Profile first: there is nothing to "
+                                   "tailor yet.")
     return evidence
 
 

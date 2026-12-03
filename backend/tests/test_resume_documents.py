@@ -122,7 +122,8 @@ def test_the_approval_is_the_only_source(client: TestClient, db_session: Session
     old = text_of(download(client, make(client, app_id, draft, first)["version_id"]))
     new = text_of(download(client, make(client, app_id, draft, second)["version_id"]))
     assert "Jordan Sample" in old and "Maintained Python APIs" in old and "documented" not in old  # frozen at approval 1
-    assert "Changed Sample" in new and "Maintained and documented Python APIs" in new and "AlsoChanged" not in new
+    # Since 2D.6B the header of a new approval comes from My Profile; the application's own copy is no longer used.
+    assert "Jordan AlsoChanged" in new and "Maintained and documented Python APIs" in new and "Changed Sample" not in new
     stored = db_session.get(DocumentDraftApproval, uuid.UUID(first["id"]))
     assert download(client, make(client, app_id, draft, first, code=200)["version_id"]) == render(
         "pdf", stored.resume, stored.contact)  # exactly the renderer applied to the frozen row, nothing else

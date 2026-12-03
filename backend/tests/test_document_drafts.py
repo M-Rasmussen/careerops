@@ -24,7 +24,11 @@ from app.agent.resume_facts import build_evidence
 from app.api.document_drafts import get_generation_provider, get_price_catalog
 from app.config import get_generation_settings
 from app.main import app
-from app.models import AgentRun, Application, ApplicationApplicantInfo, DocumentDraft, Job
+from app.models import (
+    AgentRun, ApplicantEducation, ApplicantExperience, ApplicantLink, ApplicantProfile, ApplicantProject, ApplicantSkill,
+    Application, ApplicationApplicantInfo, DocumentDraft, Job,
+)
+from app.services.applicant_profile import PROFILE_ID
 from app.schemas import ApplicantSnapshot
 from app.services import document_drafts as service
 from app.services.resume_generation import JobPosting
@@ -99,7 +103,7 @@ def test_generate_poll_and_read_a_ready_draft(client: TestClient, db_session: Se
     assert x1["bullets"] == [{"text": "Maintained Python APIs", "facts": ["X1.1"], "edited": False}]
     assert draft["evidence"]["experience"][0]["facts"] == [{"id": "X1.1", "kind": "accomplishment", "text": "Maintained APIs"}]
     assert draft["usage"]["cost_status"] == "reported" and draft["usage"]["reported_cost_usd"] == "0.001200"
-    assert draft["report"] == {"issues": []} and draft["snapshot_version"] == 1
+    assert draft["report"] == {"issues": []} and draft["snapshot_version"] == 0  # 0: generated from My Profile (2D.6B)
     for private in ("jordan.sample@example.com", "+1 555", "Springfield", "Negotiable"):
         assert private not in json.dumps(draft)  # no contact details or answers
     row = db_session.get(DocumentDraft, uuid.UUID(draft["id"]))
@@ -343,8 +347,22 @@ def test_failed_and_discarded_are_final(client: TestClient, db_session: Session,
 # --- Separate connections: real concurrency, and no connection during inference ---
 
 
+def _seed_profile(s: Session, snapshot: dict[str, Any]) -> None:
+    """My Profile (the generation source since 2D.6B) with exactly the snapshot's fictional content."""
+    s.execute(delete(ApplicantProfile))  # its records cascade
+    s.add(ApplicantProfile(id=PROFILE_ID, **snapshot["profile"]))
+    s.flush()
+    for name, model in (("links", ApplicantLink), ("education", ApplicantEducation), ("experience", ApplicantExperience),
+                        ("skills", ApplicantSkill), ("projects", ApplicantProject)):
+        for position, record in enumerate(snapshot.get(name, []), start=1):
+            values = {k: v for k, v in record.items() if k not in ("id", "source_id")}
+            extra = {"position": position} if hasattr(model, "position") else {}
+            s.add(model(id=uuid.UUID(record["id"]) if record.get("id") else uuid.uuid4(), profile_id=PROFILE_ID, **values, **extra))
+
+
 def _fixture(engine: Engine) -> dict[str, Any]:
     with Session(engine) as s:
+        _seed_profile(s, SNAPSHOT)
         job = Job(company="Race Robotics", title="Backend Engineer", description="Python role.")
         s.add(job)
         s.flush()
@@ -363,6 +381,7 @@ def _cleanup(engine: Engine, f: dict[str, Any]) -> None:
         if drafts:
             s.execute(delete(AgentRun).where(AgentRun.operation_id.in_(drafts)))
         s.execute(delete(Job).where(Job.id == f["job"]))
+        s.execute(delete(ApplicantProfile))
         s.commit()
 
 

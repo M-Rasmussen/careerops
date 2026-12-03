@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
 import { useData } from "../api/context";
 import { ApiError } from "../api/errors";
 import { useAsync } from "../hooks/useAsync";
@@ -44,8 +45,8 @@ export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated
     <section className="card" aria-labelledby="draft-h">
       <h2 id="draft-h">Resume draft (AI)</h2>
       <p className="muted small">
-        A draft is written only from this application's applicant information as it was when the draft was generated.
-        Review every line against its evidence before using any of it. A draft isn't a document: it isn't saved to
+        A draft is written only from your saved My Profile as it was when you generated it; later profile changes reach
+        the next draft, never an existing one. Review every line against its evidence before using any of it. A draft isn't a document: it isn't saved to
         Documents or selected for this application.
       </p>
       <GenerateControls applicationId={applicationId} preparing={preparing} status={generation.data}
@@ -128,7 +129,11 @@ function GenerateControls({ applicationId, preparing, status, statusError, busy,
         {sending ? "Starting…" : hasDraft ? "Generate a new draft" : "Generate draft"}
       </button>
       {busy && <p className="muted small">A draft is being generated; you can start another once it finishes.</p>}
-      {problem && <ErrorBox message={problem} />}
+      {problem && (
+        <div className="error" role="alert">
+          <span>{problem}</span> <Link to="/profile" className="btn btn-small">Open My Profile</Link>
+        </div>
+      )}
     </div>
   );
 }
@@ -159,7 +164,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
 }) {
   const data = useData();
   const loaded = useAsync(() => data.getDocumentDraft(applicationId, summary.id), [data, applicationId, summary.id, summary.status]);
-  const info = useAsync(() => data.getApplicantInfo(applicationId), [data, applicationId]);
   const [draft, setDraft] = useState<DocumentDraft | null>(null);
   const [edits, setEdits] = useState<Edits>({}); // v4: edited text by location
   const [work, setWork] = useState<ResumeDraftV5Content | null>(null); // v5: the whole unsaved working copy
@@ -249,7 +253,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
   };
 
   const canDiscard = preparing && (draft.status === "ready" || draft.status === "failed");
-  const snapshotChanged = info.data && info.data.version !== draft.snapshot_version;
 
   return (
     <div className="draft">
@@ -258,12 +261,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
         {draft.usage?.reported_cost_usd != null && <> · cost ${draft.usage.reported_cost_usd}</>}
         {draft.usage?.input_tokens != null && <> · {draft.usage.input_tokens} in / {draft.usage.output_tokens ?? "?"} out tokens</>}
       </p>
-      {snapshotChanged && (
-        <p className="notice notice-warn">
-          This application's applicant information has changed since this draft was generated. The draft and its evidence
-          still show the information as it was then.
-        </p>
-      )}
 
       {draft.status === "generating" && <p role="status">Generating… This checks again every few seconds.</p>}
       {draft.status === "failed" && (
@@ -275,7 +272,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
 
       {draft.content && (work ? (
         <V5DraftContent draft={draft} work={work} editable={draft.editable} dirty={dirty}
-          snapshotProjects={info.data?.snapshot.projects?.length}
           onChange={(next) => { setWork(next); setState({ kind: "idle" }); }} />
       ) : (
         <DraftContent draft={draft} edits={edits} editable={draft.editable}
