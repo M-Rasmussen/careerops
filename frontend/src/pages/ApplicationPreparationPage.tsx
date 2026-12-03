@@ -7,6 +7,7 @@ import { formatTimestamp } from "../dates";
 import type { ApplicationPreparation } from "../types";
 import { WORKPLACE_LABELS, salaryText } from "./DiscoveryPage";
 import { ApplicantInfoSection } from "./ApplicantInfoSection";
+import { ResumeDraftSection } from "./ResumeDraftSection";
 
 const ATS = ["greenhouse", "lever", "lever_eu", "ashby"];
 
@@ -97,6 +98,8 @@ export function ApplicationPreparationPage() {
       </section>
 
       <ApplicantInfoSection applicationId={prep.id} />
+
+      <ResumeDraftSection applicationId={prep.id} preparing={prep.status === "preparing"} />
 
       <ApplicationDocumentsSection applicationId={prep.id} />
 

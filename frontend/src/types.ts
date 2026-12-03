@@ -745,6 +745,84 @@ export interface ApplicationDocuments {
   own_documents: LibraryDocument[]; // copies owned by this application
 }
 
+// --- AI resume drafts (API: /api/applications/{id}/document-drafts; status: /api/ai/generation) ---
+// A draft is generated only from the evidence recorded with it (the application's own applicant information at that
+// time, never My Profile). `generated` is the model's original output and never changes; `content` is the editable
+// version. Checks report unsupported numbers, technologies and citations; passing them is not proof of accuracy.
+
+export interface CitedText { text: string; facts: string[] }
+export interface DraftSection { ref: string; bullets: CitedText[] }
+export interface DraftGap { requirement: string; note: string }
+export interface ResumeDraftContent {
+  summary: CitedText[];
+  experience: DraftSection[];
+  projects: DraftSection[];
+  skills: string[];
+  education: string[];
+  omitted: string[];
+  gaps: DraftGap[];
+}
+export interface DraftIssue { severity: "blocking" | "warning"; code: string; location: string; message: string }
+export interface EvidenceFact { id: string; kind: "accomplishment" | "context"; text: string }
+export interface EvidenceRecord {
+  ref: string; // X1 (employment) / P1 (project)
+  record_id: string;
+  name: string; // employer / project
+  title: string | null; // job title / project role
+  dates: string;
+  location: string | null;
+  technologies: string[];
+  facts: EvidenceFact[];
+}
+export interface DraftEvidence {
+  experience: EvidenceRecord[];
+  projects: EvidenceRecord[];
+  education: { ref: string; record_id: string; institution: string; degree: string | null; field_of_study: string | null; dates: string }[];
+  skills: { name: string; category: string }[];
+}
+export type DraftStatus = "generating" | "ready" | "failed" | "discarded";
+export interface DocumentDraftSummary {
+  id: string;
+  application_id: string;
+  kind: string;
+  status: DraftStatus;
+  model_id: string;
+  created_at: string;
+  updated_at: string;
+  error_type: string | null;
+  error: string | null;
+  blocking_issues: number | null;
+  warnings: number | null;
+}
+export interface DocumentDraft extends DocumentDraftSummary {
+  /** Send back with an edit; a stale version is refused (409). */
+  version: number;
+  /** Ready, and the application is still being prepared. */
+  editable: boolean;
+  prompt_version: string;
+  snapshot_version: number;
+  evidence: DraftEvidence;
+  generated: ResumeDraftContent | null;
+  content: ResumeDraftContent | null;
+  report: { issues: DraftIssue[] } | null;
+  usage: {
+    provider: string; model: string; status: string; cost_status: string;
+    estimated_cost_usd: string | null; reported_cost_usd: string | null;
+    input_tokens: number | null; output_tokens: number | null;
+  } | null;
+}
+export interface GenerationStatus {
+  cloud_configured: boolean;
+  default_model: string | null;
+  models: { id: string; provider: "ollama" | "openrouter"; model: string; local: boolean; available: boolean }[];
+  max_output_tokens: number;
+  budget: {
+    month: string; monthly_budget_usd: string; max_cost_per_generation_usd: string; reported_spent_usd: string;
+    estimated_spent_usd: string; reserved_usd: string; remaining_usd: string;
+  };
+  privacy: { data_collection: "deny"; zdr_required: boolean; disclosure: string };
+}
+
 export interface DataAdapter {
   mode: "live" | "demo";
   listJobs(limit: number, offset: number): Promise<Job[]>;
@@ -832,6 +910,15 @@ export interface DataAdapter {
   copyApplicationDocument(applicationId: string, sourceVersionId: string): Promise<DocumentDetail>;
   /** Deletes one of this Preparing application's own copies with all its versions (409 while it's selected). */
   deleteApplicationDocument(applicationId: string, documentId: string): Promise<void>;
+  /** Which generation models the server allows (none = generation is off). */
+  getGenerationStatus(): Promise<GenerationStatus>;
+  listDocumentDrafts(applicationId: string): Promise<DocumentDraftSummary[]>; // newest first
+  getDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
+  /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */
+  createDocumentDraft(applicationId: string, model: string, idempotencyKey: string): Promise<DocumentDraft>;
+  /** Saves edited text; the server re-runs the checks. A stale `version` is refused (409), never overwritten. */
+  updateDocumentDraft(applicationId: string, draftId: string, version: number, content: ResumeDraftContent): Promise<DocumentDraft>;
+  discardDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Applies only the confirmed selections, all or nothing. */
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */

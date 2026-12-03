@@ -310,3 +310,17 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .doc-selected { display: grid; gap: 0.25rem; }
 .doc-copies h4 { margin: 0 0 0.25rem; font-size: 0.9rem; }
 .doc-copies ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.5rem; }
+
+/* Resume draft review (Preparation page) */
+.draft-generate { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem; }
+.draft-checks { margin: 0.75rem 0 1rem; }
+.draft-record { margin: 0.75rem 0 1rem; }
+.draft-record h4 { margin: 0 0 0.4rem; font-size: 0.95rem; }
+.draft-lines { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.85rem; }
+.draft-line p { margin: 0 0 0.25rem; }
+.draft-line textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.draft-line .badge { white-space: normal; margin: 0.3rem 0.35rem 0 0; }
+.badge-blocking { color: var(--danger); }
+.error-text { color: var(--danger); }
+.evidence-list { list-style: none; padding: 0; margin: 0.3rem 0; display: grid; gap: 0.4rem; font-size: 0.85rem; }
+.draft-actions { flex-wrap: wrap; align-items: center; margin-top: 1rem; }

@@ -1,4 +1,5 @@
 import type { ApplicationFilters, CompanyQuery, DataAdapter, DiscoveredJobQuery } from "../types";
+import { ApiError } from "./errors";
 
 /** FastAPI errors: `detail` is a string, or a list of {loc, msg} for 422 validation errors. */
 function errorMessage(status: number, body: unknown): string {
@@ -34,7 +35,7 @@ async function request(path: string, init?: Init): Promise<Response> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new Error(errorMessage(res.status, body));
+    throw new ApiError(res.status, errorMessage(res.status, body));
   }
   return res;
 }
@@ -142,6 +143,17 @@ export const liveAdapter: DataAdapter = {
   deleteApplicationDocument: async (id, documentId) => {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
   },
+  getGenerationStatus: () => json("/api/ai/generation"),
+  listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
+  getDocumentDraft: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),
+  createDocumentDraft: (id, model, idempotencyKey) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts`, send("POST", { model, idempotency_key: idempotencyKey })),
+  updateDocumentDraft: (id, draftId, version, content) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`,
+      send("PATCH", { version, content })),
+  discardDocumentDraft: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/discard`, { method: "POST" }),
   clearApplicationDocument: async (id, kind) => {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, { method: "DELETE" });
   },

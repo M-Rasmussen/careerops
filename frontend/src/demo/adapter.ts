@@ -12,6 +12,7 @@ import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
 import { resumeMethods } from "./resume";
 import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
 import { demoDocuments } from "./documents";
+import { ApiError } from "../api/errors";
 
 const KEY = "careerops-demo-v1";
 type StoredApp = Omit<Application, "job">;
@@ -293,6 +294,23 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       commit();
     }),
     ...resumeMethods(() => state.applicant, setApplicant, applicantMethods),
+    // The demo never generates resumes (no model is contacted): no models, no drafts.
+    async getGenerationStatus() {
+      return {
+        cloud_configured: false, default_model: null, models: [], max_output_tokens: 4000,
+        budget: { month: today().slice(0, 7), monthly_budget_usd: "0", max_cost_per_generation_usd: "0", reported_spent_usd: "0",
+          estimated_spent_usd: "0", reserved_usd: "0", remaining_usd: "0" },
+        privacy: { data_collection: "deny", zdr_required: false, disclosure: "The demo doesn't send anything to an AI provider." },
+      };
+    },
+    async listDocumentDrafts(id) {
+      getApp(id);
+      return [];
+    },
+    async getDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async createDocumentDraft() { throw new ApiError(422, "The demo doesn't generate resumes."); },
+    async updateDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async discardDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     ...documents.methods,
     async exportApplications() {
       // shortcut: static pre-generated workbook (ignores filters and demo edits); generate in-browser if it matters.
