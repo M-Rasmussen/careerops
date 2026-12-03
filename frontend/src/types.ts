@@ -771,18 +771,24 @@ export interface DraftRequirement extends DraftGap {
 }
 export type AccomplishmentSource = "experience" | "projects";
 export interface AccomplishmentTarget { source: AccomplishmentSource; id: string; name: string; title: string | null; groups: string[] }
-export interface AccomplishmentInput {
-  source: AccomplishmentSource; record_id: string; group: string | null; action: string; technologies: string[];
-  result: string | null; context: string | null; requirement: string | null;
+export interface EvidenceEntryInput {
+  source: AccomplishmentSource; record_id: string; group: string | null;
+  /** "Describe your experience": kept exactly as written, line breaks included (up to 20,000 characters). */
+  body: string; technologies: string[]; result: string | null; context: string | null;
+  /** Metadata only: the requirement that prompted it (never evidence). */
+  requirement: string | null;
 }
-export interface AccomplishmentPreview {
-  /** The exact line that would be saved. */
-  text: string; record_name: string; group: string | null;
+export interface EvidenceEntryPreview {
+  record_name: string; group: string | null;
+  /** How resume generation and matching will read it: every word kept, split into statements. */
+  statements: string[];
   issues: { severity: "blocking" | "warning"; code: string; message: string }[];
   /** Technologies named that aren't in My Profile's skills: offered separately, never added automatically. */
   new_skills: string[]; base_sha256: string; blocked: boolean;
 }
-export interface AccomplishmentSaved { saved: boolean; text: string; source: AccomplishmentSource; record: ProfileRecord }
+export interface EvidenceEntry extends Omit<EvidenceEntryInput, "requirement"> {
+  id: string; requirement: string | null; provenance: "user_provided"; created_at: string;
+}
 export interface ResumeDraftContent {
   summary: CitedText[];
   experience: DraftSection[];
@@ -956,12 +962,13 @@ export interface DataAdapter {
   deleteProfileRecord(collection: ProfileCollection, id: string): Promise<void>;
   /** Every record id of the collection, in the new order (links, education, experience). */
   reorderProfileRecords(collection: Exclude<ProfileCollection, "skills">, ids: string[]): Promise<ProfileRecord[]>;
-  /** Employment and project records an accomplishment can be added to, with each job's client/context groups. */
-  accomplishmentTargets(): Promise<AccomplishmentTarget[]>;
-  /** The exact line that would be added and what the checks found. Changes nothing. */
-  previewAccomplishment(input: AccomplishmentInput): Promise<AccomplishmentPreview>;
-  /** Adds the confirmed line to that record of My Profile (409 if it changed since the preview; a repeat changes nothing). */
-  saveAccomplishment(input: AccomplishmentInput & { base_sha256: string; confirmed: true }): Promise<AccomplishmentSaved>;
+  /** Employment and project records detailed experience can be added to, with each job's client/context groups. */
+  evidenceTargets(): Promise<AccomplishmentTarget[]>;
+  /** What would be saved, how it will be read and what the checks found. Changes nothing. */
+  previewEvidence(input: EvidenceEntryInput): Promise<EvidenceEntryPreview>;
+  /** Saves the confirmed entry to My Profile (409 if the record changed since the preview; the same key twice saves once). */
+  saveEvidence(input: EvidenceEntryInput & { base_sha256: string; idempotency_key: string; confirmed: true }):
+    Promise<{ saved: boolean; entry: EvidenceEntry }>;
   /** The application's own copy of My Profile (created by startApplicationDraft). */
   getApplicantInfo(applicationId: string): Promise<ApplicantInfo>;
   /** Changes this application's copy only, never My Profile. */

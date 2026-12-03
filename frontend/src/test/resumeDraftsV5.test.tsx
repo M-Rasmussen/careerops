@@ -343,27 +343,32 @@ const TARGETS = [
     groups: ["Client: Northwind Telecom", "Client: Harbor Retirement"] },
   { source: "experience" as const, id: "r1", name: "Example Labs", title: "AI Trainer", groups: [] },
 ];
-const PREVIEW = { text: "Reviewed pull requests for the order-status service. Technologies: Kotlin.", record_name: "Fictional Consulting Group",
-  group: "Client: Northwind Telecom", issues: [], new_skills: ["Kotlin"], base_sha256: "a".repeat(64), blocked: false };
+const LONG = "At Northwind I reviewed pull requests for the order-status service every week.\n\n" +
+  "When exports timed out I traced the slow queries and rewrote two of them. ".repeat(80);
+const PREVIEW = { record_name: "Fictional Consulting Group", group: "Client: Northwind Telecom",
+  statements: ["At Northwind I reviewed pull requests for the order-status service every week.", "When exports timed out…"],
+  issues: [], new_skills: ["Kotlin"], base_sha256: "a".repeat(64), blocked: false };
 
 function captureAdapter(over: Partial<DataAdapter> = {}) {
   return adapterWith(makeDraft({ requirements: REQUIREMENTS }), {
-    accomplishmentTargets: async () => TARGETS,
-    previewAccomplishment: async () => PREVIEW,
-    saveAccomplishment: async () => ({ saved: true, text: PREVIEW.text, source: "experience", record: { id: "r2" } as never }),
+    evidenceTargets: async () => TARGETS,
+    previewEvidence: async () => PREVIEW,
+    saveEvidence: async (input) => ({ saved: true, entry: { ...input, id: "e1", provenance: "user_provided", created_at: "" } as never }),
     ...over,
   });
 }
 
 const verify = () => within(draftArea().getByRole("region", { name: "Requirements to Verify" }));
 
-async function fillForm() {
+async function fillForm(text = "Reviewed pull requests for the order-status service") {
   await userEvent.click(within(verify().getByRole("listitem", { name: "Experience performing code reviews" }))
     .getByRole("button", { name: "Add my experience" }));
   const form = within(await verify().findByRole("form", { name: "Add my experience" }));
   await userEvent.selectOptions(await form.findByLabelText("Employer or project"), "r2");
   await userEvent.selectOptions(form.getByLabelText("Client/context"), "Client: Northwind Telecom");
-  await userEvent.type(form.getByLabelText("What did you personally do? *"), "Reviewed pull requests for the order-status service");
+  const describe = form.getByLabelText(/Describe your experience/);
+  await userEvent.click(describe);
+  await userEvent.paste(text);
   await userEvent.type(form.getByLabelText(/Technologies used/), "Kotlin");
   return form;
 }
@@ -382,25 +387,28 @@ describe("Requirements to Verify", () => {
     expect(verify().getAllByRole("button", { name: "Add my experience" })).toHaveLength(2);
   });
 
-  it("previews the exact line, needs confirmation, saves it to My Profile and offers new skills separately", async () => {
+  it("takes a long multi-paragraph description, previews it whole, needs confirmation, and offers new skills separately", async () => {
     const adapter = captureAdapter();
     await open(adapter);
-    await fillForm();
+    expect(LONG.length).toBeGreaterThan(5000);
+    const form = await fillForm(LONG);
+    expect(form.getByText(/Include as much detail as needed/)).toBeInTheDocument();
+    expect(form.getByLabelText(/Describe your experience/)).toHaveAttribute("maxLength", "20000");
     await userEvent.click(verify().getByRole("button", { name: "Preview" }));
-    expect(adapter.previewAccomplishment).toHaveBeenCalledWith({
-      source: "experience", record_id: "r2", group: "Client: Northwind Telecom",
-      action: "Reviewed pull requests for the order-status service", technologies: ["Kotlin"], result: null, context: null,
-      requirement: "Experience performing code reviews" });
-    const confirm = within(await verify().findByRole("group", { name: "Confirm accomplishment" }));
-    expect(confirm.getByText(PREVIEW.text)).toBeInTheDocument();
+    expect(adapter.previewEvidence).toHaveBeenCalledWith({
+      source: "experience", record_id: "r2", group: "Client: Northwind Telecom", body: LONG, technologies: ["Kotlin"],
+      result: null, context: null, requirement: "Experience performing code reviews" });
+    const confirm = within(await verify().findByRole("group", { name: "Confirm experience" }));
+    expect(confirm.getByLabelText("Experience to save").textContent).toBe(LONG.trim()); // whole, line breaks kept
+    expect(confirm.getByText(/How resumes and matching will read it \(2 statements\)/)).toBeInTheDocument();
     expect(confirm.getByText("Client: Northwind Telecom")).toBeInTheDocument();
     const button = confirm.getByRole("button", { name: "Confirm and save" });
     expect(button).toBeDisabled();
     await userEvent.click(confirm.getByLabelText(/This is accurate/));
     await userEvent.click(button);
     expect(await verify().findByText("Experience saved to My Profile.")).toBeInTheDocument();
-    expect(adapter.saveAccomplishment).toHaveBeenCalledWith(expect.objectContaining({
-      record_id: "r2", base_sha256: PREVIEW.base_sha256, confirmed: true }));
+    expect(adapter.saveEvidence).toHaveBeenCalledWith(expect.objectContaining({
+      record_id: "r2", body: LONG, base_sha256: PREVIEW.base_sha256, confirmed: true, idempotency_key: expect.any(String) }));
     expect(verify().getByRole("link", { name: "View in My Profile" })).toHaveAttribute("href", "/profile");
     expect(verify().getByText("Create a new resume version to use this experience.")).toBeInTheDocument();
     expect(verify().queryByRole("button", { name: /new resume version/i })).not.toBeInTheDocument(); // informational only
@@ -419,17 +427,17 @@ describe("Requirements to Verify", () => {
     expect(verify().queryByRole("form", { name: "Add my experience" })).not.toBeInTheDocument();
     await fillForm();
     await userEvent.click(verify().getByRole("button", { name: "Preview" }));
-    await verify().findByRole("group", { name: "Confirm accomplishment" });
+    await verify().findByRole("group", { name: "Confirm experience" });
     await userEvent.click(verify().getByRole("button", { name: "Edit" }));
-    expect(verify().getByLabelText("What did you personally do? *")).toHaveValue("Reviewed pull requests for the order-status service");
+    expect(verify().getByLabelText(/Describe your experience/)).toHaveValue("Reviewed pull requests for the order-status service");
     await userEvent.click(verify().getByRole("button", { name: "Preview" }));
     await userEvent.click(await verify().findByRole("button", { name: "Cancel" }));
-    expect(adapter.saveAccomplishment).not.toHaveBeenCalled();
+    expect(adapter.saveEvidence).not.toHaveBeenCalled();
   });
 
   it("can't confirm a blocked line, and a changed record sends the user back to review", async () => {
     const blocked = { ...PREVIEW, blocked: true, issues: [{ severity: "blocking" as const, code: "duplicate", message: "Fictional Consulting Group already has this accomplishment." }] };
-    const adapter = captureAdapter({ previewAccomplishment: async () => blocked });
+    const adapter = captureAdapter({ previewEvidence: async () => blocked });
     await open(adapter);
     await fillForm();
     await userEvent.click(verify().getByRole("button", { name: "Preview" }));
@@ -437,8 +445,8 @@ describe("Requirements to Verify", () => {
     expect(verify().queryByLabelText(/This is accurate/)).not.toBeInTheDocument();
     expect(verify().getByRole("button", { name: "Confirm and save" })).toBeDisabled();
 
-    vi.mocked(adapter.previewAccomplishment).mockResolvedValue(PREVIEW);
-    vi.mocked(adapter.saveAccomplishment).mockRejectedValue(new ApiError(409, "This record changed in My Profile since the preview. Review it again."));
+    vi.mocked(adapter.previewEvidence).mockResolvedValue(PREVIEW);
+    vi.mocked(adapter.saveEvidence).mockRejectedValue(new ApiError(409, "This record changed in My Profile since the preview. Review it again."));
     await userEvent.click(verify().getByRole("button", { name: "Edit" }));
     await userEvent.click(verify().getByRole("button", { name: "Preview" }));
     await userEvent.click(await verify().findByLabelText(/This is accurate/));

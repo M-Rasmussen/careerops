@@ -3,18 +3,18 @@ import { Link } from "react-router";
 import { useData } from "../api/context";
 import { ApiError } from "../api/errors";
 import type {
-  AccomplishmentInput, AccomplishmentPreview, AccomplishmentSaved, AccomplishmentSource, AccomplishmentTarget, DraftGap,
-  DraftRequirement, RequirementStatus,
+  AccomplishmentSource, AccomplishmentTarget, DraftGap, DraftRequirement, EvidenceEntryInput, EvidenceEntryPreview,
+  RequirementStatus,
 } from "../types";
 
-// Stage 2D.7A: the draft's gaps, classified against its own evidence, with "Add my experience" (one accomplishment, in
-// the applicant's own words, confirmed, saved to My Profile). Never changes this draft: new evidence reaches later drafts.
+// Stage 2D.7A/2D.8A: the draft's gaps, classified against its own evidence, with "Add my experience": detailed experience
+// in the applicant's own words (long-form), confirmed, saved to My Profile. Never changes this draft: new evidence
+// reaches later drafts and job matching.
 
 const LABELS: Record<RequirementStatus, string> = {
   partially_supported: "Partially supported", not_documented: "Not documented", not_demonstrated: "Not demonstrated",
   uncertain: "Needs review", supported_by_dates: "Dates support it",
 };
-const MAX = 300;
 
 export function RequirementsToVerify({ requirements, gaps }: { requirements?: DraftRequirement[] | null; gaps: DraftGap[] }) {
   const items: DraftRequirement[] = requirements ?? gaps.map((g) => ({
@@ -54,7 +54,10 @@ function Requirement({ r }: { r: DraftRequirement }) {
   );
 }
 
-type Step = { kind: "form" } | { kind: "preview"; preview: AccomplishmentPreview } | { kind: "saved"; saved: AccomplishmentSaved; skills: string[] };
+type Step = { kind: "form" } | { kind: "preview"; preview: EvidenceEntryPreview } | { kind: "saved"; created: boolean; skills: string[] };
+
+const MAX_BODY = 20_000;
+const MAX_EXTRA = 5_000;
 
 function AddExperience({ requirement, onClose }: { requirement: DraftRequirement; onClose: () => void }) {
   const adapter = useData();
@@ -62,7 +65,7 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
   const [source, setSource] = useState<AccomplishmentSource>("experience");
   const [recordId, setRecordId] = useState("");
   const [group, setGroup] = useState("");
-  const [action, setAction] = useState("");
+  const [body, setBody] = useState("");
   const [technologies, setTechnologies] = useState("");
   const [result, setResult] = useState("");
   const [context, setContext] = useState("");
@@ -71,16 +74,18 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>([]);
+  const [key] = useState(() => crypto.randomUUID()); // one entry per opened form: a repeated click saves it once
 
   useEffect(() => {
-    adapter.accomplishmentTargets().then(setTargets, (e: Error) => setError(e.message));
+    adapter.evidenceTargets().then(setTargets, (e: Error) => setError(e.message));
   }, [adapter]);
 
   const records = (targets ?? []).filter((t) => t.source === source);
   const record = records.find((t) => t.id === recordId);
-  const input = (): AccomplishmentInput => ({
-    source, record_id: recordId, group: group || null, action, requirement: requirement.requirement,
-    technologies: technologies.split(",").map((t) => t.trim()).filter(Boolean), result: result || null, context: context || null,
+  const techList = technologies.split(",").map((t) => t.trim()).filter(Boolean);
+  const input = (): EvidenceEntryInput => ({
+    source, record_id: recordId, group: group || null, body, requirement: requirement.requirement,
+    technologies: techList, result: result.trim() ? result : null, context: context.trim() ? context : null,
   });
 
   async function run(fn: () => Promise<void>) {
@@ -91,15 +96,15 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
 
   const preview = () => run(async () => {
     if (!recordId) throw new Error(`Choose ${source === "experience" ? "an employer" : "a project"}.`);
-    if (!action.trim()) throw new Error("Describe what you personally did.");
+    if (!body.trim()) throw new Error("Describe your experience.");
     setConfirmed(false);
-    setStep({ kind: "preview", preview: await adapter.previewAccomplishment(input()) });
+    setStep({ kind: "preview", preview: await adapter.previewEvidence(input()) });
   });
 
-  const save = (p: AccomplishmentPreview) => run(async () => {
+  const save = (p: EvidenceEntryPreview) => run(async () => {
     try {
-      const saved = await adapter.saveAccomplishment({ ...input(), base_sha256: p.base_sha256, confirmed: true });
-      setStep({ kind: "saved", saved, skills: p.new_skills });
+      const saved = await adapter.saveEvidence({ ...input(), base_sha256: p.base_sha256, idempotency_key: key, confirmed: true });
+      setStep({ kind: "saved", created: saved.saved, skills: p.new_skills });
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setStep({ kind: "form" });
       throw e;
@@ -116,8 +121,6 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
       {error && <p className="error small" role="alert">{error}</p>}
       {step.kind === "form" && (
         <form aria-label="Add my experience" onSubmit={(e) => { e.preventDefault(); void preview(); }}>
-          <p className="muted small">Describe a real example from your own work. It's saved to My Profile as you write it, for
-            future resume drafts; CareerOps doesn't rewrite or verify it.</p>
           <fieldset className="inline-choice">
             <legend>Experience source</legend>
             {(["experience", "projects"] as const).map((s) => (
@@ -145,17 +148,22 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
               </select>
             </label>
           )}
-          <label>What did you personally do? *
-            <textarea value={action} maxLength={MAX} rows={3} onChange={(e) => setAction(e.target.value)} />
+          <label>Describe your experience *
+            <span className="muted small" id="describe-help">Describe what you worked on, what you personally contributed, the
+              technologies involved, technical decisions, and the results. Include as much detail as needed. CareerOps will
+              select relevant information when preparing resumes and matching jobs.</span>
+            <textarea value={body} maxLength={MAX_BODY} rows={10} aria-describedby="describe-help"
+              onChange={(e) => setBody(e.target.value)} />
+            <span className="muted small">{body.length.toLocaleString()} / {MAX_BODY.toLocaleString()} characters</span>
           </label>
           <label>Technologies used <span className="muted small">(optional, comma-separated)</span>
             <input value={technologies} onChange={(e) => setTechnologies(e.target.value)} />
           </label>
           <label>Result or impact <span className="muted small">(optional; numbers aren't required)</span>
-            <input value={result} maxLength={MAX} onChange={(e) => setResult(e.target.value)} />
+            <textarea value={result} maxLength={MAX_EXTRA} rows={3} onChange={(e) => setResult(e.target.value)} />
           </label>
-          <label>Additional context <span className="muted small">(optional)</span>
-            <input value={context} maxLength={MAX} onChange={(e) => setContext(e.target.value)} />
+          <label>Additional context <span className="muted small">(optional, such as approximate dates)</span>
+            <textarea value={context} maxLength={MAX_EXTRA} rows={2} onChange={(e) => setContext(e.target.value)} />
           </label>
           <div className="actions">
             <button type="submit" className="btn btn-small" disabled={busy || !targets}>Preview</button>
@@ -164,13 +172,24 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
         </form>
       )}
       {step.kind === "preview" && (
-        <div aria-label="Confirm accomplishment" role="group">
+        <div aria-label="Confirm experience" role="group">
           <dl className="facts">
             <dt>{source === "experience" ? "Employer" : "Project"}</dt><dd>{step.preview.record_name}</dd>
             {step.preview.group && <><dt>Client/context</dt><dd>{step.preview.group}</dd></>}
           </dl>
-          <p className="small"><strong>Proposed accomplishment:</strong></p>
-          <blockquote className="proposed">{step.preview.text}</blockquote>
+          <p className="small"><strong>Your experience, as it will be saved:</strong></p>
+          <blockquote className="proposed" aria-label="Experience to save">{body.trim()}</blockquote>
+          {(techList.length > 0 || result.trim() || context.trim()) && (
+            <dl className="facts">
+              {techList.length > 0 && <><dt>Technologies</dt><dd>{techList.join(", ")}</dd></>}
+              {result.trim() && <><dt>Result</dt><dd className="proposed-text">{result.trim()}</dd></>}
+              {context.trim() && <><dt>Context</dt><dd className="proposed-text">{context.trim()}</dd></>}
+            </dl>
+          )}
+          <details className="small">
+            <summary>How resumes and matching will read it ({step.preview.statements.length} statements)</summary>
+            <ol className="reasons statements">{step.preview.statements.map((t, i) => <li key={i}>{t}</li>)}</ol>
+          </details>
           {step.preview.issues.length > 0 && (
             <ul className="reasons">{step.preview.issues.map((i) => (
               <li key={i.code} role={i.severity === "blocking" ? "alert" : undefined}>
@@ -179,7 +198,8 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
           )}
           {!step.preview.blocked && (
             <label className="small"><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />{" "}
-              This is accurate, it's my own work, and it should be added to My Profile.</label>
+              This is accurate, it's my own work, and it should be added to My Profile. (CareerOps saves it as written and
+              doesn't verify it.)</label>
           )}
           <div className="actions">
             <button type="button" className="btn btn-small btn-primary" disabled={busy || !confirmed || step.preview.blocked}
@@ -192,8 +212,8 @@ function AddExperience({ requirement, onClose }: { requirement: DraftRequirement
       {step.kind === "saved" && (
         <div>
           <p className="small" role="status"><strong>Experience saved to My Profile.</strong>{" "}
-            {step.saved.saved ? "" : "(It was already there.) "}It will be available to future resume drafts; this draft keeps
-            the evidence it was generated from. <Link to="/profile">View in My Profile</Link></p>
+            {step.created ? "" : "(It was already saved.) "}It will be available to future resume drafts and job matching;
+            this draft keeps the evidence it was generated from. <Link to="/profile">View in My Profile</Link></p>
           <p className="muted small">Create a new resume version to use this experience.</p>
           {step.skills.length > 0 && (
             <p className="small">Not in your Skills yet:{" "}

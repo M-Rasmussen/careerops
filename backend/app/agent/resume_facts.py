@@ -33,6 +33,7 @@ class Fact:
     kind: FactKind
     text: str  # the source line, bullet marker removed, otherwise verbatim
     group: str | None = None  # employment accomplishments: id of the heading (context fact) they fall under, if any
+    source: str | None = None  # a statement of a detailed entry: "entry:<entry id>:<n>" (stable across snapshots)
 
 
 @dataclass(frozen=True)
@@ -162,6 +163,55 @@ def split_facts(ref: str, description: str | None, grouped: bool = False) -> tup
     return tuple(facts)
 
 
+@dataclass(frozen=True)
+class Entry:
+    """Detailed experience the applicant wrote for one record (Stage 2D.8A), in their own words. `record_id` is the My
+    Profile record id (a snapshot record's `source_id`); `group` a heading line of that job's description, as written."""
+
+    id: UUID
+    record_id: UUID
+    group: str | None
+    body: str
+    technologies: tuple[str, ...] = ()
+    result: str | None = None
+    context: str | None = None
+
+
+_SENTENCE_END = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"')\]]))\s+(?=[\"'(\[]?[A-Z0-9])")
+
+
+def split_statements(text: str | None) -> list[str]:
+    """Each line (bullet marker removed), split after sentence-ending punctuation before a capital or digit. Only the
+    whitespace between statements is dropped: nothing is summarized, reworded or cut."""
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        line = BULLET.sub("", line, count=1).strip()
+        if line:
+            out += [p.strip() for p in _SENTENCE_END.split(line) if p.strip()]
+    return out
+
+
+def _entry_facts(ref: str, facts: tuple[Fact, ...], entries: list[Entry]) -> tuple[Fact, ...]:
+    """The record's facts, then each entry's statements (body, result, context) as accomplishments under the entry's
+    heading. An entry whose heading no longer exists in the description is ungrouped (never moved to another client)."""
+    out = list(facts)
+    heads = {f.text: f.id for f in reversed(facts) if f.kind == "context" and is_group_heading(f.text)}  # first wins
+    for e in entries:
+        group = heads.get(e.group) if e.group and ref.startswith("X") else None
+        for n, text in enumerate([*split_statements(e.body), *split_statements(e.result), *split_statements(e.context)],
+                                 start=1):
+            out.append(Fact(f"{ref}.{len(out) + 1}", ref, "accomplishment", text, group, f"entry:{e.id}:{n}"))
+    return tuple(out)
+
+
+def _with_entry_technologies(names: list[str], entries: list[Entry]) -> tuple[str, ...]:
+    out = list(names)
+    for t in (t for e in entries for t in e.technologies):
+        if t.casefold() not in {n.casefold() for n in out}:
+            out.append(t)
+    return tuple(out)
+
+
 def _period(r: Any, current: bool) -> Period:
     def point(year: int | None, month: int | None) -> tuple[int, int | None] | None:
         return None if year is None else (year, month)
@@ -191,13 +241,19 @@ def chronological(records: tuple[RecordEvidence, ...]) -> list[RecordEvidence]:
     return [r for _, r in sorted(enumerate(records), key=key)]
 
 
-def build_evidence(snapshot: ApplicantSnapshot) -> ResumeEvidence:
-    """Works for schema_version 1 (no projects) and 2. Optional fields may be missing; nothing is inferred."""
+def build_evidence(snapshot: ApplicantSnapshot, entries: tuple[Entry, ...] = ()) -> ResumeEvidence:
+    """Works for schema_version 1 (no projects) and 2. Optional fields may be missing; nothing is inferred. `entries`
+    (My Profile's detailed experience) attach to the record whose `source_id` they name; their technologies join that
+    record's list (which only helps read ambiguous names, never supports a claim on its own)."""
+    def mine(r: Any) -> list[Entry]:
+        return [e for e in entries if r.source_id is not None and e.record_id == r.source_id]
+
     experience = tuple(
         RecordEvidence(
             ref=f"X{i}", record_id=r.id, name=r.employer, title=r.title,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_current, "Present"),
-            location=r.location, technologies=tuple(r.technologies), facts=split_facts(f"X{i}", r.description, grouped=True),
+            location=r.location, technologies=_with_entry_technologies(r.technologies, mine(r)),
+            facts=_entry_facts(f"X{i}", split_facts(f"X{i}", r.description, grouped=True), mine(r)),
             period=_period(r, r.is_current),
         )
         for i, r in enumerate(snapshot.experience, start=1)
@@ -206,7 +262,8 @@ def build_evidence(snapshot: ApplicantSnapshot) -> ResumeEvidence:
         RecordEvidence(
             ref=f"P{i}", record_id=r.id, name=r.name, title=r.role,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_ongoing, "Ongoing"),
-            location=None, technologies=tuple(r.technologies), facts=split_facts(f"P{i}", r.description),
+            location=None, technologies=_with_entry_technologies(r.technologies, mine(r)),
+            facts=_entry_facts(f"P{i}", split_facts(f"P{i}", r.description), mine(r)),
             period=_period(r, r.is_ongoing), links=_project_links(r),
         )
         for i, r in enumerate(snapshot.projects, start=1)
@@ -254,8 +311,8 @@ def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
     def record(r: RecordEvidence) -> dict[str, Any]:
         out = {"ref": r.ref, "record_id": str(r.record_id), "name": r.name, "title": r.title, "dates": r.dates,
                "location": r.location, "technologies": list(r.technologies),
-               "facts": [{"id": f.id, "kind": f.kind, "text": f.text, **({"group": f.group} if f.group else {})}
-                         for f in r.facts]}
+               "facts": [{"id": f.id, "kind": f.kind, "text": f.text, **({"group": f.group} if f.group else {}),
+                          **({"source": f.source} if f.source else {})} for f in r.facts]}
         if r.period is not None:
             out["period"] = {"start": r.period.start and list(r.period.start), "end": r.period.end and list(r.period.end),
                              "current": r.period.current}
@@ -278,7 +335,7 @@ def evidence_from_json(data: dict[str, Any]) -> ResumeEvidence:
         return RecordEvidence(
             ref=r["ref"], record_id=UUID(r["record_id"]), name=r["name"], title=r["title"], dates=r["dates"],
             location=r["location"], technologies=tuple(r["technologies"]),
-            facts=tuple(Fact(f["id"], r["ref"], f["kind"], f["text"], f.get("group")) for f in r["facts"]),
+            facts=tuple(Fact(f["id"], r["ref"], f["kind"], f["text"], f.get("group"), f.get("source")) for f in r["facts"]),
             period=p and Period(p["start"] and tuple(p["start"]), p["end"] and tuple(p["end"]), p["current"]),
             links=tuple(tuple(link) for link in r.get("links", ())))
 

@@ -33,14 +33,14 @@ from app.agent.resume_draft import ValidationReport
 from app.agent.requirements import CLASSIFIER_VERSION, classify_gaps
 from app.agent.resume_draft_v5 import PROMPT_VERSION as V5, review_aids
 from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse
-from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
+from app.agent.resume_facts import ResumeEvidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
 from app.models import (
     AgentRun, Application, ApplicationStatus, DocumentDraft, DocumentDraftApproval, DocumentVersion,
     RenderedDocumentVersion,
 )
 from app.schemas import ApplicantSnapshot
-from app.services import ai_usage
+from app.services import ai_usage, profile_evidence
 from app.services.applicant_info import snapshot_from_profile
 from app.services.applicant_profile import get_profile, lock_profile
 from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
@@ -119,7 +119,7 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
             raise DraftConflictError("A resume is already being generated for this application.")
         # The latest saved My Profile, captured here, before the model is called: this draft's evidence never changes
         # afterwards, whatever happens to My Profile or the application's own (historical) applicant information.
-        evidence = require_evidence(build_evidence(profile_snapshot(session)))
+        evidence = require_evidence(profile_evidence.current_evidence(session))
         job = application.job
         posting = JobPosting(job.id, job.company, job.title, job.description)
         draft = DocumentDraft(

@@ -700,6 +700,40 @@ class ApplicantProject(_Timestamps, Base):
     )
 
 
+class ApplicantEvidenceEntry(_Timestamps, Base):
+    """Stage 2D.8A: detailed experience in the applicant's own words (from "Requirements to Verify"), attached to one
+    employment record (optionally under one of its client/context headings) or one project. User-provided, never
+    verified; the requirement that prompted it is kept as metadata only (never evidence). Insert-only from the API;
+    it goes with its record (CASCADE). Read into resume and matching evidence as attributable statements."""
+
+    __tablename__ = "applicant_evidence_entries"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    experience_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_experience.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_projects.id", ondelete="CASCADE"))
+    group_heading: Mapped[str | None] = mapped_column(String(200))  # a heading line of the job's description, as written
+    body: Mapped[str] = mapped_column(Text)
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    result: Mapped[str | None] = mapped_column(Text)
+    context: Mapped[str | None] = mapped_column(Text)
+    requirement: Mapped[str | None] = mapped_column(String(300))
+    provenance: Mapped[str] = mapped_column(String(30), default="user_provided", server_default="user_provided")
+    idempotency_key: Mapped[uuid.UUID] = mapped_column()
+
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_applicant_evidence_idempotency_key"),
+        CheckConstraint("(experience_id IS NULL) <> (project_id IS NULL)", name="ck_applicant_evidence_one_record"),
+        CheckConstraint("group_heading IS NULL OR experience_id IS NOT NULL", name="ck_applicant_evidence_group_job"),
+        CheckConstraint("char_length(body) BETWEEN 1 AND 20000", name="ck_applicant_evidence_body"),
+        CheckConstraint("result IS NULL OR char_length(result) <= 5000", name="ck_applicant_evidence_result"),
+        CheckConstraint("context IS NULL OR char_length(context) <= 5000", name="ck_applicant_evidence_context"),
+        CheckConstraint("provenance = 'user_provided'", name="ck_applicant_evidence_provenance"),
+        Index("ix_applicant_evidence_experience", "experience_id"),
+        Index("ix_applicant_evidence_project", "project_id"),
+    )
+
+
 class ApplicantSkill(_Timestamps, Base):
     __tablename__ = "applicant_skills"
 

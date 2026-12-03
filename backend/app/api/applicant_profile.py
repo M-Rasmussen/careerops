@@ -6,9 +6,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models import ApplicantEvidenceEntry
 from app.schemas import (
     ApplicantEducationUpdate, ApplicantExperienceUpdate, ApplicantLinkUpdate, ApplicantProfileRead,
     ApplicantProfileUpdate, ApplicantProjectUpdate, ApplicantSkillUpdate, RecordOrder,
@@ -79,36 +81,39 @@ for _name, _update in (("links", ApplicantLinkUpdate), ("education", ApplicantEd
     _register(_name, _update)
 
 
-# --- Stage 2D.7A: one accomplishment from "Requirements to Verify" (the applicant's own words, confirmed) ---
+# --- Requirements to Verify: detailed experience in the applicant's own words (2D.7A; long-form since 2D.8A) ---
 
 
-@router.get("/accomplishments/targets", name="accomplishment_targets")
-def accomplishment_targets(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """Employment and project records an accomplishment can be added to, with each job's client/context groups."""
+@router.get("/evidence/targets", name="evidence_targets")
+def evidence_targets(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Employment and project records detailed experience can be added to, with each job's client/context groups."""
     return evidence.targets(session)
 
 
-def _preview_read(p: evidence.Preview) -> dict[str, Any]:
-    return {"text": p.text, "record_name": p.record_name, "group": p.group, "issues": p.issues, "new_skills": p.new_skills,
-            "base_sha256": p.base_sha256, "blocked": p.blocked}
+@router.get("/evidence", name="list_evidence")
+def list_evidence(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Every saved entry (oldest first), exactly as written."""
+    rows = session.scalars(select(ApplicantEvidenceEntry).order_by(ApplicantEvidenceEntry.created_at, ApplicantEvidenceEntry.id))
+    return [evidence.entry_read(e) for e in rows]
 
 
-@router.post("/accomplishments/preview", name="preview_accomplishment")
-def preview_accomplishment(payload: evidence.AccomplishmentInput, session: Session = Depends(get_db)) -> dict[str, Any]:
-    """The exact line that would be saved, and what the checks found. Changes nothing."""
+@router.post("/evidence/preview", name="preview_evidence")
+def preview_evidence(payload: evidence.EntryInput, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """What would be saved, how it will be read (statements) and what the checks found. Changes nothing."""
     try:
-        return _preview_read(evidence.preview(session, payload))
+        p = evidence.preview(session, payload)
     except evidence.TargetError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    return {"record_name": p.record_name, "group": p.group, "statements": p.statements, "issues": p.issues,
+            "new_skills": p.new_skills, "base_sha256": p.base_sha256, "blocked": p.blocked}
 
 
-@router.post("/accomplishments", name="save_accomplishment")
-def save_accomplishment(payload: evidence.AccomplishmentSave, response: Response,
-                        session: Session = Depends(get_db)) -> dict[str, Any]:
-    """201 saved; 200 this exact line was already saved (a repeated request); 409 the record changed since the preview;
-    422 blocking findings, or the record/group is gone."""
+@router.post("/evidence", name="save_evidence")
+def save_evidence(payload: evidence.EntrySave, response: Response, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """201 saved; 200 this idempotency key was already saved (nothing changes); 409 the record changed since the
+    preview; 422 blocking findings, or the record/group is gone."""
     try:
-        saved, record = evidence.save(session, payload)
+        created, entry = evidence.save(session, payload)
     except evidence.TargetError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except evidence.StaleRecordError:
@@ -116,5 +121,5 @@ def save_accomplishment(payload: evidence.AccomplishmentSave, response: Response
                             detail="This record changed in My Profile since the preview. Review it again.") from None
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
-    response.status_code = status.HTTP_201_CREATED if saved else status.HTTP_200_OK
-    return {"saved": saved, "text": evidence.compose(payload), "source": payload.source, "record": record.model_dump(mode="json")}
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return {"saved": created, "entry": evidence.entry_read(entry)}

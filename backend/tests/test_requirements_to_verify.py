@@ -10,13 +10,13 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.agent.requirements import classify, dated_months
-from app.agent.resume_facts import build_evidence, evidence_from_json, evidence_to_json, split_facts
-from app.models import ApplicantExperience, ApplicantProfile, DocumentDraft
+from app.agent.resume_facts import build_evidence, evidence_from_json, evidence_to_json
+from app.models import ApplicantEvidenceEntry, ApplicantExperience, ApplicantProfile, DocumentDraft
 from app.schemas import ApplicantSnapshot
 from app.services import document_drafts as service
 from app.services import profile_evidence as evidence
@@ -148,9 +148,13 @@ def test_historical_v4_draft_findings_are_shown_unchanged(client: TestClient, ap
     assert "requirements" not in stored.content and stored.report == draft["report"]  # nothing stored or reinterpreted
 
 
-# --- Capturing an accomplishment ---
+# --- Capturing detailed experience (long-form since 2D.8A) ---
 
-ACC = f"{PROFILE}/accomplishments"
+EVID = f"{PROFILE}/evidence"
+LONG = ("At Northwind I reviewed pull requests for the order-status service every week. I checked error handling, "
+        "test coverage and query plans before approving changes.\n\n"
+        "When the batch exports kept timing out, I traced the slow queries with EXPLAIN and rewrote two of them. "
+        "The export then finished overnight again.\n" + "I also documented the review checklist for the team. " * 100)
 
 
 @pytest.fixture
@@ -162,115 +166,152 @@ def job(client: TestClient) -> dict[str, Any]:
 
 
 def body(record: dict[str, Any], **extra: Any) -> dict[str, Any]:
-    return {"source": "experience", "record_id": record["id"], "action": "Reviewed teammates' pull requests", **extra}
+    return {"source": "experience", "record_id": record["id"], "body": "Reviewed teammates' pull requests", **extra}
 
 
-def saved(client: TestClient, payload: dict[str, Any], code: int = 201) -> dict[str, Any]:
-    p = ok(client.post(f"{ACC}/preview", json=payload))
-    return ok(client.post(ACC, json={**payload, "base_sha256": p["base_sha256"], "confirmed": True}), code)
-
-
-def reading(description: str) -> list[tuple[str, str, str | None]]:
-    facts = split_facts("X", description, grouped=True)
-    by_id = {f.id: f.text for f in facts}
-    return [(f.kind, f.text, by_id.get(f.group or "")) for f in facts]
+def saved(client: TestClient, payload: dict[str, Any], code: int = 201, key: str | None = None) -> dict[str, Any]:
+    p = ok(client.post(f"{EVID}/preview", json=payload))
+    return ok(client.post(EVID, json={**payload, "base_sha256": p["base_sha256"], "confirmed": True,
+                                      "idempotency_key": key or str(uuid.uuid4())}), code)
 
 
 def test_targets_list_records_and_their_client_groups(client: TestClient, job: dict[str, Any]) -> None:
     ok(client.post(f"{PROFILE}/projects", json={"name": "Sample Tracker"}), 201)
-    found = ok(client.get(f"{ACC}/targets"))
+    found = ok(client.get(f"{EVID}/targets"))
     assert [(t["source"], t["name"], t["groups"]) for t in found] == [
         ("experience", "Example Consulting", ["Client: Northwind", "Client: Harbor"]), ("projects", "Sample Tracker", [])]
 
 
-def test_an_accomplishment_lands_in_its_client_group_and_nothing_else_moves(client: TestClient, job: dict[str, Any]) -> None:
-    payload = body(job, group="Client: Northwind", result="Caught two release blockers")
-    preview = ok(client.post(f"{ACC}/preview", json=payload))
-    assert preview["text"] == "Reviewed teammates' pull requests. Caught two release blockers."
-    assert preview["issues"] == [] and not preview["blocked"]
-    unchanged = ok(client.get(f"{PROFILE}/experience"))[0]["description"]
-    assert unchanged == CONSULTING  # a preview (or a cancel) stores nothing
-    out = ok(client.post(ACC, json={**payload, "base_sha256": preview["base_sha256"], "confirmed": True}), 201)
-    description = out["record"]["description"]
-    before, after = reading(CONSULTING), reading(description)
-    assert after[:4] == before[:4] and after[5:] == before[4:]  # existing lines, kinds and groups unchanged
-    assert after[4] == ("accomplishment", preview["text"], "Client: Northwind")
+def test_a_long_multi_paragraph_description_is_kept_whole(client: TestClient, job: dict[str, Any]) -> None:
+    assert len(LONG) > 5000
+    payload = body(job, group="Client: Northwind", body=LONG, technologies=["PostgreSQL"], result="Exports finish overnight",
+                   context="Mostly 2022-2023.\nPart-time on this client.", requirement="Experience performing code reviews")
+    preview = ok(client.post(f"{EVID}/preview", json=payload))
+    assert preview["statements"][:3] == ["At Northwind I reviewed pull requests for the order-status service every week.",
+                                         "I checked error handling, test coverage and query plans before approving changes.",
+                                         "When the batch exports kept timing out, I traced the slow queries with EXPLAIN and "
+                                         "rewrote two of them."]
+    assert preview["statements"][-3:] == ["Exports finish overnight", "Mostly 2022-2023.", "Part-time on this client."]
+    assert "".join(preview["statements"]).replace(" ", "") == (LONG + "Exports finish overnight" + "Mostly 2022-2023."
+                                                               "Part-time on this client.").replace(" ", "").replace("\n", "")
+    assert preview["issues"] == [] and preview["new_skills"] == ["PostgreSQL"]
+    assert ok(client.get(EVID)) == [] and ok(client.get(f"{PROFILE}/experience"))[0]["description"] == CONSULTING  # preview/cancel: nothing
+    entry = saved(client, payload)["entry"]
+    assert (entry["body"], entry["group"], entry["result"], entry["provenance"]) == (
+        LONG.rstrip(), "Client: Northwind", "Exports finish overnight", "user_provided")
+    assert entry["context"] == "Mostly 2022-2023.\nPart-time on this client." and entry["technologies"] == ["PostgreSQL"]
+    assert entry["requirement"] == "Experience performing code reviews"
+    assert ok(client.get(f"{PROFILE}/experience"))[0]["description"] == CONSULTING  # the bullet list is untouched
+    assert ok(client.get(f"{PROFILE}/skills"))[0]["name"] == "Java" and len(ok(client.get(f"{PROFILE}/skills"))) == 1
 
 
-def test_without_a_group_it_goes_before_the_first_client(client: TestClient, job: dict[str, Any]) -> None:
-    description = saved(client, body(job))["record"]["description"]
-    assert reading(description)[1] == ("accomplishment", "Reviewed teammates' pull requests.", None)
+def test_entries_become_attributable_statements_under_their_client(client: TestClient, job: dict[str, Any],
+                                                                   db_session: Session) -> None:
+    saved(client, body(job, group="Client: Harbor", body="Built the intake API.\nIt used Celery jobs.",
+                       technologies=["Celery"]))
+    saved(client, body(job, body="Mentored two new hires on the deployment checklist."))
+    ev = evidence.current_evidence(db_session)
+    [x] = ev.experience
+    added = [f for f in x.facts if f.source]
+    assert [(f.id, f.text, f.group) for f in added] == [
+        ("X1.7", "Built the intake API.", "X1.5"), ("X1.8", "It used Celery jobs.", "X1.5"),
+        ("X1.9", "Mentored two new hires on the deployment checklist.", None)]
+    assert x.facts[4].text == "Client: Harbor" and [f.id for f in x.facts] == [f"X1.{n}" for n in range(1, 10)]
+    assert added[0].source.startswith("entry:") and added[0].source.endswith(":1") and "Celery" in x.technologies
+    assert evidence_from_json(evidence_to_json(ev)) == ev  # stored with the draft as-is
+
+
+def test_a_renamed_heading_never_moves_an_entry_to_another_client(client: TestClient, job: dict[str, Any],
+                                                                 db_session: Session) -> None:
+    saved(client, body(job, group="Client: Harbor", body="Built the intake API."))
+    ok(client.patch(f"{PROFILE}/experience/{job['id']}", json={"description": CONSULTING.replace("Client: Harbor", "Client: Harbour")}))
+    [x] = evidence.current_evidence(db_session).experience
+    assert [(f.text, f.group) for f in x.facts if f.source] == [("Built the intake API.", None)]
 
 
 def test_project_evidence_keeps_skills_separate(client: TestClient) -> None:
     project = ok(client.post(f"{PROFILE}/projects", json={"name": "Sample Tracker", "description": "* Built the intake form"}), 201)
-    payload = {"source": "projects", "record_id": project["id"], "action": "Added an export job",
-               "technologies": ["Celery", "Python"]}
-    assert ok(client.post(f"{ACC}/preview", json=payload))["new_skills"] == ["Celery", "Python"]
-    out = saved(client, payload)
-    assert out["record"]["description"] == "* Built the intake form\n* Added an export job. Technologies: Celery, Python."
-    assert out["record"]["technologies"] == [] and ok(client.get(f"{PROFILE}/skills")) == []  # nothing added automatically
+    payload = {"source": "projects", "record_id": project["id"], "body": "Added an export job", "technologies": ["Celery", "Python"]}
+    assert ok(client.post(f"{EVID}/preview", json=payload))["new_skills"] == ["Celery", "Python"]
+    entry = saved(client, payload)["entry"]
+    assert entry["source"] == "projects" and entry["record_id"] == project["id"]
+    assert ok(client.get(f"{PROFILE}/skills")) == [] and ok(client.get(f"{PROFILE}/projects"))[0]["technologies"] == []
 
 
 def test_duplicates_contradictions_and_requirement_copies_are_found(client: TestClient, job: dict[str, Any]) -> None:
     def codes(**extra: Any) -> set[tuple[str, str]]:
-        return {(i["severity"], i["code"]) for i in ok(client.post(f"{ACC}/preview", json=body(job, **extra)))["issues"]}
+        return {(i["severity"], i["code"]) for i in ok(client.post(f"{EVID}/preview", json=body(job, **extra)))["issues"]}
 
-    assert codes(action="Built order status APIs in Java") == {("blocking", "duplicate")}
-    assert codes(action="Built the order status APIs in Java") == {("warning", "near_duplicate")}
-    assert codes(group="Client: Harbor", action="Reviewed Northwind release changes") == {("warning", "other_group")}
-    assert codes(action="Reviewed pull requests", context="Around 2018") == {("warning", "outside_dates")}
-    assert codes(action="Experience performing code reviews", requirement="Experience performing code reviews.") == {
+    saved(client, body(job, body="Reviewed pull requests for the order-status service and checked the query plans"))
+    assert codes(body="Built order status APIs in Java") == {("blocking", "duplicate")}  # a line of the description
+    assert codes(body="reviewed pull requests for the order status service, and checked the query plans!") == {
+        ("blocking", "duplicate")}
+    assert codes(body="Reviewed the pull requests for the order-status service and checked query plans") == {
+        ("warning", "near_duplicate")}
+    assert codes(group="Client: Harbor", body="Reviewed Northwind release changes") == {("warning", "other_group")}
+    assert codes(body="Reviewed pull requests", context="Around 2018") == {("warning", "outside_dates")}
+    assert codes(body="Experience performing code reviews", requirement="Experience performing code reviews.") == {
         ("blocking", "copies_requirement")}
-    assert codes(action="Performed code reviews", requirement="Experience performing code reviews") == {
+    assert codes(body="Performed code reviews weekly", requirement="Experience performing code reviews") == {
         ("warning", "close_to_requirement")}
-    assert codes(action="x" * 280, result="y" * 30) == {("blocking", "too_long")}
+    assert client.post(f"{EVID}/preview", json=body(job, body="x" * 20_001)).status_code == 422
 
 
 def test_a_repeated_save_changes_nothing(client: TestClient, job: dict[str, Any]) -> None:
-    payload = body(job, group="Client: Harbor")
-    preview = ok(client.post(f"{ACC}/preview", json=payload))
-    request = {**payload, "base_sha256": preview["base_sha256"], "confirmed": True}
-    first = ok(client.post(ACC, json=request), 201)
-    again = ok(client.post(ACC, json=request), 200)
-    assert again["saved"] is False and again["record"]["description"] == first["record"]["description"]
-    assert first["record"]["description"].count("Reviewed teammates") == 1
+    key = str(uuid.uuid4())
+    first = saved(client, body(job, group="Client: Harbor"), key=key)
+    again = saved(client, body(job, group="Client: Harbor"), code=200, key=key)
+    assert again["saved"] is False and again["entry"]["id"] == first["entry"]["id"] and len(ok(client.get(EVID))) == 1
 
 
 def test_a_stale_preview_is_refused(client: TestClient, job: dict[str, Any]) -> None:
-    preview = ok(client.post(f"{ACC}/preview", json=body(job)))
+    preview = ok(client.post(f"{EVID}/preview", json=body(job)))
     ok(client.patch(f"{PROFILE}/experience/{job['id']}", json={"description": CONSULTING + "\n- Wrote runbooks"}))
-    r = client.post(ACC, json={**body(job), "base_sha256": preview["base_sha256"], "confirmed": True})
+    r = client.post(EVID, json={**body(job), "base_sha256": preview["base_sha256"], "confirmed": True,
+                                "idempotency_key": str(uuid.uuid4())})
+    assert r.status_code == 409
+
+
+def test_another_entry_saved_meanwhile_makes_the_preview_stale(client: TestClient, job: dict[str, Any]) -> None:
+    preview = ok(client.post(f"{EVID}/preview", json=body(job)))
+    saved(client, body(job, body="Wrote the deployment runbook for the intake service"))
+    r = client.post(EVID, json={**body(job), "base_sha256": preview["base_sha256"], "confirmed": True,
+                                "idempotency_key": str(uuid.uuid4())})
     assert r.status_code == 409
 
 
 def test_saving_needs_explicit_confirmation(client: TestClient, job: dict[str, Any]) -> None:
-    preview = ok(client.post(f"{ACC}/preview", json=body(job)))
-    r = client.post(ACC, json={**body(job), "base_sha256": preview["base_sha256"], "confirmed": False})
+    preview = ok(client.post(f"{EVID}/preview", json=body(job)))
+    r = client.post(EVID, json={**body(job), "base_sha256": preview["base_sha256"], "confirmed": False,
+                                "idempotency_key": str(uuid.uuid4())})
     assert r.status_code == 422
 
 
 def test_a_missing_group_or_record_is_refused(client: TestClient, job: dict[str, Any]) -> None:
-    assert client.post(f"{ACC}/preview", json=body(job, group="Client: Made Up")).status_code == 422
-    assert client.post(f"{ACC}/preview", json={**body(job), "record_id": str(uuid.uuid4())}).status_code == 422
+    assert client.post(f"{EVID}/preview", json=body(job, group="Client: Made Up")).status_code == 422
+    assert client.post(f"{EVID}/preview", json={**body(job), "record_id": str(uuid.uuid4())}).status_code == 422
 
 
-def test_a_blocked_accomplishment_is_never_saved(client: TestClient, job: dict[str, Any]) -> None:
-    payload = body(job, action="Built order status APIs in Java")
-    preview = ok(client.post(f"{ACC}/preview", json=payload))
+def test_a_blocked_entry_is_never_saved(client: TestClient, job: dict[str, Any]) -> None:
+    payload = body(job, body="Built order status APIs in Java")
+    preview = ok(client.post(f"{EVID}/preview", json=payload))
     assert preview["blocked"]
-    assert client.post(ACC, json={**payload, "base_sha256": preview["base_sha256"], "confirmed": True}).status_code == 422
+    assert client.post(EVID, json={**payload, "base_sha256": preview["base_sha256"], "confirmed": True,
+                                   "idempotency_key": str(uuid.uuid4())}).status_code == 422
 
 
 def test_new_evidence_reaches_the_next_draft_only(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
     model(reply({**GOOD, "gaps": []}), reply({**GOOD, "gaps": []}))
     first = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
     record = ok(client.get(PROFILE))["experience"][0]
-    saved(client, {"source": "experience", "record_id": record["id"], "action": "Reviewed teammates' pull requests"})
+    saved(client, {"source": "experience", "record_id": record["id"], "body": "Reviewed teammates' pull requests.\n\nWrote the checklist."})
     second = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
-    texts = lambda d: [f["text"] for r in d["evidence"]["experience"] for f in r["facts"]]  # noqa: E731
-    assert "Reviewed teammates' pull requests." in texts(second)
-    assert "Reviewed teammates' pull requests." not in texts(first)
+
+    def texts(d: dict[str, Any]) -> list[str]:
+        return [f["text"] for r in d["evidence"]["experience"] for f in r["facts"]]
+
+    assert {"Reviewed teammates' pull requests.", "Wrote the checklist."} <= set(texts(second))
+    assert "Wrote the checklist." not in texts(first)
     assert ok(client.get(url(app_id, f"/{first['id']}")))["evidence"] == first["evidence"]  # the earlier draft is unchanged
     assert first["requirements"] == ok(client.get(url(app_id, f"/{first['id']}")))["requirements"]
 
@@ -282,14 +323,15 @@ def test_a_concurrent_profile_edit_makes_the_save_wait_then_refuses_it(engine: E
         if created:
             s.add(ApplicantProfile(id=PROFILE_ID))
             s.flush()
-        row = ApplicantExperience(id=uuid.uuid4(), profile_id=PROFILE_ID, position=99, employer="Example Concurrency Co", title="Engineer",
-                                  is_current=False, description=CONSULTING, technologies=[])
+        row = ApplicantExperience(id=uuid.uuid4(), profile_id=PROFILE_ID, position=99, employer="Example Concurrency Co",
+                                  title="Engineer", is_current=False, description=CONSULTING, technologies=[])
         s.add(row)
         s.commit()
         record_id = row.id
+        base = evidence.preview(s, evidence.EntryInput(source="experience", record_id=record_id, body="x")).base_sha256
     done: dict[str, Any] = {}
-    data = evidence.AccomplishmentSave(source="experience", record_id=record_id, action="Reviewed pull requests",
-                                       base_sha256=evidence.sha(CONSULTING), confirmed=True)
+    data = evidence.EntrySave(source="experience", record_id=record_id, body="Reviewed pull requests", base_sha256=base,
+                              idempotency_key=uuid.uuid4(), confirmed=True)
 
     def save() -> None:
         with Session(engine) as s:
@@ -312,10 +354,31 @@ def test_a_concurrent_profile_edit_makes_the_save_wait_then_refuses_it(engine: E
         thread.join(10)
         assert done["result"] == "stale"
         with Session(engine) as s:
-            assert s.get(ApplicantExperience, record_id).description == CONSULTING + "\n- Wrote runbooks"
+            assert s.scalar(select(func.count()).select_from(ApplicantEvidenceEntry)) == 0
     finally:
         with Session(engine) as s:
             s.execute(delete(ApplicantExperience).where(ApplicantExperience.id == record_id))
             if created:
                 s.execute(delete(ApplicantProfile).where(ApplicantProfile.id == PROFILE_ID))
             s.commit()
+
+
+def test_v5_checks_hold_for_entry_statements() -> None:
+    from app.agent.resume_draft_v5 import ResumeDraftOutputV5, build_messages, check
+    from app.agent.resume_facts import Entry
+
+    snap = ApplicantSnapshot.model_validate({"experience": [{**SNAPSHOT["experience"][0], "source_id": str(uuid.uuid4())}]})
+    record_id = snap.experience[0].source_id
+    entries = (Entry(uuid.uuid4(), record_id, "Client: Harbor", "Built the intake API.\nIt ran Celery jobs for exports."),)
+    e = build_evidence(snap, entries)
+
+    def blocking(*bullets: dict[str, Any]) -> set[str]:
+        out = ResumeDraftOutputV5.model_validate({"summary": [], "experience": [{"ref": "X1", "bullets": list(bullets)}],
+                                                 "projects": [], "skill_groups": [], "education": [], "omitted": [], "gaps": []})
+        return {i.code for i in check(e, out).issues if i.severity == "blocking"}
+
+    assert blocking({"text": "Built the intake API with Celery jobs", "facts": ["X1.7", "X1.8"]}) == set()
+    assert blocking({"text": "Built the intake API and Java order APIs", "facts": ["X1.7", "X1.3"]}) == {"mixed_groups"}
+    assert blocking({"text": "Built the intake API with Java", "facts": ["X1.7"]}) == {"technology_not_in_cited_facts"}
+    assert blocking({"text": "Built the intake API for 40 clients", "facts": ["X1.7"]}) == {"unsupported_number"}
+    assert "It ran Celery jobs for exports." in build_messages(e, "Example Co", "Engineer", None)[1]["content"]
