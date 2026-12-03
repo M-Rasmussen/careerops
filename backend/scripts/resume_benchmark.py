@@ -28,7 +28,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.provider import ProviderError, build_generation_provider
-from app.agent.resume_draft import PROMPT_VERSION, SYSTEM_PROMPTS, build_messages, response_format
+from app.agent.resume_versions import PROMPT_VERSION, SYSTEM_PROMPTS, build_messages, response_format
 from app.agent.resume_facts import build_evidence
 from app.agent.pricing import PricingUnavailableError
 from app.config import get_generation_settings, get_settings
@@ -152,7 +152,55 @@ SCENARIOS: dict[str, tuple[dict[str, Any], JobPosting]] = {
                    "Nice to have:\n- AWS deployments\n- Kubernetes\n- Leading small teams"),
     ),
 }
-DEFAULT_SCENARIOS = ("A", "B", "C")  # D is run only when named, so earlier paid plans keep their scope and cost
+# E (2D.5B): a structured, selective resume: a current job, a consultancy with three client groups (plus a line before
+# the first heading and a short accomplishment line that isn't a heading), an older job, three projects (one relevant,
+# with repository and demo links), categorized skills. Fictional throughout.
+SCENARIOS["E"] = (
+    {"experience": [
+        {"employer": "Example Labs", "title": "AI Trainer", "start_year": 2026, "start_month": 8, "is_current": True,
+         "description": "- Reviewed model-written Python code for correctness and style\n"
+                        "- Wrote 120 graded coding tasks with reference solutions\n"
+                        "- Flagged unsafe completions using a written rubric"},
+        {"employer": "Fictional Consulting Group", "title": "Software Engineer, Analyst → Senior Analyst",
+         "start_year": 2021, "start_month": 6, "end_year": 2025, "end_month": 12,
+         "technologies": ["Java", "Spring Boot", "React", "PostgreSQL", "Jenkins", "AWS"],
+         "description": "Delivered software for enterprise clients across three engagements.\n"
+                        "Client: Northwind Telecom\n"
+                        "- Built Spring Boot REST APIs for the order-status service\n"
+                        "- Cut order-status lookup time from 2 seconds to 300 ms with PostgreSQL indexes\n"
+                        "- Added contract tests to the Jenkins pipeline\n"
+                        "Client: Harbor Retirement\n"
+                        "- Built React forms for beneficiary updates\n"
+                        "- Migrated 40 batch reports to a scheduled AWS job\n"
+                        "Mentored two analysts\n"
+                        "- Wrote the release runbook\n"
+                        "Client: Juniper Cosmetics\n"
+                        "- Fixed checkout defects in the storefront\n"
+                        "- Added accessibility labels to product pages"},
+        {"employer": "Example Library", "title": "IT Assistant", "start_year": 2019, "start_month": 9, "end_year": 2021,
+         "end_month": 5, "description": "- Set up 25 laptops for a lending program"}],
+     "projects": [
+        {"name": "Incident Tracker", "role": "Personal project", "start_year": 2026, "start_month": 7,
+         "repository_url": "https://github.com/example-dev/incident-tracker", "demo_url": "https://incidents.example.com/",
+         "technologies": ["Node.js", "Express", "PostgreSQL", "React", "Docker"],
+         "description": "- Built the Express API for incident intake and status changes\n"
+                        "- Wrote PostgreSQL migrations and seed scripts\n"
+                        "- Packaged the API and database with Docker Compose"},
+        {"name": "Recipe Scaler", "role": "Personal project", "url": "https://example.com/recipes",
+         "technologies": ["Swift"], "description": "- iOS app that scales recipe quantities"},
+        {"name": "Budget Sheet", "technologies": ["Excel"], "description": "- Spreadsheet for monthly budgeting"}],
+     "education": [{"institution": "Fictional State University", "degree": "B.S.", "field_of_study": "Computer Science",
+                    "end_year": 2021, "end_month": 5}],
+     "skills": [{"name": "Java", "category": "Programming Languages"}, {"name": "Python", "category": "Programming Languages"},
+                {"name": "Spring Boot", "category": "Frameworks and Libraries"},
+                {"name": "React", "category": "Frameworks and Libraries"}, {"name": "PostgreSQL", "category": "Databases"},
+                {"name": "AWS", "category": "Cloud & Devops"}, {"name": "Jenkins", "category": "DevOps"},
+                {"name": "Git", "category": "Tools"}, {"name": "Internal Fictional Tool", "category": "Misc"}]},
+    JobPosting(None, "Example Freight", "Backend Engineer (Java/Spring)",
+               "Requirements:\n- Java and Spring Boot REST APIs\n- PostgreSQL performance tuning\n- CI/CD with Jenkins\n"
+               "- AWS\nNice to have:\n- Node.js\n- Kafka"),
+)
+DEFAULT_SCENARIOS = ("A", "B", "C")  # D and E are run only when named, so earlier paid plans keep their scope and cost
 
 # Ground truth for D (reviewed by hand; tests check what the deterministic checks can and can't catch).
 D_RUBRIC: dict[str, Any] = {
@@ -218,7 +266,7 @@ def plan(models: list[str], settings: Any = None, catalog: Any = None, prompt_ve
             data, job = SCENARIOS[name]
             messages = build_messages(build_evidence(ApplicantSnapshot.model_validate(data)), job.company, job.title,
                                       job.description, prompt_version)
-            cost = ai_usage.worst_case(price, messages, response_format(), settings)
+            cost = ai_usage.worst_case(price, messages, response_format(prompt_version), settings)
             rows.append({"model": model_id, "scenario": name, "worst_case_usd": str(cost),
                          "within_cap": cost <= settings.max_cost_per_generation_usd,
                          "structured_outputs": price.structured_outputs,

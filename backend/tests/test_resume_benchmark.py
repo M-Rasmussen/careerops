@@ -129,3 +129,18 @@ def test_an_earlier_prompt_version_can_be_benchmarked(factory: Callable[[], Sess
     assert row["prompt_version"] == "resume-draft-v2" and not row["ok"] and row["error"] == "invalid_response"
     assert provider.calls[0][0]["content"] == SYSTEM_PROMPTS["resume-draft-v2"]
     assert [r["scenario"] for r in bench.plan([CHEAP.id], SETTINGS, FakeCatalog(), "resume-draft-v2")] == ["A", "B", "C"]
+
+
+def test_v5_runs_through_the_benchmark_on_scenario_e(factory: Callable[[], Session]) -> None:  # noqa: F811
+    """Only when asked for (--prompt resume-draft-v5 --scenarios E): the defaults keep v4 and A, B, C."""
+    from app.agent.resume_draft_v5 import SYSTEM_PROMPT, response_format
+    from tests.test_resume_v5 import EXAMPLE
+    provider = ScriptedProvider([reply(EXAMPLE, cost="0.0030")])
+    row = bench.run_one(factory, SETTINGS, CHEAP.id, "E", 1, provider, FakeCatalog(), prompt_version="resume-draft-v5")
+    assert row["ok"] and row["prompt_version"] == "resume-draft-v5" and row["issues"] == []
+    assert provider.calls[0][0]["content"] == SYSTEM_PROMPT and provider.requests[0]["response_format"] == response_format()
+    assert [s["name"] for s in row["resume"]["experience"]][0] == "Example Labs"  # newest first
+    assert [g["heading"] for g in row["resume"]["experience"][1]["groups"]][1:] == [
+        "Client: Northwind Telecom", "Client: Harbor Retirement", "Client: Juniper Cosmetics"]
+    [planned] = bench.plan([CHEAP.id], SETTINGS, FakeCatalog(), "resume-draft-v5", ("E",))
+    assert planned["within_cap"] and bench.DEFAULT_SCENARIOS == ("A", "B", "C")

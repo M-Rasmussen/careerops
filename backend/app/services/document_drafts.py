@@ -29,7 +29,8 @@ from sqlalchemy.orm import Session
 
 from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
-from app.agent.resume_draft import PROMPT_VERSION, ResumeDraftOutput, ValidationReport, assemble, check
+from app.agent.resume_draft import PROMPT_VERSION, ValidationReport
+from app.agent.resume_versions import Output, assemble, check, output_model, parse
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
 from app.models import (
@@ -148,11 +149,12 @@ USAGE_ERRORS: dict[type[Exception], str] = {
 
 def run(factory: Callable[[], Session], settings: GenerationSettings, draft_id: uuid.UUID, model_id: str,
         evidence: ResumeEvidence, job: JobPosting, *, catalog: pricing.PriceCatalog | None = None,
-        provider: ModelProvider | None = None) -> None:
-    """The background step. Never raises; every outcome ends in finish(). No automatic retry."""
+        provider: ModelProvider | None = None, prompt_version: str = PROMPT_VERSION) -> None:
+    """The background step, with the prompt version the draft records. Never raises; every outcome ends in finish().
+    No automatic retry."""
     try:
         result = generate_from_evidence(factory, settings, model_id, evidence, job, operation_id=draft_id,
-                                        catalog=catalog, provider=provider)
+                                        catalog=catalog, provider=provider, prompt_version=prompt_version)
     except ProviderError as exc:
         finish(factory, draft_id, error=(exc.reason[:40], ai_usage.describe(exc)))
     except tuple(USAGE_ERRORS) as exc:
@@ -164,7 +166,7 @@ def run(factory: Callable[[], Session], settings: GenerationSettings, draft_id: 
         finish(factory, draft_id, output=result.output, report=result.report)
 
 
-def finish(factory: Callable[[], Session], draft_id: uuid.UUID, *, output: ResumeDraftOutput | None = None,
+def finish(factory: Callable[[], Session], draft_id: uuid.UUID, *, output: Output | None = None,
            report: ValidationReport | None = None, error: tuple[str, str] | None = None) -> str | None:
     """Stores the outcome if the draft is still generating. Returns the final status (None: draft gone)."""
     try:
@@ -212,7 +214,7 @@ def _editable(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) 
     return draft
 
 
-def _check_sources(evidence: ResumeEvidence, content: ResumeDraftOutput) -> None:
+def _check_sources(evidence: ResumeEvidence, content: Output) -> None:
     """The editor can reorder, reword, remove and re-cite, but never point at records or facts the draft doesn't have
     (and so never change an employer, title, date, school or record id)."""
     problems = []
@@ -233,15 +235,17 @@ def _check_sources(evidence: ResumeEvidence, content: ResumeDraftOutput) -> None
 
 
 def edit(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, version: int,
-         content: ResumeDraftOutput) -> DocumentDraft:
+         content: Output) -> DocumentDraft:
     """Replaces the editable content of a ready draft and re-runs the same checks as for generated text. The generated
-    original is never changed."""
+    original is never changed. The content must have the format of the draft's own prompt version."""
     try:
         draft = _editable(session, application_id, draft_id)
         if draft.status != "ready":
             raise DraftConflictError("Only a ready draft can be edited.")
         if draft.version != version:
             raise DraftConflictError("This draft was changed elsewhere (for example in another tab). Reload it first.")
+        if type(content) is not output_model(draft.prompt_version):
+            raise DraftEditError(f"This content doesn't have the format of this draft ({draft.prompt_version}).")
         evidence = evidence_from_json(draft.evidence)
         _check_sources(evidence, content)
         draft.content = content.model_dump(mode="json")
@@ -299,7 +303,7 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
             session.commit()
             return Approved(existing, created=False)
         evidence = evidence_from_json(draft.evidence)
-        content = ResumeDraftOutput.model_validate(draft.content)
+        content = parse(draft.prompt_version, draft.content)
         _check_sources(evidence, content)
         report = check(evidence, content)
         if report.blocking:
@@ -315,12 +319,12 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
         snapshot = ApplicantSnapshot.model_validate(info.snapshot)
         contact = {f: getattr(snapshot.profile, f) for f in CONTACT_FIELDS}
         contact["links"] = [{"kind": link.kind, "label": link.label, "url": str(link.url)} for link in snapshot.links]
-        generated = ResumeDraftOutput.model_validate(draft.generated) if draft.generated else None
+        generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
         approval = DocumentDraftApproval(
             id=uuid.uuid4(), application_id=application_id, draft_id=draft.id, draft_version=draft.version,
             model_id=draft.model_id, prompt_version=draft.prompt_version, snapshot_version=draft.snapshot_version,
             applicant_info_version=info.version, content=content.model_dump(mode="json"), evidence=draft.evidence,
-            resume=assemble(evidence, content, original=generated, prompt_version=draft.prompt_version).model_dump(mode="json"),
+            resume=assemble(evidence, content, generated, draft.prompt_version).model_dump(mode="json"),
             contact=contact, report=report.model_dump(mode="json"), warnings_acknowledged=bool(warnings),
         )
         session.add(approval)
@@ -403,15 +407,15 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
     """The draft for the review screen: evidence (the applicant's own facts, no contact details), the generated
     original, the editable content assembled under the authoritative facts (edited text marked), the checks, usage."""
     evidence = evidence_from_json(draft.evidence)
-    generated = ResumeDraftOutput.model_validate(draft.generated) if draft.generated else None
-    content = ResumeDraftOutput.model_validate(draft.content) if draft.content else None
+    generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
+    content = parse(draft.prompt_version, draft.content) if draft.content else None
     run = session.get(AgentRun, draft.run_id) if draft.run_id else None
     report = ValidationReport.model_validate(draft.report) if draft.report else None
     return {
         **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,
         "snapshot_version": draft.snapshot_version, "evidence": draft.evidence, "generated": generated,
         "content": content,
-        "resume": assemble(evidence, content, original=generated, prompt_version=draft.prompt_version) if content else None,
+        "resume": assemble(evidence, content, generated, draft.prompt_version) if content else None,
         "report": report,
         "approvals": _approval_summaries(session, draft.id),
         "usage": None if run is None else {

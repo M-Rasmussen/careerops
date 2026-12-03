@@ -186,7 +186,7 @@ SCHEMA_SHA = "6e2237c60ef4e626fdc111f21f52a3f994b34e91abfe3e6c9b195864e5a43b3c"
 
 def test_existing_prompt_inputs_and_schema_are_byte_identical() -> None:
     h = hashlib.sha256()
-    for name in sorted(SCENARIOS):
+    for name in ("A", "B", "C", "D"):  # the scenarios that existed when the hash was recorded
         snap, job = SCENARIOS[name][0], SCENARIOS[name][1]
         ev = build_evidence(ApplicantSnapshot.model_validate(snap))
         for version in sorted(SYSTEM_PROMPTS):

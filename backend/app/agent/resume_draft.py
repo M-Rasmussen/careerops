@@ -418,6 +418,26 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutput) -> ValidationRepo
     def add(severity: Literal["blocking", "warning"], code: str, location: str, message: str) -> None:
         issues.append(Issue(severity=severity, code=code, location=location, message=message))
 
+    _check_records(evidence, output, vocab, add, _check_bullets)
+    _check_summary(evidence, output, vocab, add)
+
+    allowed = {canonical(s.name) for s in evidence.skills} | {canonical(t) for r in (*evidence.experience, *evidence.projects)
+                                                              for t in r.technologies}
+    seen: Counter[str] = Counter()
+    for i, name in enumerate(output.skills):
+        key = canonical(name)
+        seen[key] += 1
+        if key not in allowed:
+            add("blocking", "unsupported_skill", f"skills[{i}]", f"“{name}” isn't in the applicant's skills or technologies.")
+        elif seen[key] == 2:
+            add("warning", "duplicate_skill", f"skills[{i}]", f"“{name}” is listed more than once.")
+
+    _check_education(evidence, output, add)
+    return ValidationReport(issues=issues)
+
+
+def _check_records(evidence: ResumeEvidence, output: Any, vocab: tuple[str, ...], add: Any, check_bullets: Any) -> None:
+    """Sections, omissions and emptiness (shared by every prompt version; `check_bullets` is the version's own)."""
     sections: dict[str, str] = {}
     for kind, prefix, drafts in (("experience", "X", output.experience), ("projects", "P", output.projects)):
         for i, section in enumerate(drafts):
@@ -431,7 +451,7 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutput) -> ValidationRepo
                 add("blocking", "duplicate_record", where, f"{section.ref} appears more than once.")
                 continue
             sections[section.ref] = where
-            _check_bullets(evidence, record, section, where, vocab, add)
+            check_bullets(evidence, record, section, where, vocab, add)
 
     for i, ref in enumerate(output.omitted):
         if evidence.record(ref) is None:
@@ -449,19 +469,8 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutput) -> ValidationRepo
     if not sections:
         add("blocking", "empty", "experience", "The draft contains no employment or project bullets.")
 
-    _check_summary(evidence, output, vocab, add)
 
-    allowed = {canonical(s.name) for s in evidence.skills} | {canonical(t) for r in (*evidence.experience, *evidence.projects)
-                                                              for t in r.technologies}
-    seen: Counter[str] = Counter()
-    for i, name in enumerate(output.skills):
-        key = canonical(name)
-        seen[key] += 1
-        if key not in allowed:
-            add("blocking", "unsupported_skill", f"skills[{i}]", f"“{name}” isn't in the applicant's skills or technologies.")
-        elif seen[key] == 2:
-            add("warning", "duplicate_skill", f"skills[{i}]", f"“{name}” is listed more than once.")
-
+def _check_education(evidence: ResumeEvidence, output: Any, add: Any) -> None:
     refs = {e.ref for e in evidence.education}
     for i, ref in enumerate(output.education):
         if ref not in refs:
@@ -471,7 +480,6 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutput) -> ValidationRepo
     for e in evidence.education:
         if e.ref not in output.education:
             add("warning", "education_omitted", e.ref, f"Education at {e.institution} is left out.")
-    return ValidationReport(issues=issues)
 
 
 def _check_bullets(evidence: ResumeEvidence, record: RecordEvidence, section: SectionDraft, where: str,

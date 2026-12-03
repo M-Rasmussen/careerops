@@ -13,9 +13,8 @@ from sqlalchemy.orm import Session
 
 from app.agent import pricing
 from app.agent.provider import ModelProvider
-from app.agent.resume_draft import (
-    PROMPT_VERSION, GeneratedResume, ResumeDraftOutput, ValidationReport, assemble, build_messages, check, response_format,
-)
+from app.agent.resume_draft import PROMPT_VERSION, ValidationReport
+from app.agent.resume_versions import Generated, Output, assemble, build_messages, check, output_model, response_format
 from app.agent.resume_facts import ResumeEvidence, build_evidence
 from app.config import GenerationSettings
 from app.models import Application, ApplicationApplicantInfo, ApplicationStatus
@@ -39,8 +38,8 @@ class JobPosting:
 
 @dataclass(frozen=True)
 class ResumeGeneration:
-    resume: GeneratedResume  # generated wording + facts from the snapshot, for review
-    output: ResumeDraftOutput  # the model's validated output as returned (what a draft stores as `generated`)
+    resume: Generated  # generated wording + facts from the snapshot, for review
+    output: Output  # the model's validated output as returned (what a draft stores as `generated`)
     report: ValidationReport  # blocking problems and warnings; report.ok = no blocking problem found
     evidence: ResumeEvidence  # what the wording was checked against (fact ids -> original text)
     run_id: uuid.UUID  # the usage-ledger row (model, tokens, cost)
@@ -91,10 +90,10 @@ def generate_from_evidence(
     """generate_resume from already-built evidence (a stored draft generates from the evidence it recorded)."""
     result = ai_usage.metered_completion(
         factory, settings, model_id, build_messages(evidence, job.company, job.title, job.description, prompt_version), kind=KIND,
-        response_format=response_format(), operation_id=operation_id or uuid.uuid4(), job_id=job.id, catalog=catalog,
-        provider=provider, now=now, validate=ResumeDraftOutput.model_validate,
+        response_format=response_format(prompt_version), operation_id=operation_id or uuid.uuid4(), job_id=job.id,
+        catalog=catalog, provider=provider, now=now, validate=output_model(prompt_version).model_validate,
     )
-    output: ResumeDraftOutput = result.data
-    return ResumeGeneration(resume=assemble(evidence, output, prompt_version=prompt_version), output=output,
+    output: Output = result.data
+    return ResumeGeneration(resume=assemble(evidence, output, None, prompt_version), output=output,
                             report=check(evidence, output), evidence=evidence, run_id=result.run_id, model_id=model_id,
                             prompt_version=prompt_version)

@@ -5,15 +5,16 @@ the localhost / CSRF protections of every other route. No secrets, contact detai
 import uuid
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.agent import pricing
 from app.agent.provider import ModelProvider
 from app.agent.resume_draft import GeneratedResume, ResumeDraftOutput, ValidationReport
+from app.agent.resume_draft_v5 import GeneratedResumeV5, ResumeDraftOutputV5
 from app.config import GenerationSettings, get_document_settings, get_generation_settings
 from app.db import get_db, get_session_factory
 from app.schemas import DocumentDetail, DocumentDraftCreate, DocumentDraftSummary, DraftUsage
@@ -38,6 +39,12 @@ class RenderedDocumentRef(BaseModel):
     created_at: datetime
 
 
+# A stored draft or approval is read in its own version's format. v5 is tried first: its strict content model refuses a
+# v4 `skills` list, and its resume requires groups and skill_groups, so a v2-v4 value always falls through to v4's.
+Content = Annotated[ResumeDraftOutputV5 | ResumeDraftOutput, Field(union_mode="left_to_right")]
+Resume = Annotated[GeneratedResumeV5 | GeneratedResume, Field(union_mode="left_to_right")]
+
+
 class ApprovalSummary(BaseModel):
     id: uuid.UUID
     draft_id: uuid.UUID
@@ -56,9 +63,9 @@ class ApprovalRead(ApprovalSummary):
     prompt_version: str
     snapshot_version: int
     applicant_info_version: int
-    content: ResumeDraftOutput
+    content: Content
     evidence: dict[str, Any]
-    resume: GeneratedResume
+    resume: Resume
     contact: dict[str, Any]
     report: ValidationReport
 
@@ -76,9 +83,9 @@ class DocumentDraftRead(DocumentDraftSummary):
     prompt_version: str
     snapshot_version: int
     evidence: dict[str, Any]  # the facts the draft was generated and is checked against
-    generated: ResumeDraftOutput | None  # the model's original output (never changes)
-    content: ResumeDraftOutput | None  # the current, editable version
-    resume: GeneratedResume | None  # `content` under the snapshot's employers, titles, dates and schools
+    generated: Content | None  # the model's original output (never changes)
+    content: Content | None  # the current, editable version
+    resume: Resume | None  # `content` under the snapshot's employers, titles, dates and schools
     report: ValidationReport | None  # checks of `content`: blocking findings and warnings
     usage: DraftUsage | None
     approvals: list[ApprovalSummary]  # newest revision first
@@ -86,7 +93,7 @@ class DocumentDraftRead(DocumentDraftSummary):
 
 class DocumentDraftUpdate(BaseModel):
     version: int
-    content: ResumeDraftOutput
+    content: Content  # must have the format of the draft's own prompt version (checked by the service: 422)
 
 
 def get_generation_provider() -> ModelProvider | None:
@@ -128,7 +135,7 @@ def create_draft(
         response.status_code = status.HTTP_200_OK
         return _read(session, *service.get(session, application_id, started.draft.id))
     background.add_task(service.run, factory, settings, started.draft.id, payload.model, started.evidence,
-                        started.job, catalog=catalog, provider=provider)
+                        started.job, catalog=catalog, provider=provider, prompt_version=started.draft.prompt_version)
     return _read(session, started.draft, editable=False)  # generating
 
 
