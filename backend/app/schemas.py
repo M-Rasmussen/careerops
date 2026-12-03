@@ -208,6 +208,24 @@ class JobMatchRead(BaseModel):
     job: JobRead
     run: AgentRunRead
     reused: bool = False
+    # Stage 2D.8C (computed on read, never stored): "historical" = made from the old pasted profile; "stale" = My
+    # Profile, the job, the model or the instructions changed since; "current" otherwise.
+    profile_source: Literal["my_profile"] | None = None
+    freshness: Literal["current", "stale", "historical"] = "historical"
+    stale_reasons: list[str] = Field(default_factory=list)
+    evidence_sources: list[dict[str, Any]] = Field(default_factory=list)  # where each quote is in the profile it saw
+
+
+class MatchingProfileSummary(BaseModel):
+    """What AI matching will read from My Profile now (counts only; the content is My Profile itself)."""
+
+    experience: int
+    projects: int
+    statements: int
+    skills: int
+    education: int
+    detailed_entries: int
+    empty: bool
 
 
 class AIStatus(BaseModel):
@@ -333,13 +351,16 @@ class PostingLink(BaseModel):
 
 
 class ExperienceMatch(BaseModel):
-    """AI experience assessment state. Never computed here: only read from saved assessments."""
+    """Experience fit: the AI assessment state of a saved job (Stage 2D.8C), read from saved assessments, never computed
+    here. current/stale/historical as in `matching.freshness`; running = an assessment is in progress; failed = the
+    latest attempt failed (the previous assessment, if any, is still shown). Separate from preference fit."""
 
-    status: Literal["not_evaluated", "evaluation_available", "previously_evaluated"]
+    status: Literal["not_evaluated", "running", "current", "stale", "historical", "failed"]
     match_id: uuid.UUID | None = None
     overall_match: str | None = None
     evaluated_at: datetime | None = None
     recommendation: str | None = None
+    stale_reasons: list[str] = Field(default_factory=list)
 
 
 class DiscoveredJobRead(BaseModel):

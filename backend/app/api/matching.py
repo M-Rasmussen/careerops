@@ -2,12 +2,15 @@ import uuid
 from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.agent.provider import ModelProvider, build_provider
 from app.config import AISettings, get_ai_settings
 from app.db import get_db, get_session_factory
-from app.schemas import AIStatus, JobMatchRead, MatchRequest, ProfileRead, ProfileUpdate
+from app.agent.matching_profile import fingerprint, is_empty
+from app.models import ApplicantEvidenceEntry, JobMatch
+from app.schemas import AIStatus, JobMatchRead, MatchingProfileSummary, MatchRequest, ProfileRead
 from app.services import matching as service
 
 router = APIRouter(prefix="/api", tags=["ai-matching"])
@@ -37,9 +40,33 @@ def get_profile(session: Session = Depends(get_db)) -> ProfileRead | None:
     return ProfileRead.model_validate(profile) if profile else None
 
 
-@router.put("/profile", response_model=ProfileRead)
-def put_profile(payload: ProfileUpdate, session: Session = Depends(get_db)) -> ProfileRead:
-    return ProfileRead.model_validate(service.save_profile(session, payload))
+@router.put("/profile", status_code=status.HTTP_410_GONE)
+def put_profile() -> None:
+    """Retired (Stage 2D.8C): AI matching reads My Profile. The pasted text stays readable (GET) as history."""
+    raise HTTPException(status_code=status.HTTP_410_GONE,
+                        detail="AI matching now uses My Profile. Update your experience there.")
+
+
+@router.get("/ai/matching-profile", response_model=MatchingProfileSummary)
+def matching_profile_summary(session: Session = Depends(get_db)) -> MatchingProfileSummary:
+    profile = service.current_profile(session)
+    records = [*profile["professional_experience"], *profile["projects"]]
+    return MatchingProfileSummary(
+        experience=len(profile["professional_experience"]), projects=len(profile["projects"]),
+        statements=sum(len(r["statements"]) for r in records), skills=len(profile["listed_skills"]),
+        education=len(profile["education"]), empty=is_empty(profile),
+        detailed_entries=session.scalar(select(func.count()).select_from(ApplicantEvidenceEntry)) or 0)
+
+
+def _read(session: Session, matches: list[JobMatch], provider: ModelProvider | None, reused: bool = False) -> list[JobMatchRead]:
+    current = fingerprint(service.current_profile(session)) if matches else ""
+    out = []
+    for m in matches:
+        state, reasons = service.freshness(m, current, (provider.name, provider.model) if provider else None)
+        out.append(JobMatchRead.model_validate(m).model_copy(update={
+            "reused": reused, "profile_source": m.profile_source, "freshness": state, "stale_reasons": reasons,
+            "evidence_sources": service.evidence_sources(m)}))
+    return out
 
 
 @router.post(
@@ -68,8 +95,12 @@ def request_match(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found") from None
     except service.ProfileMissingError:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="Save your candidate profile before requesting a match"
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Add your experience, projects or skills to My Profile before requesting a match",
         ) from None
+    except service.AlreadyRunningError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="An assessment of this job is already running. Wait for it to finish.") from None
     except service.RateLimitedError:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -83,7 +114,8 @@ def request_match(
     if reused:
         response.status_code = status.HTTP_200_OK
     match = service.get_match(session, match_id)
-    return JobMatchRead.model_validate(match).model_copy(update={"reused": reused})
+    assert match is not None
+    return _read(session, [match], provider, reused)[0]
 
 
 @router.get("/matches", response_model=list[JobMatchRead])
@@ -92,13 +124,15 @@ def list_matches(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     session: Session = Depends(get_db),
+    provider: ModelProvider | None = Depends(get_provider),
 ) -> list[JobMatchRead]:
-    return [JobMatchRead.model_validate(m) for m in service.list_matches(session, job_id, limit, offset)]
+    return _read(session, service.list_matches(session, job_id, limit, offset), provider)
 
 
 @router.get("/matches/{match_id}", response_model=JobMatchRead)
-def get_match(match_id: uuid.UUID, session: Session = Depends(get_db)) -> JobMatchRead:
+def get_match(match_id: uuid.UUID, session: Session = Depends(get_db),
+              provider: ModelProvider | None = Depends(get_provider)) -> JobMatchRead:
     match = service.get_match(session, match_id)
     if match is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Match not found")
-    return JobMatchRead.model_validate(match)
+    return _read(session, [match], provider)[0]

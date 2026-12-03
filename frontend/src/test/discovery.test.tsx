@@ -28,7 +28,7 @@ describe("Job discovery cards", () => {
     expect(within(c).getByText(/^Last seen /)).toBeInTheDocument();
     expect(within(c).getByText('Role: Backend ("backend")')).toBeInTheDocument();
     expect(within(within(c).getByRole("list", { name: "Technologies mentioned" })).getByText("FastAPI")).toBeInTheDocument();
-    expect(within(c).getByText(/Experience match \(AI, optional\): Not evaluated/)).toBeInTheDocument();
+    expect(within(c).getByText(/Experience fit \(AI\): Not assessed/)).toBeInTheDocument();
     // Three different destinations.
     const posting = within(c).getByRole("link", { name: /^Open employer job posting/ });
     expect(posting).toHaveAttribute("href", "https://example.com/discovery/kestrel/backend-python");
@@ -68,8 +68,8 @@ describe("Job discovery cards", () => {
     // Listed under requirements and again under "experience mentioned".
     expect(within(reqs).getAllByText("3+ years of Python backend development", { selector: "li" })).toHaveLength(2);
     expect(within(reqs).getByText("Docker and CI/CD")).toBeInTheDocument();
-    const exp = screen.getByRole("region", { name: "Experience match" });
-    expect(within(exp).getByText("Not evaluated")).toBeInTheDocument();
+    const exp = screen.getByRole("region", { name: "Experience fit" });
+    expect(within(exp).getByText("Not assessed")).toBeInTheDocument();
     expect(adapter.getDiscoveredJob).toHaveBeenCalledTimes(1);
     expect(adapter.requestMatch).not.toHaveBeenCalled();
     await userEvent.click(within(card("Backend Developer (Python)")).getByRole("button", { name: /^Hide details/ }));
@@ -351,7 +351,7 @@ describe("required experience and employment type", () => {
     // "Senior" in a title never becomes a years requirement.
     const quill = within(card("Full Stack Engineer")).getByText(/Experience required:/).closest("p")!;
     expect(quill).toHaveTextContent("Experience required: Not specified");
-    expect(within(card("Full Stack Engineer")).getByText(/Experience match \(AI, optional\): Not evaluated/)).toBeInTheDocument();
+    expect(within(card("Full Stack Engineer")).getByText(/Experience fit \(AI\): Not assessed/)).toBeInTheDocument();
     expect(within(card("Data Engineer II")).getByText("Employment type not stated", { selector: ".badge-employment" })).toBeInTheDocument();
   });
 
@@ -462,5 +462,29 @@ describe("background sync progress", () => {
     expect(status).toHaveTextContent("3 completed · 0 remaining · 1 failed");
     expect(status).toHaveTextContent("Error — Acme (Greenhouse): HTTP 503");
     expect(screen.getByRole("button", { name: "Run discovery" })).toBeEnabled();
+  });
+});
+
+describe("experience fit (Stage 2D.8C)", () => {
+  it("is labelled separately from preference fit, explains stale results, and assesses only on an explicit click", async () => {
+    const base = spiedAdapter();
+    const adapter = spiedAdapter({
+      getDiscoveredJob: async (id) => ({ ...(await base.getDiscoveredJob(id)), review_status: "saved", saved_job_id: "job-1",
+        experience_match: { status: "stale", match_id: "m1", overall_match: "moderate", evaluated_at: "2026-12-01T10:00:00Z",
+          recommendation: "Fictional recommendation.", stale_reasons: ["My Profile changed since this assessment."] } }),
+      requestMatch: async () => ({}) as never,
+    });
+    renderAt("/discovery", adapter);
+    await screen.findByRole("heading", { name: "Backend Developer (Python)", level: 3 });
+    await userEvent.click(within(card("Backend Developer (Python)")).getByRole("button", { name: /^Details/ }));
+    const fit = await screen.findByRole("region", { name: "Experience fit" });
+    expect(within(fit).getByText("Assessed (needs refresh)")).toBeInTheDocument();
+    expect(within(fit).getByText("My Profile changed since this assessment.")).toBeInTheDocument();
+    expect(within(fit).getByText(/Overall: moderate/)).toBeInTheDocument();
+    expect(screen.getByText("Preference fit")).toBeInTheDocument();
+    expect(adapter.requestMatch).not.toHaveBeenCalled(); // opening details never assesses
+    await userEvent.click(within(fit).getByRole("button", { name: "Assess again with My Profile" }));
+    expect(adapter.requestMatch).toHaveBeenCalledTimes(1);
+    expect(adapter.requestMatch).toHaveBeenCalledWith({ job_id: "job-1", job_description: expect.any(String), force: false });
   });
 });

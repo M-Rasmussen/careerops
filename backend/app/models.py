@@ -192,6 +192,14 @@ class JobMatch(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Stage 2D.8C: what the applicant side was. NULL = made from the pasted candidate profile (before My Profile was the
+    # source; read as historical). 'my_profile': the matching profile it saw (no contact details), its fingerprint and
+    # the prompt version, so staleness is decided from stored facts, never guessed.
+    profile_source: Mapped[str | None] = mapped_column(String(20))
+    profile_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    job_fingerprint: Mapped[str | None] = mapped_column(String(64))  # the job fields and description it saw
+    profile_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
 
     run: Mapped[AgentRun] = relationship(lazy="joined")
     job: Mapped[Job] = relationship(lazy="joined")
@@ -200,6 +208,11 @@ class JobMatch(Base):
         CheckConstraint(
             "overall_match IN ('strong', 'moderate', 'weak', 'insufficient_information')",
             name="ck_job_matches_overall_match",
+        ),
+        CheckConstraint(
+            "profile_source IS NULL OR (profile_source = 'my_profile' AND profile_fingerprint IS NOT NULL "
+            "AND job_fingerprint IS NOT NULL AND profile_snapshot IS NOT NULL AND prompt_version IS NOT NULL)",
+            name="ck_job_matches_profile_source",
         ),
         Index("ix_job_matches_job_id", "job_id"),
         Index("ix_job_matches_input_hash", "input_hash"),

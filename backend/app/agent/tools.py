@@ -3,7 +3,6 @@ accepts; record access is scoped by the orchestrator's RunContext, never by mode
 Tools work on an in-memory snapshot and never touch the database: the orchestrator persists results."""
 
 import json
-import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -11,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from app.agent.matching_profile import locate, sources
 from app.agent.provider import ToolCall
 from app.models import Job
 from app.schemas import Assessment
@@ -37,7 +37,7 @@ def job_snapshot(job: Job) -> dict[str, Any]:
 @dataclass
 class RunContext:
     job: dict[str, Any]  # job_snapshot()
-    resume_text: str
+    profile: dict[str, Any]  # matching_profile.matching_profile(): My Profile evidence, no contact details
     job_description: str
     viewed: set[str] = field(default_factory=set)
     assessment: Assessment | None = None  # set once a valid assessment is submitted
@@ -62,11 +62,7 @@ def get_saved_job(ctx: RunContext, args: GetSavedJobArgs) -> dict[str, Any]:
 
 def get_candidate_profile(ctx: RunContext, _: NoArgs) -> dict[str, Any]:
     ctx.viewed.add("profile")
-    return {"notice": UNTRUSTED, "resume_text": ctx.resume_text}
-
-
-def _normalize(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip().casefold()
+    return {"notice": UNTRUSTED, "profile": ctx.profile}
 
 
 def save_match_assessment(ctx: RunContext, args: Assessment) -> dict[str, Any]:
@@ -74,21 +70,21 @@ def save_match_assessment(ctx: RunContext, args: Assessment) -> dict[str, Any]:
     unread = [tool for key, tool in REQUIRED_READS.items() if key not in ctx.viewed]
     if unread:
         raise ToolError(f"Call {' and '.join(unread)} before saving an assessment")
-    # Anti-fabrication: every evidence quote must literally appear in the resume.
-    # Problems are reported by position, never by quoting text, so run logs hold no resume content.
-    resume = _normalize(ctx.resume_text)
+    # Anti-fabrication: every evidence quote must literally appear in one statement, record line, skill or education
+    # entry of the profile. Problems are reported by position, never by quoting text, so run logs hold no profile content.
+    candidates = sources(ctx.profile)
     problems = [
-        f"{section}[{i}] needs at least one resume quote as evidence"
+        f"{section}[{i}] needs at least one profile quote as evidence"
         for section in ("supported", "partial")
         for i, q in enumerate(getattr(args, section))
         if not q.evidence
     ]
     problems += [
-        f"{section}[{i}].evidence[{k}] is not a verbatim quote from the resume"
+        f"{section}[{i}].evidence[{k}] is not a verbatim quote from one profile statement"
         for section in ("supported", "partial", "missing")
         for i, q in enumerate(getattr(args, section))
         for k, quote in enumerate(q.evidence)
-        if _normalize(quote) not in resume
+        if locate(quote, candidates) is None
     ]
     if problems:
         raise ToolError("Assessment rejected: " + "; ".join(problems[:10]))
@@ -108,7 +104,8 @@ TOOLS: dict[str, Tool] = {
     t.name: t
     for t in [
         Tool("get_saved_job", "Get the saved job under analysis and its job description.", GetSavedJobArgs, get_saved_job),
-        Tool("get_candidate_profile", "Get the candidate's resume / professional profile text.", NoArgs, get_candidate_profile),
+        Tool("get_candidate_profile", "Get the candidate's profile: professional experience (by employer, with client "
+             "headings), projects, listed skills and education, as verbatim statements.", NoArgs, get_candidate_profile),
         Tool(
             "save_match_assessment",
             "Save the final structured assessment. Call once, after reading the job and the profile.",

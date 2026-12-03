@@ -232,12 +232,14 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async getProfile() {
       return state.profile;
     },
-    async saveProfile(text) {
-      const resume_text = text.trim();
-      if (!resume_text) throw new Error("resume_text: String should have at least 1 character");
-      state = { ...state, profile: { ...state.profile, resume_text, updated_at: nowIso() } };
-      commit();
-      return state.profile;
+    async getMatchingProfile() {
+      const a = state.applicant; // the fictional My Profile; demo assessments are recorded traces
+      const lines = (d?: string | null) => (d ?? "").split("\n").filter((l) => l.trim()).length;
+      return {
+        experience: a.experience.length, projects: a.projects.length, skills: a.skills.length, education: a.education.length,
+        statements: [...a.experience, ...a.projects].reduce((n, r) => n + lines(r.description), 0), detailed_entries: 0,
+        empty: !a.experience.length && !a.projects.length && !a.skills.length,
+      };
     },
     async requestMatch(p) {
       const job = state.jobs.find((j) => j.id === p.job_id);

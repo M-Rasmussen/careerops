@@ -16,7 +16,11 @@ const PAGE_SIZE = 20;
 const RESULT_LABELS: Record<FilterResult, string> = { match: "Matches preferences", unknown: "Unknown / not enough info", rejected: "Doesn't match preferences" };
 const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later: "Review later", saved: "Saved", skipped: "Passed" };
 const EXPERIENCE_LABELS: Record<ExperienceMatch["status"], string> = {
-  not_evaluated: "Not evaluated", evaluation_available: "Evaluation available", previously_evaluated: "Previously evaluated",
+  not_evaluated: "Not assessed", running: "Assessment running", current: "Assessed (current)",
+  stale: "Assessed (needs refresh)", historical: "Assessed (old pasted profile)", failed: "Last assessment failed",
+};
+const OVERALL_LABELS: Record<string, string> = {
+  strong: "strong", moderate: "moderate", weak: "weak", insufficient_information: "not enough information",
 };
 export const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
 const providerLabel = (p: string) => PROVIDER_LABELS[p as JobProvider] ?? p;
@@ -365,7 +369,8 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
         </ul>
       )}
       <p className="job-meta small muted">
-        Experience match (AI, optional): {EXPERIENCE_LABELS[j.experience_match.status]}
+        Experience fit (AI): {EXPERIENCE_LABELS[j.experience_match.status]}
+        {j.experience_match.overall_match && <> ({OVERALL_LABELS[j.experience_match.overall_match] ?? j.experience_match.overall_match})</>}
         {" · "}Source: {providerLabel(j.provider)}{employerSource ? " (employer job board)" : " (job feed)"}
         {j.duplicate_of_id && <span className="warn-text"> · Possible duplicate of a posting seen earlier</span>}
       </p>
@@ -448,7 +453,7 @@ function JobDetails({ id }: { id: string }) {
           <dt>Last seen</dt><dd>{formatTimestamp(d.last_seen_at)} <span className="muted">(not proof it's still open)</span></dd>
           <dt>Source</dt><dd>{providerLabel(d.provider)}</dd>
           <dt>Original posting</dt><dd>{posting ? <ExternalLink href={posting}>{posting}</ExternalLink> : "No link"}</dd>
-          <dt>Preference match</dt><dd>{RESULT_LABELS[d.filter_result]}<ul className="reasons">{d.filter_reasons.map((x) => <li key={x}>{x}</li>)}</ul></dd>
+          <dt>Preference fit</dt><dd>{RESULT_LABELS[d.filter_result]}<ul className="reasons">{d.filter_reasons.map((x) => <li key={x}>{x}</li>)}</ul></dd>
         </dl>
         <h5>Job description</h5>
         {/* Rendered as plain text: markup from external sources is never interpreted. */}
@@ -468,23 +473,24 @@ function JobDetails({ id }: { id: string }) {
         {r && r.technologies.length > 0 ? <ul className="chips">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul> : <p className="muted">None recognized in the description.</p>}
         <p className="muted small">Read directly from the posting text, without AI. Nothing is inferred.</p>
       </section>
-      <section aria-label="Experience match">
-        <h4>Experience match</h4>
+      <section aria-label="Experience fit">
+        <h4>Experience fit (AI)</h4>
         <p><strong>{EXPERIENCE_LABELS[em.status]}</strong></p>
-        {em.status === "not_evaluated" ? (
-          <p className="muted small">
-            Experience match compares the job's requirements with your resume using AI, and only runs when you ask.
-            {d.review_status === "saved" ? <> Run it from <Link to="/matching">AI matching</Link>.</> : " Save the job first, then run it from AI matching."}
-          </p>
-        ) : (
+        {em.overall_match && (
           <>
-            <p>Overall: {em.overall_match?.replaceAll("_", " ")}{em.evaluated_at && <span className="muted"> · {formatTimestamp(em.evaluated_at)}</span>}</p>
+            <p>Overall: {OVERALL_LABELS[em.overall_match] ?? em.overall_match}{em.evaluated_at && <span className="muted"> · {formatTimestamp(em.evaluated_at)}</span>}</p>
             {em.recommendation && <p className="small">{em.recommendation}</p>}
-            {em.status === "previously_evaluated" && <p className="muted small">Your profile changed after this evaluation.</p>}
-            <p className="small"><Link to="/matching">See the full assessment in AI matching</Link></p>
           </>
         )}
-        <p className="muted small">Preference match (above) uses only your search preferences; experience match uses only your resume. Neither uses company prestige.</p>
+        {(em.stale_reasons ?? []).length > 0 && <ul className="reasons">{em.stale_reasons!.map((x) => <li key={x}>{x}</li>)}</ul>}
+        {em.status === "not_evaluated" || em.status === "stale" || em.status === "historical" || em.status === "failed" ? (
+          d.review_status === "saved" && d.saved_job_id
+            ? <AssessFit jobId={d.saved_job_id} description={d.description} onDone={reload} rerun={em.status !== "not_evaluated"} />
+            : <p className="muted small">Save the job first to assess your experience fit.</p>
+        ) : null}
+        {em.match_id && <p className="small"><Link to="/matching">See the full assessment in AI matching</Link></p>}
+        <p className="muted small">Preference fit (above) uses only your search preferences. Experience fit compares the posting
+          with your latest My Profile using AI, only when you ask; it's a judgement, not a precise score. Neither uses company prestige.</p>
       </section>
     </div>
   );
@@ -616,5 +622,34 @@ function FiltersPanel({ onSaved }: { onSaved: () => void }) {
         </form>
       )}
     </details>
+  );
+}
+
+
+/** One explicit, rate-limited assessment of a saved job's experience fit (the same service as AI matching). */
+function AssessFit({ jobId, description, onDone, rerun }: { jobId: string; description: string | null; onDone: () => void; rerun: boolean }) {
+  const data = useData();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!description?.trim()) return <p className="muted small">The posting has no description to assess. Use AI matching and paste it.</p>;
+  async function assess() {
+    setBusy(true);
+    setError(null);
+    try {
+      await data.requestMatch({ job_id: jobId, job_description: description!.trim().slice(0, 30_000), force: false });
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="actions">
+      {error && <p className="error small" role="alert">{error}</p>}
+      <button type="button" className="btn btn-small" disabled={busy} onClick={() => void assess()}>
+        {busy ? "Assessing…" : rerun ? "Assess again with My Profile" : "Assess experience fit"}</button>
+      {description.trim().length > 30_000 && <span className="muted small">Only the first 30,000 characters of the description are sent.</span>}
+    </div>
   );
 }

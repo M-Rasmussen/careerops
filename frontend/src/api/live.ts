@@ -80,7 +80,7 @@ export const liveAdapter: DataAdapter = {
   },
   getAIStatus: () => json("/api/ai/status"),
   getProfile: () => json("/api/profile"),
-  saveProfile: (resume_text) => json("/api/profile", send("PUT", { resume_text })),
+  getMatchingProfile: () => json("/api/ai/matching-profile"),
   requestMatch: (payload) => json("/api/matches", send("POST", payload)),
   listMatches: (limit, offset) => json(`/api/matches?limit=${limit}&offset=${offset}`),
   updateJobSource: (id, payload) => json(`/api/discovery/sources/${encodeURIComponent(id)}`, send("PATCH", payload)),

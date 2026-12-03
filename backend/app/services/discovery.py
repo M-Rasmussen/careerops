@@ -18,9 +18,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from app.config import DiscoverySettingsEnv
+from app.agent.matching_profile import fingerprint
+from app.config import DiscoverySettingsEnv, get_ai_settings
 from app.models import (
-    CandidateProfile,
+    AgentRun,
     Company,
     DiscoveredJob,
     DiscoveryGeneration,
@@ -43,6 +44,7 @@ from app.schemas import (
     JobSourceUpdate,
     PostingLink,
 )
+from app.services import matching
 from app.services.aggregators import BudgetExceeded, fetch_himalayas, fetch_jsearch, jsearch_queries, query_key
 from app.services.companies import ConflictError, NotFoundError, Resolver, known_board, needs_verification, record_verification, touch_companies
 from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate
@@ -545,20 +547,35 @@ def summary(session: Session, q: JobQuery) -> dict[str, Any]:
 
 
 def _experience(session: Session, saved_job_ids: set[uuid.UUID]) -> dict[uuid.UUID, ExperienceMatch]:
-    """Latest saved AI assessment per saved job. "evaluation_available" if made after the current profile was
-    saved, else "previously_evaluated". Reads only; never starts an evaluation."""
+    """Experience fit per saved job: its latest AI assessment and whether it's current for today's My Profile (the
+    same rules as AI matching). Reads only; never starts an assessment."""
     if not saved_job_ids:
         return {}
-    profile = session.get(CandidateProfile, 1)
+    settings = get_ai_settings()
+    model = matching.configured_model(settings)
+    current_fp = fingerprint(matching.current_profile(session))
     out: dict[uuid.UUID, ExperienceMatch] = {}
     for m in session.scalars(select(JobMatch).where(JobMatch.job_id.in_(saved_job_ids)).order_by(JobMatch.created_at.desc())):
         if m.job_id not in out:
-            current = profile is not None and m.created_at >= profile.updated_at
+            state, reasons = matching.freshness(m, current_fp, model)
             out[m.job_id] = ExperienceMatch(
-                status="evaluation_available" if current else "previously_evaluated", match_id=m.id,
-                overall_match=m.overall_match, evaluated_at=m.created_at,
-                recommendation=(m.assessment or {}).get("recommendation"),
-            )
+                status=state, match_id=m.id, overall_match=m.overall_match, evaluated_at=m.created_at,
+                recommendation=(m.assessment or {}).get("recommendation"), stale_reasons=reasons)
+    # The latest attempt per job (newer than its latest assessment): in progress, or failed.
+    since = datetime.now(timezone.utc) - matching.running_window(settings)
+    seen: set[uuid.UUID] = set()
+    for run in session.scalars(select(AgentRun).where(AgentRun.kind == "job_match", AgentRun.job_id.in_(saved_job_ids))
+                               .order_by(AgentRun.started_at.desc())):
+        if run.job_id in seen:
+            continue
+        seen.add(run.job_id)
+        known = out.get(run.job_id, ExperienceMatch(status="not_evaluated"))
+        if known.evaluated_at is not None and run.started_at <= known.evaluated_at:
+            continue
+        if run.status == "running" and run.started_at >= since:
+            out[run.job_id] = known.model_copy(update={"status": "running"})
+        elif run.status == "failed":
+            out[run.job_id] = known.model_copy(update={"status": "failed"})
     return out
 
 

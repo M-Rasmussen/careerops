@@ -136,6 +136,25 @@ export interface JobMatch {
   job: Job;
   run: AgentRun;
   reused: boolean;
+  /** Stage 2D.8C (computed when read): "my_profile" = made from My Profile; absent/null = the old pasted profile. */
+  profile_source?: "my_profile" | null;
+  /** current: same My Profile, job, model and instructions; stale: one of them changed; historical: the old pasted profile. */
+  freshness?: "current" | "stale" | "historical";
+  stale_reasons?: string[];
+  /** Where each evidence quote comes from in the profile the assessment saw. */
+  evidence_sources?: EvidenceSource[];
+}
+
+export interface EvidenceSource {
+  quote: string;
+  kind: "professional" | "project" | "listed_skill" | "education" | "record";
+  ref: string | null; record_name: string | null; statement_id: string | null; client_or_context: string | null;
+}
+
+/** What AI matching reads from My Profile now (counts only). */
+export interface MatchingProfileSummary {
+  experience: number; projects: number; statements: number; skills: number; education: number; detailed_entries: number;
+  empty: boolean;
 }
 
 export interface MatchRequest {
@@ -240,12 +259,14 @@ export interface PostingLink {
   via: string;
 }
 
+/** Experience fit (AI), separate from preference fit. Read from saved assessments; never started by listing jobs. */
 export interface ExperienceMatch {
-  status: "not_evaluated" | "evaluation_available" | "previously_evaluated";
+  status: "not_evaluated" | "running" | "current" | "stale" | "historical" | "failed";
   match_id: string | null;
   overall_match: OverallMatch | null;
   evaluated_at: string | null;
   recommendation: string | null;
+  stale_reasons?: string[];
 }
 
 export interface DiscoveredJob {
@@ -919,9 +940,11 @@ export interface DataAdapter {
   deleteApplication(id: string): Promise<void>;
   exportApplications(filters: ApplicationFilters): Promise<{ blob: Blob; filename: string }>;
   getAIStatus(): Promise<AIStatus>;
+  /** The pasted profile used before My Profile (read-only history; the demo's recorded traces quote it). */
   getProfile(): Promise<CandidateProfile | null>;
   /** Explicit user save only; nothing else writes the profile. */
-  saveProfile(resumeText: string): Promise<CandidateProfile>;
+  /** What AI matching will read from My Profile (counts only). AI matching has no separate profile to maintain. */
+  getMatchingProfile(): Promise<MatchingProfileSummary>;
   /** Starts an AI analysis (may cost money in live mode); only call from a user action. */
   requestMatch(payload: MatchRequest): Promise<JobMatch>;
   listMatches(limit: number, offset: number): Promise<JobMatch[]>;

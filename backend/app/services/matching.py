@@ -1,4 +1,8 @@
-"""Candidate profile and AI job-match persistence/policy. Limits and reuse are deterministic code.
+"""AI job-match persistence/policy. Limits and reuse are deterministic code.
+
+The applicant side is My Profile (Stage 2D.8C): `profile_evidence.current_evidence` -> `matching_profile`, the same
+evidence resume generation uses, captured once per run under the shared profile lock. The old pasted candidate profile
+(`candidate_profiles`) is kept read-only for history; assessments made from it read as "historical".
 
 A match request runs in three phases so no DB connection is held while the model works:
 1. prepare  - one short transaction: validate, reuse check, rate limit, insert a 'running' run
@@ -11,16 +15,19 @@ import json
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.agent.matching_profile import Source, fingerprint, is_empty, locate, matching_profile, sources
 from app.agent.orchestrator import PROMPT_VERSION, SYSTEM_PROMPT, run_agent
-from app.agent.provider import ModelProvider
+from app.agent.provider import ModelProvider, build_provider
 from app.agent.tools import RunContext, job_snapshot, tool_specs
-from app.config import AISettings
+from app.config import AISettings, get_ai_settings
 from app.models import AgentRun, CandidateProfile, Job, JobMatch
-from app.schemas import MatchRequest, ProfileUpdate
+from app.schemas import MatchRequest
+from app.services.profile_evidence import current_evidence
 
 # Serializes the rate-limit check with the run insert across concurrent requests (transaction-scoped).
 RUN_LIMIT_LOCK = 4_041_001
@@ -38,6 +45,10 @@ class RateLimitedError(Exception):
     pass
 
 
+class AlreadyRunningError(Exception):
+    """An assessment of this job is in progress: one at a time per job."""
+
+
 class AgentFailedError(Exception):
     def __init__(self, run_id: uuid.UUID, error_type: str, error: str) -> None:
         super().__init__(error)
@@ -45,25 +56,18 @@ class AgentFailedError(Exception):
 
 
 def get_profile(session: Session) -> CandidateProfile | None:
+    """The pasted profile used before Stage 2D.8C: read-only history, never used for new assessments."""
     return session.get(CandidateProfile, 1)
 
 
-def save_profile(session: Session, data: ProfileUpdate) -> CandidateProfile:
-    """Only called from an explicit user request; the agent has no tool that writes the profile."""
-    profile = get_profile(session)
-    if profile is None:
-        profile = CandidateProfile(id=1, resume_text=data.resume_text)
-        session.add(profile)
-    else:
-        profile.resume_text = data.resume_text
-    session.commit()
-    session.refresh(profile)
-    return profile
+def current_profile(session: Session) -> dict[str, Any]:
+    """My Profile as the matching profile, now (shared profile lock: a concurrent edit is wholly in or out)."""
+    return matching_profile(current_evidence(session))
 
 
 def input_hash(ctx: RunContext, provider: ModelProvider, settings: AISettings) -> str:
     """Fingerprint of everything that can change the result: exactly what the model sees (prompt, tool
-    schemas, job snapshot, description, resume) plus which model/endpoint evaluates it."""
+    schemas, job snapshot, description, applicant profile) plus which model/endpoint evaluates it."""
     payload = {
         "version": PROMPT_VERSION,
         "system": SYSTEM_PROMPT,
@@ -73,7 +77,7 @@ def input_hash(ctx: RunContext, provider: ModelProvider, settings: AISettings) -
         "base_url": settings.base_url,
         "job": ctx.job,
         "job_description": ctx.job_description,
-        "resume": ctx.resume_text,
+        "profile": ctx.profile,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -86,10 +90,10 @@ def request_match(
         job = session.get(Job, data.job_id)
         if job is None:
             raise JobNotFoundError
-        profile = get_profile(session)
-        if profile is None:
+        profile = current_profile(session)
+        if is_empty(profile):
             raise ProfileMissingError
-        ctx = RunContext(job=job_snapshot(job), resume_text=profile.resume_text, job_description=data.job_description)
+        ctx = RunContext(job=job_snapshot(job), profile=profile, job_description=data.job_description)
         digest = input_hash(ctx, provider, settings)
         if not data.force:
             # Only successful runs produce matches; the status filter is a second guard.
@@ -103,6 +107,10 @@ def request_match(
             if existing is not None:
                 return existing, True
         session.execute(select(func.pg_advisory_xact_lock(RUN_LIMIT_LOCK)))
+        if session.scalar(select(AgentRun.id).where(
+                AgentRun.kind == "job_match", AgentRun.job_id == job.id, AgentRun.status == "running",
+                AgentRun.started_at >= datetime.now(timezone.utc) - running_window(settings)).limit(1)):
+            raise AlreadyRunningError
         since = datetime.now(timezone.utc) - timedelta(days=1)
         # Matching's own runs only: document-generation calls in the same ledger never use up the matching quota.
         recent = session.scalar(select(func.count()).select_from(AgentRun)
@@ -137,6 +145,11 @@ def request_match(
                 assessment=outcome.assessment.model_dump(mode="json"),
                 job_description=ctx.job_description,
                 input_hash=digest,
+                profile_source="my_profile",
+                profile_fingerprint=fingerprint(ctx.profile),
+                job_fingerprint=job_fingerprint(ctx.job, ctx.job_description),
+                profile_snapshot=ctx.profile,
+                prompt_version=PROMPT_VERSION,
             )
             session.add(match)
             session.flush()
@@ -155,3 +168,58 @@ def list_matches(session: Session, job_id: uuid.UUID | None, limit: int, offset:
 
 def get_match(session: Session, match_id: uuid.UUID) -> JobMatch | None:
     return session.get(JobMatch, match_id)
+
+
+def running_window(settings: AISettings) -> timedelta:
+    """How long a 'running' assessment can really be in progress (every step at its timeout, plus a minute). An older
+    'running' row is a crash leftover and no longer blocks a new request."""
+    return timedelta(seconds=settings.max_steps * settings.timeout_seconds + 60)
+
+
+# --- Staleness (read-only; nothing here changes an assessment) ---
+
+
+def job_fingerprint(job: dict[str, Any], description: str) -> str:
+    return hashlib.sha256(json.dumps({"job": job, "description": description}, sort_keys=True).encode()).hexdigest()
+
+
+def configured_model(settings: AISettings | None = None) -> tuple[str, str] | None:
+    """(provider, model) new assessments would use now; None when matching isn't configured."""
+    provider = build_provider(settings or get_ai_settings())
+    return (provider.name, provider.model) if provider else None
+
+
+def freshness(match: JobMatch, current_fp: str, model: tuple[str, str] | None) -> tuple[str, list[str]]:
+    """("current" | "stale" | "historical", reasons), from what the assessment recorded: the My Profile evidence, the
+    saved job and description, the instructions, and (when matching is configured) the model."""
+    if match.profile_source is None:
+        return "historical", ["Made from the pasted resume text used before My Profile."]
+    reasons = []
+    if match.profile_fingerprint != current_fp:
+        reasons.append("My Profile changed since this assessment.")
+    if match.job_fingerprint != job_fingerprint(job_snapshot(match.job), match.job_description):
+        reasons.append("The saved job changed since this assessment.")
+    if match.prompt_version != PROMPT_VERSION:
+        reasons.append("The matching instructions changed since this assessment.")
+    if model is not None and (match.run.provider, match.run.model) != model:
+        reasons.append("A different matching model is configured now.")
+    return ("stale" if reasons else "current"), reasons
+
+
+def evidence_sources(match: JobMatch) -> list[dict[str, Any]]:
+    """Where each evidence quote comes from in the profile the assessment saw (professional / project / skill ...)."""
+    if match.profile_snapshot is None:
+        return []
+    candidates = sources(match.profile_snapshot)
+    seen: dict[str, dict[str, Any]] = {}
+    for section in ("supported", "partial", "missing"):
+        for q in (match.assessment or {}).get(section, []):
+            for quote in q.get("evidence", []):
+                if quote not in seen and (src := locate(quote, candidates)) is not None:
+                    seen[quote] = {"quote": quote, **_source(src)}
+    return list(seen.values())
+
+
+def _source(s: Source) -> dict[str, Any]:
+    return {"kind": s.kind, "ref": s.ref, "record_name": s.record_name, "statement_id": s.statement_id,
+            "client_or_context": s.client_or_context}

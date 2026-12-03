@@ -203,7 +203,7 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
         website: c.verification_status === "verified" ? c.website : null } : null,
       posting_link: d.posting_url ? { url: d.posting_url, kind: ATS.includes(d.provider) ? "employer" : "aggregator", via: d.provider } : null,
       experience_match: m
-        ? { status: "evaluation_available", match_id: m.id, overall_match: m.overall_match, evaluated_at: m.created_at, recommendation: m.assessment.recommendation }
+        ? { status: "current", match_id: m.id, overall_match: m.overall_match, evaluated_at: m.created_at, recommendation: m.assessment.recommendation }
         : { status: "not_evaluated", match_id: null, overall_match: null, evaluated_at: null, recommendation: null },
     };
   };
