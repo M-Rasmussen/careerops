@@ -3,7 +3,7 @@ models: generate_resume -> metered_completion (allowlist, per-generation cap, mo
 
     python -m scripts.resume_benchmark plan <model-id>...            # worst-case cost of one run per scenario; no key,
                                                                     # no database, no model call (public price list only)
-    python -m scripts.resume_benchmark run <db> <model-id> [--scenarios A,B,C] [--repeat N]   # JSON lines on stdout
+    python -m scripts.resume_benchmark run <db> <model-id> [--scenarios A,B,C] [--repeat N] [--prompt resume-draft-v2]
     python -m scripts.resume_benchmark drop <db>                     # remove a careerops_bench_* database
 
 `run` uses only a careerops_bench_* scratch database (checked to be the database actually connected to, free of
@@ -27,7 +27,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.provider import ProviderError, build_generation_provider
-from app.agent.resume_draft import PROMPT_VERSION, build_messages, response_format
+from app.agent.resume_draft import PROMPT_VERSION, SYSTEM_PROMPTS, build_messages, response_format
 from app.agent.resume_facts import build_evidence
 from app.agent.pricing import PricingUnavailableError
 from app.config import get_generation_settings, get_settings
@@ -127,7 +127,8 @@ def benchmark_settings():
     return dataclasses.replace(settings, monthly_budget_usd=min(settings.monthly_budget_usd, BENCHMARK_BUDGET_USD))
 
 
-def plan(models: list[str], settings: Any = None, catalog: Any = None) -> list[dict[str, Any]]:
+def plan(models: list[str], settings: Any = None, catalog: Any = None,
+         prompt_version: str = PROMPT_VERSION) -> list[dict[str, Any]]:
     """Worst-case reservation per scenario, computed exactly as a real call would reserve it."""
     settings, rows = settings or benchmark_settings(), []
     for model_id in models:
@@ -140,7 +141,7 @@ def plan(models: list[str], settings: Any = None, catalog: Any = None) -> list[d
         price = (catalog or ai_usage.default_catalog()).price(model.model)
         for name, (data, job) in SCENARIOS.items():
             messages = build_messages(build_evidence(ApplicantSnapshot.model_validate(data)), job.company, job.title,
-                                      job.description)
+                                      job.description, prompt_version)
             cost = ai_usage.worst_case(price, messages, response_format(), settings)
             rows.append({"model": model_id, "scenario": name, "worst_case_usd": str(cost),
                          "within_cap": cost <= settings.max_cost_per_generation_usd,
@@ -170,18 +171,18 @@ class Timed:
 
 
 def run_one(factory: Any, settings: Any, model_id: str, scenario: str, repeat: int, provider: Any = None,
-            catalog: Any = None) -> dict[str, Any]:
+            catalog: Any = None, prompt_version: str = PROMPT_VERSION) -> dict[str, Any]:
     data, job = SCENARIOS[scenario]
     model = settings.find(model_id)
     if model is None:
         raise SystemExit(f"{model_id} isn't in GENERATION_MODELS.")
     timed = Timed(provider or build_generation_provider(settings, model))
     operation = uuid.uuid4()
-    out: dict[str, Any] = {"model": model_id, "prompt_version": PROMPT_VERSION, "scenario": scenario, "repeat": repeat,
+    out: dict[str, Any] = {"model": model_id, "prompt_version": prompt_version, "scenario": scenario, "repeat": repeat,
                            "max_output_tokens": settings.max_output_tokens}
     try:
         result = generate_resume(factory, settings, model_id, ApplicantSnapshot.model_validate(data), job,
-                                 operation_id=operation, provider=timed, catalog=catalog)
+                                 operation_id=operation, provider=timed, catalog=catalog, prompt_version=prompt_version)
         out |= {"ok": True, "resume": result.resume.model_dump(mode="json"),
                 "issues": [i.model_dump() for i in result.report.issues],
                 "facts": {k: v.text for k, v in result.evidence.facts.items()}}
@@ -259,11 +260,13 @@ def main() -> None:
     sub = parser.add_subparsers(dest="mode", required=True)
     p_plan = sub.add_parser("plan")
     p_plan.add_argument("models", nargs="+")
+    p_plan.add_argument("--prompt", choices=sorted(SYSTEM_PROMPTS), default=PROMPT_VERSION)
     p_run = sub.add_parser("run")
     p_run.add_argument("db")
     p_run.add_argument("model")
     p_run.add_argument("--scenarios", default="A,B,C")
     p_run.add_argument("--repeat", type=int, default=1)
+    p_run.add_argument("--prompt", choices=sorted(SYSTEM_PROMPTS), default=PROMPT_VERSION)
     sub.add_parser("drop").add_argument("db")
     args = parser.parse_args()
 
@@ -273,7 +276,7 @@ def main() -> None:
         return
 
     if args.mode == "plan":
-        rows = plan(args.models)
+        rows = plan(args.models, prompt_version=args.prompt)
         for row in rows:
             print(json.dumps(row))
         total = sum(Decimal(r["worst_case_usd"]) for r in rows)
@@ -285,7 +288,7 @@ def main() -> None:
     factory, settings = _factory(args.db), benchmark_settings()
     for repeat in range(1, args.repeat + 1):
         for scenario in scenarios:
-            row = run_one(factory, settings, args.model, scenario, repeat)
+            row = run_one(factory, settings, args.model, scenario, repeat, prompt_version=args.prompt)
             print(json.dumps(row), flush=True)
             print(f"{args.model} {scenario}#{repeat}: {'ok' if row['ok'] else row['error']} in {row['seconds']} s, "
                   f"reported ${','.join(row['reported_cost_usd']) or '-'}", file=sys.stderr)

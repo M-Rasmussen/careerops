@@ -64,13 +64,15 @@ def generate_resume(
     factory: Callable[[], Session], settings: GenerationSettings, model_id: str, snapshot: ApplicantSnapshot,
     job: JobPosting, *, operation_id: uuid.UUID | None = None, catalog: pricing.PriceCatalog | None = None,
     provider: ModelProvider | None = None, now: datetime | None = None,
+    prompt_version: str = PROMPT_VERSION,
 ) -> ResumeGeneration:
     """One structured completion with an allowlisted model, within the budget (ai_usage.metered_completion: no DB
     connection during the call, no retry, no fallback). Raises GenerationInputError, ai_usage.UsageError,
     pricing.PricingUnavailableError or ProviderError (malformed / truncated output: "invalid_response" / "truncated").
     A result with blocking issues is returned, not hidden: the caller decides what the user sees."""
     return generate_from_evidence(factory, settings, model_id, require_evidence(build_evidence(snapshot)), job,
-                                  operation_id=operation_id, catalog=catalog, provider=provider, now=now)
+                                  operation_id=operation_id, catalog=catalog, provider=provider, now=now,
+                                  prompt_version=prompt_version)
 
 
 def require_evidence(evidence: ResumeEvidence) -> ResumeEvidence:
@@ -84,13 +86,15 @@ def generate_from_evidence(
     factory: Callable[[], Session], settings: GenerationSettings, model_id: str, evidence: ResumeEvidence,
     job: JobPosting, *, operation_id: uuid.UUID | None = None, catalog: pricing.PriceCatalog | None = None,
     provider: ModelProvider | None = None, now: datetime | None = None,
+    prompt_version: str = PROMPT_VERSION,
 ) -> ResumeGeneration:
     """generate_resume from already-built evidence (a stored draft generates from the evidence it recorded)."""
     result = ai_usage.metered_completion(
-        factory, settings, model_id, build_messages(evidence, job.company, job.title, job.description), kind=KIND,
+        factory, settings, model_id, build_messages(evidence, job.company, job.title, job.description, prompt_version), kind=KIND,
         response_format=response_format(), operation_id=operation_id or uuid.uuid4(), job_id=job.id, catalog=catalog,
         provider=provider, now=now, validate=ResumeDraftOutput.model_validate,
     )
     output: ResumeDraftOutput = result.data
-    return ResumeGeneration(resume=assemble(evidence, output), output=output, report=check(evidence, output), evidence=evidence,
-                            run_id=result.run_id, model_id=model_id)
+    return ResumeGeneration(resume=assemble(evidence, output, prompt_version=prompt_version), output=output,
+                            report=check(evidence, output), evidence=evidence, run_id=result.run_id, model_id=model_id,
+                            prompt_version=prompt_version)

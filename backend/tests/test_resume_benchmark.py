@@ -103,7 +103,7 @@ def test_a_run_records_model_prompt_version_cost_and_findings(factory: Callable[
         "projects": [], "skills": ["Java"], "education": ["E1"], "omitted": [], "gaps": []}
     answered = ModelReply(**{**vars(reply(good, cost="0.0042")), "served_by": "Anthropic"})
     row = bench.run_one(factory, SETTINGS, CHEAP.id, "C", 1, ScriptedProvider([answered]), FakeCatalog())
-    assert row["ok"] and row["model"] == CHEAP.id and row["prompt_version"] == "resume-draft-v2"
+    assert row["ok"] and row["model"] == CHEAP.id and row["prompt_version"] == "resume-draft-v3"
     assert row["served_by"] == "Anthropic" and (row["input_tokens"], row["output_tokens"]) == (900, 300)
     assert row["cost_status"] == ["reported"] and row["reported_cost_usd"] == ["0.004200"]
     assert not [i for i in row["issues"] if i["severity"] == "blocking"] and row["raw_tail"] is None
@@ -120,3 +120,12 @@ def test_the_serving_provider_is_read_from_the_response() -> None:
             "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.0001}}
     assert parse_chat_completion(json.dumps(body).encode()).served_by == "Google"
     assert parse_chat_completion(json.dumps({**body, "provider": {"x": 1}}).encode()).served_by is None
+
+
+def test_an_earlier_prompt_version_can_be_benchmarked(factory: Callable[[], Session]) -> None:  # noqa: F811
+    from app.agent.resume_draft import SYSTEM_PROMPTS
+    provider = ScriptedProvider([reply('{"oops": 1}')])  # the content doesn't matter here: what was sent and recorded
+    row = bench.run_one(factory, SETTINGS, CHEAP.id, "A", 1, provider, FakeCatalog(), prompt_version="resume-draft-v2")
+    assert row["prompt_version"] == "resume-draft-v2" and not row["ok"] and row["error"] == "invalid_response"
+    assert provider.calls[0][0]["content"] == SYSTEM_PROMPTS["resume-draft-v2"]
+    assert [r["scenario"] for r in bench.plan([CHEAP.id], SETTINGS, FakeCatalog(), "resume-draft-v2")] == ["A", "B", "C"]

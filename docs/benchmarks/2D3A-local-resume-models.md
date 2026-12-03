@@ -138,6 +138,30 @@ providers (Anthropic, Google Vertex, Azure, Amazon Bedrock) of the same model. B
    locally with `sed -i '/^OPENROUTER_API_KEY=/d' .env`, and drop the scratch database with
    `docker compose run --rm --no-deps -T --entrypoint python api -m scripts.resume_benchmark drop "$DB"`.
 
+### Round 1 results (prompt v2, one run per scenario, 2026-12-03)
+
+| | Haiku 5.5 | Sonnet 5.5 |
+|---|---|---|
+| Valid structured output | 3/3 | 3/3 |
+| Blocking findings | 0 | 1 (a "team of 4" from the project's own role: a validator false positive, fixed in 2D.3C) |
+| Unsupported statements (manual review) | 0 | 0 (two mild generalizations) |
+| Latency | 6.7–11.3 s | 3.6–5.2 s |
+| Output tokens | 1,495–2,118 (default hidden reasoning) | 587–742 |
+| Reported cost | $0.0036 total | $0.0365 total |
+
+Served by Anthropic, Azure and Google Vertex (all with `data_collection: deny`). Both models resisted the scenario C
+injection and listed its demands as gaps. Both copied source facts almost verbatim, even terse ones, and both omitted the
+relevant Open Rate Limiter project in A: v2's faithfulness rules discourage tailoring and say projects "may be left out
+more freely". Total benchmark spend: $0.040111.
+
+### Prompt v3 (Stage 2D.3C)
+
+`resume-draft-v3` (now the default; v2 kept unchanged in `SYSTEM_PROMPTS` and selectable with `--prompt
+resume-draft-v2`) explicitly permits reordering by relevance, paraphrasing without changing meaning, combining facts of
+the same record (citing each), turning terse notes into professional bullets, considering every project, and
+synthesized summaries; it keeps every v2 hard limit and adds worked acceptable/unacceptable examples. Output schema
+unchanged. Gap notes are one short sentence (the Qwen3 4B v2 loop was in a gap note; untested locally).
+
 Review each draft for: schema compliance; blocking findings; unsupported claims the checks miss; metrics kept with
 their meaning; leadership/outcome inflation; project vs employer technology attribution; employment omissions; summary
 quality; clarity and naturalness; latency; input/output tokens; reported cost. Compare with 8B v2 above. No blocking

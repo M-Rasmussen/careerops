@@ -291,7 +291,8 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
     return {
         **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,
         "snapshot_version": draft.snapshot_version, "evidence": draft.evidence, "generated": generated,
-        "content": content, "resume": assemble(evidence, content, original=generated) if content else None,
+        "content": content,
+        "resume": assemble(evidence, content, original=generated, prompt_version=draft.prompt_version) if content else None,
         "report": report,
         "usage": None if run is None else {
             "provider": run.provider, "model": run.model, "status": run.status, "cost_status": run.cost_status,

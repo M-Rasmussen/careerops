@@ -473,9 +473,8 @@ def test_a_faithful_plural_is_not_blocked_but_an_unsupported_one_still_is() -> N
 
 def test_the_prompt_states_the_structural_and_faithfulness_rules() -> None:
     """A contract on the instructions only: the checks above, not the prompt, are what catch a model that ignores them."""
-    from app.agent.resume_draft import PROMPT_VERSION, SYSTEM_PROMPT
-    prompt = " ".join(SYSTEM_PROMPT.split())
-    assert PROMPT_VERSION == "resume-draft-v2"
+    from app.agent.resume_draft import SYSTEM_PROMPTS
+    prompt = " ".join(SYSTEM_PROMPTS["resume-draft-v2"].split())  # v2 stays available for comparisons
     for rule in ("Each record appears AT MOST ONCE",
                  'Fact ids and refs go ONLY in the "facts", "ref", "education" and "omitted" fields',
                  "never write them in any \"text\"",
