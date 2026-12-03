@@ -805,11 +805,21 @@ export interface DocumentDraft extends DocumentDraftSummary {
   generated: ResumeDraftContent | null;
   content: ResumeDraftContent | null;
   report: { issues: DraftIssue[] } | null;
+  /** Approved revisions of this draft (newest first). An approval is frozen: later edits never change it. */
+  approvals: DraftApproval[];
   usage: {
     provider: string; model: string; status: string; cost_status: string;
     estimated_cost_usd: string | null; reported_cost_usd: string | null;
     input_tokens: number | null; output_tokens: number | null;
   } | null;
+}
+export interface DraftApproval {
+  id: string;
+  draft_id: string;
+  draft_version: number; // the exact revision approved
+  approved_at: string;
+  warnings: number; // acknowledged at approval (blocking findings are never approved)
+  warnings_acknowledged: boolean;
 }
 export interface GenerationStatus {
   cloud_configured: boolean;
@@ -919,6 +929,9 @@ export interface DataAdapter {
   /** Saves edited text; the server re-runs the checks. A stale `version` is refused (409), never overwritten. */
   updateDocumentDraft(applicationId: string, draftId: string, version: number, content: ResumeDraftContent): Promise<DocumentDraft>;
   discardDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
+  /** Freezes the reviewed revision `version` (409 if it changed since; 422 with blocking findings or unacknowledged
+   * warnings). Never creates or selects a document and never calls a model. */
+  approveDocumentDraft(applicationId: string, draftId: string, version: number, acknowledgeWarnings: boolean): Promise<DraftApproval>;
   /** Applies only the confirmed selections, all or nothing. */
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */

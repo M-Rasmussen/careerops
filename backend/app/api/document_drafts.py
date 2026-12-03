@@ -4,10 +4,11 @@ the localhost / CSRF protections of every other route. No secrets, contact detai
 
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.agent import pricing
@@ -23,6 +24,37 @@ from app.services.resume_generation import GenerationInputError
 router = APIRouter(prefix="/api/applications/{application_id}/document-drafts", tags=["document drafts"])
 
 
+class ApprovalSummary(BaseModel):
+    id: uuid.UUID
+    draft_id: uuid.UUID
+    draft_version: int  # the exact revision approved
+    approved_at: datetime
+    warnings: int  # warnings present (and acknowledged) at approval; blocking findings are never approved
+    warnings_acknowledged: bool
+
+
+class ApprovalRead(ApprovalSummary):
+    """The frozen record (immutable): what a later rendering uses, never the editable draft or My Profile."""
+
+    application_id: uuid.UUID
+    model_id: str
+    prompt_version: str
+    snapshot_version: int
+    applicant_info_version: int
+    content: ResumeDraftOutput
+    evidence: dict[str, Any]
+    resume: GeneratedResume
+    contact: dict[str, Any]
+    report: ValidationReport
+
+
+class DocumentDraftApprove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int  # the revision the user reviewed; any other current version is refused (409)
+    acknowledge_warnings: bool = False
+
+
 class DocumentDraftRead(DocumentDraftSummary):
     version: int
     editable: bool  # ready, and the application is still being prepared
@@ -34,6 +66,7 @@ class DocumentDraftRead(DocumentDraftSummary):
     resume: GeneratedResume | None  # `content` under the snapshot's employers, titles, dates and schools
     report: ValidationReport | None  # checks of `content`: blocking findings and warnings
     usage: DraftUsage | None
+    approvals: list[ApprovalSummary]  # newest revision first
 
 
 class DocumentDraftUpdate(BaseModel):
@@ -57,7 +90,8 @@ def _errors(fn: Callable[[], Any]) -> Any:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft or application not found") from None
     except service.DraftConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
-    except (service.DraftEditError, ai_usage.ModelNotAllowedError, GenerationInputError) as exc:
+    except (service.DraftEditError, service.ApprovalRefusedError, ai_usage.ModelNotAllowedError,
+            GenerationInputError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
 
 
@@ -104,3 +138,29 @@ def edit_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: Document
 @router.post("/{draft_id}/discard", response_model=DocumentDraftRead)
 def discard_draft(application_id: uuid.UUID, draft_id: uuid.UUID, session: Session = Depends(get_db)) -> DocumentDraftRead:
     return _read(session, _errors(lambda: service.discard(session, application_id, draft_id)), editable=False)
+
+
+@router.post("/{draft_id}/approve", response_model=ApprovalRead, status_code=status.HTTP_201_CREATED)
+def approve_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: DocumentDraftApprove, response: Response,
+                  session: Session = Depends(get_db)) -> ApprovalRead:
+    """201: the reviewed revision is now approved (frozen). 200: that exact revision was already approved (the same
+    approval). 409: not ready, not the current revision, or the application is submitted. 422: blocking findings, or
+    warnings not acknowledged. No model call; documents and selections are never touched."""
+    done = _errors(lambda: service.approve(session, application_id, draft_id, payload.version, payload.acknowledge_warnings))
+    if not done.created:
+        response.status_code = status.HTTP_200_OK
+    return ApprovalRead.model_validate(_approval(done.approval))
+
+
+@router.get("/{draft_id}/approvals/{approval_id}", response_model=ApprovalRead)
+def get_approval(application_id: uuid.UUID, draft_id: uuid.UUID, approval_id: uuid.UUID,
+                 session: Session = Depends(get_db)) -> ApprovalRead:
+    return ApprovalRead.model_validate(_approval(_errors(lambda: service.get_approval(session, application_id, draft_id,
+                                                                                         approval_id))))
+
+
+def _approval(a: Any) -> dict[str, Any]:
+    return {**service.approval_summary(a), "application_id": a.application_id, "model_id": a.model_id,
+            "prompt_version": a.prompt_version, "snapshot_version": a.snapshot_version,
+            "applicant_info_version": a.applicant_info_version, "content": a.content, "evidence": a.evidence,
+            "resume": a.resume, "contact": a.contact, "report": a.report}

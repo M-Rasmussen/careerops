@@ -46,6 +46,7 @@ function makeDraft(over: Partial<DocumentDraft> = {}): DocumentDraft {
       { severity: "blocking", code: "unknown_fact", location: "projects[0].bullets[0]", message: "Cites P1.9, which don't exist." },
       { severity: "warning", code: "experience_omitted", location: "X2", message: "Employment at Brightfield Analytics is left out." },
     ] },
+    approvals: [],
     usage: { provider: "ollama", model: "qwen3:8b", status: "succeeded", cost_status: "none", estimated_cost_usd: null,
       reported_cost_usd: null, input_tokens: 1400, output_tokens: 600 },
     ...over,
@@ -76,6 +77,20 @@ function adapterWith(drafts: DocumentDraft[], over: Partial<DataAdapter> = {}) {
       const saved = { ...d, version: d.version + 1, content, report: { issues: [] } };
       store.set(id, saved);
       return saved;
+    },
+    approveDocumentDraft: async (_a, id, version, ack) => {
+      const d = store.get(id)!;
+      if (d.status !== "ready" || d.version !== version) {
+        throw new ApiError(409, "This draft changed after you reviewed it (for example in another tab). Reload it and review it again before approving.");
+      }
+      const issues = d.report?.issues ?? [];
+      if (issues.some((i) => i.severity === "blocking")) throw new ApiError(422, "This draft has blocking findings.");
+      const warnings = issues.filter((i) => i.severity === "warning").length;
+      if (warnings && !ack) throw new ApiError(422, "Confirm you've reviewed the warnings.");
+      const approval = { id: `approval-${version}`, draft_id: id, draft_version: version, approved_at: "2026-12-03T09:00:00Z",
+        warnings, warnings_acknowledged: warnings > 0 };
+      store.set(id, { ...d, approvals: [approval, ...d.approvals] });
+      return approval;
     },
     discardDocumentDraft: async (_a, id) => {
       const saved = { ...store.get(id)!, status: "discarded" as const, editable: false };
@@ -210,7 +225,7 @@ describe("Resume draft review", () => {
       expect(adapter[call]).not.toHaveBeenCalled();
     }
     expect(appId).toBeTruthy();
-    expect(within(section()).queryByRole("button", { name: /Approve|Save to Documents|Download/ })).not.toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: /Save to Documents|Download|PDF|DOCX/ })).not.toBeInTheDocument();
   });
 
   it("refuses empty text before calling the server", async () => {
@@ -313,5 +328,120 @@ describe("live draft endpoints", () => {
     const [url, init] = (fetch.mock.calls as unknown as [string, RequestInit][])[0];
     expect(url).toBe("/api/applications/a1/document-drafts");
     expect(JSON.parse(init.body as string)).toEqual({ model: "ollama:qwen3:8b", idempotency_key: "key-1" });
+  });
+});
+
+const CLEAN = { issues: [] };
+const approvalPanel = () => within(section()).getByRole("region", { name: "Approval" });
+
+describe("Approving a reviewed revision", () => {
+  it("freezes the saved revision after confirmation and labels it, without creating or selecting a document", async () => {
+    const adapter = adapterWith([makeDraft({ report: CLEAN })]);
+    const appId = await open(adapter);
+    const button = await within(section()).findByRole("button", { name: "Approve revision 1" });
+    expect(within(approvalPanel()).getByText(/doesn't create a document or select anything/)).toBeInTheDocument();
+    await userEvent.click(button);
+    expect(confirm.mock.calls.at(-1)![0]).toMatch(/Approve revision 1\? This freezes exactly the saved text/);
+    expect(adapter.approveDocumentDraft).toHaveBeenCalledWith(appId, "draft-1", 1, false);
+    expect(await within(approvalPanel()).findByText(/Revision 1 was approved on/)).toBeInTheDocument();
+    expect(within(approvalPanel()).getByText(/It isn't a PDF or DOCX yet, and it isn't selected for this application/)).toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: /Approve revision/ })).not.toBeInTheDocument();
+    for (const call of ["selectApplicationDocument", "copyApplicationDocument", "uploadDocument", "uploadDocumentVersion",
+      "createDocumentDraft"] as const) {
+      expect(adapter[call]).not.toHaveBeenCalled(); // no document, selection or model call
+    }
+  });
+
+  it("asks first and does nothing if the user declines", async () => {
+    confirm.mockReturnValue(false);
+    const adapter = adapterWith([makeDraft({ report: CLEAN })]);
+    await open(adapter);
+    await userEvent.click(await within(section()).findByRole("button", { name: "Approve revision 1" }));
+    expect(adapter.approveDocumentDraft).not.toHaveBeenCalled();
+  });
+
+  it("can't approve while blocking findings remain", async () => {
+    await open(adapterWith([makeDraft()])); // one blocking finding
+    expect(await within(section()).findByRole("button", { name: "Approve revision 1" })).toBeDisabled();
+    expect(within(approvalPanel()).getByText(/Resolve the blocking findings/)).toBeInTheDocument();
+  });
+
+  it("needs the warnings acknowledged, and sends the acknowledgement", async () => {
+    const warning = { severity: "warning" as const, code: "experience_omitted", location: "X2", message: "Brightfield is left out." };
+    const adapter = adapterWith([makeDraft({ report: { issues: [warning] } })]);
+    const appId = await open(adapter);
+    const button = await within(section()).findByRole("button", { name: "Approve revision 1" });
+    expect(button).toBeDisabled();
+    await userEvent.click(within(approvalPanel()).getByLabelText("I've reviewed the 1 warning above"));
+    await userEvent.click(button);
+    expect(adapter.approveDocumentDraft).toHaveBeenCalledWith(appId, "draft-1", 1, true);
+    expect(await within(approvalPanel()).findByText(/\(1 acknowledged warning\)/)).toBeInTheDocument();
+  });
+
+  it("requires unsaved edits to be saved first, then approves the new revision", async () => {
+    const adapter = adapterWith([makeDraft({ report: CLEAN })]);
+    const appId = await open(adapter);
+    await userEvent.type(await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms"), "!");
+    expect(within(section()).getByRole("button", { name: "Approve revision 1" })).toBeDisabled();
+    expect(within(approvalPanel()).getByText(/Save your changes before approving/)).toBeInTheDocument();
+    await userEvent.click(within(section()).getByRole("button", { name: "Save changes" }));
+    const next = await within(section()).findByRole("button", { name: "Approve revision 2" });
+    await userEvent.click(next);
+    expect(adapter.approveDocumentDraft).toHaveBeenCalledWith(appId, "draft-1", 2, false);
+  });
+
+  it("reports a changed draft and offers a reload instead of approving other content", async () => {
+    const adapter = adapterWith([makeDraft({ report: CLEAN })]);
+    const appId = await open(adapter);
+    const button = await within(section()).findByRole("button", { name: "Approve revision 1" });
+    await adapter.updateDocumentDraft(appId, "draft-1", 1, CONTENT); // edited in another tab: now version 2
+    await userEvent.click(button);
+    expect(await within(approvalPanel()).findByText(/Not approved: This draft changed after you reviewed it/)).toBeInTheDocument();
+    await userEvent.click(within(approvalPanel()).getByRole("button", { name: "Reload latest draft" }));
+    expect(await within(section()).findByRole("button", { name: "Approve revision 2" })).toBeInTheDocument();
+  });
+
+  it("keeps earlier approvals listed when a later revision is edited", async () => {
+    const approved = { id: "a1", draft_id: "draft-1", draft_version: 1, approved_at: "2026-12-02T09:00:00Z", warnings: 0,
+      warnings_acknowledged: false };
+    await open(adapterWith([makeDraft({ report: CLEAN, version: 2, approvals: [approved] })]));
+    expect(await within(section()).findByRole("button", { name: "Approve revision 2" })).toBeEnabled();
+    expect(within(approvalPanel()).getByText(/Earlier approved revisions: 1 \(/)).toBeInTheDocument();
+  });
+
+  it("shows a submitted application's approval read-only", async () => {
+    const approved = { id: "a1", draft_id: "draft-1", draft_version: 1, approved_at: "2026-12-02T09:00:00Z", warnings: 0,
+      warnings_acknowledged: false };
+    await open(adapterWith([makeDraft({ editable: false, report: CLEAN, approvals: [approved] })]), true);
+    expect(await within(section()).findByText(/Revision 1 was approved on/)).toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: /Approve/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("Unsaved draft edits", () => {
+  it("asks before an in-app link discards them, stays on request, and leaves when confirmed", async () => {
+    await open(adapterWith([makeDraft()]));
+    await userEvent.type(await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms"), " overall");
+    confirm.mockReturnValueOnce(false);
+    await userEvent.click(screen.getByRole("link", { name: "Saved jobs" }));
+    expect(confirm.mock.calls.at(-1)![0]).toMatch(/unsaved changes on this resume draft/);
+    expect(window.location.pathname).toMatch(/^\/applications\/drafts\//);
+    expect(within(section()).getByDisplayValue("Cut p95 latency from 800 ms to 120 ms overall")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Saved jobs" }));
+    expect(window.location.pathname).toBe("/jobs");
+  });
+
+  it("keeps them after a failed save, still guarded", async () => {
+    const adapter = adapterWith([makeDraft()], {
+      updateDocumentDraft: async () => { throw new ApiError(409, "This draft was changed elsewhere."); },
+    });
+    await open(adapter);
+    await userEvent.type(await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms"), "!");
+    await userEvent.click(within(section()).getByRole("button", { name: "Save changes" }));
+    await within(section()).findByText(/Your edits are still here/);
+    confirm.mockReturnValueOnce(false);
+    await userEvent.click(screen.getByRole("link", { name: "Saved jobs" }));
+    expect(confirm).toHaveBeenCalled();
+    expect(within(section()).getByDisplayValue("Cut p95 latency from 800 ms to 120 ms!")).toBeInTheDocument();
   });
 });

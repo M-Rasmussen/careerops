@@ -896,3 +896,37 @@ class DocumentDraft(Base):
         Index("uq_document_drafts_one_generating", "application_id", unique=True,
               postgresql_where=text("status = 'generating'")),
     )
+
+
+class DocumentDraftApproval(Base):
+    """An explicit approval of one exact draft revision (Stage 2D.4B): a frozen, self-contained copy of what was
+    approved, so a later rendering never depends on the editable draft, My Profile, the application's (still editable)
+    applicant information or a model call. `content` is the approved draft content, `evidence` the facts it was checked
+    against, `resume` the content placed under those records' employers/titles/dates/schools, `contact` the résumé
+    header fields from the application's applicant information at approval, `report` the checks re-run at approval.
+    Insert-only: any UPDATE is refused (trigger). One approval per draft revision (unique), so a repeated request returns
+    the same approval. Rows go only with their application/draft (CASCADE), i.e. when a Preparing draft is deleted."""
+
+    __tablename__ = "document_draft_approvals"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"))
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_drafts.id", ondelete="CASCADE"))
+    draft_version: Mapped[int] = mapped_column(Integer)
+    model_id: Mapped[str] = mapped_column(String(220))
+    prompt_version: Mapped[str] = mapped_column(String(40))
+    snapshot_version: Mapped[int] = mapped_column(Integer)  # applicant information version the draft was generated from
+    applicant_info_version: Mapped[int] = mapped_column(Integer)  # ...and the version `contact` was copied from
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    resume: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    contact: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    report: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    warnings_acknowledged: Mapped[bool] = mapped_column(Boolean)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("draft_version >= 1", name="ck_document_draft_approvals_version"),
+        UniqueConstraint("draft_id", "draft_version", name="uq_document_draft_approvals_revision"),
+        Index("ix_document_draft_approvals_application", "application_id"),
+    )

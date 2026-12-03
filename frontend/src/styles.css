@@ -324,3 +324,4 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .error-text { color: var(--danger); }
 .evidence-list { list-style: none; padding: 0; margin: 0.3rem 0; display: grid; gap: 0.4rem; font-size: 0.85rem; }
 .draft-actions { flex-wrap: wrap; align-items: center; margin-top: 1rem; }
+.draft-approval { margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 0.75rem; display: grid; gap: 0.5rem; justify-items: start; }

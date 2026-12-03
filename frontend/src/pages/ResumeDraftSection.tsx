@@ -3,6 +3,7 @@ import { useData } from "../api/context";
 import { ApiError } from "../api/errors";
 import { useAsync } from "../hooks/useAsync";
 import { ErrorBox, Loading } from "../components/ui";
+import { useUnsavedWarning } from "../components/ProfileSections";
 import { formatTimestamp } from "../dates";
 import type {
   CitedText, DocumentDraft, DocumentDraftSummary, DraftEvidence, DraftIssue, EvidenceRecord, GenerationStatus,
@@ -176,12 +177,7 @@ function DraftView({ applicationId, preparing, summary, onChanged }: {
   }, [draft, loaded.reload, onChanged]);
 
   const dirty = useMemo(() => Object.entries(edits).some(([at, t]) => t !== textAt(draft?.content ?? null, at)), [edits, draft]);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault(); // the browser asks before leaving with unsaved edits
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  useUnsavedWarning(dirty, "this resume draft"); // in-app links and closing/reloading the tab ask first
 
   if (!draft) {
     return loaded.error ? <ErrorBox message={`Couldn't load this draft: ${loaded.error}`} onRetry={loaded.reload} /> : <Loading what="draft" />;
@@ -276,7 +272,89 @@ function DraftView({ applicationId, preparing, summary, onChanged }: {
         )}
         {canDiscard && <button type="button" className="btn btn-danger" onClick={() => void discard()}>Discard draft</button>}
       </div>
+
+      {(draft.status === "ready" || draft.approvals.length > 0) && (
+        <ApprovalPanel applicationId={applicationId} draft={draft} dirty={dirty} onApproved={reloadLatest} />
+      )}
     </div>
+  );
+}
+
+/** Approval freezes the exact saved revision the user reviewed (the server refuses if it changed since, if blocking
+ * findings remain, or if warnings weren't acknowledged). It isn't a PDF/DOCX and doesn't select anything. */
+function ApprovalPanel({ applicationId, draft, dirty, onApproved }: {
+  applicationId: string; draft: DocumentDraft; dirty: boolean; onApproved: () => void;
+}) {
+  const data = useData();
+  const [ack, setAck] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; conflict?: boolean; message: string } | null>(null);
+  const issues = draft.report?.issues ?? [];
+  const blocking = issues.filter((i) => i.severity === "blocking").length;
+  const warnings = issues.length - blocking;
+  const current = draft.approvals.find((a) => a.draft_version === draft.version);
+  const earlier = draft.approvals.filter((a) => a !== current);
+  const can = draft.editable && !current && !dirty && blocking === 0 && (warnings === 0 || ack);
+
+  const approve = async () => {
+    if (!window.confirm(`Approve revision ${draft.version}? This freezes exactly the saved text shown here, with its evidence ` +
+      "and checks. Later edits make a new revision and never change this approval. It doesn't create a PDF or DOCX and " +
+      "doesn't select anything for this application.")) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const approval = await data.approveDocumentDraft(applicationId, draft.id, draft.version, warnings > 0 && ack);
+      setResult({ ok: true, message: `Approved revision ${approval.draft_version}.` });
+      onApproved(); // reloads the draft, which now lists the approval
+    } catch (e) {
+      const conflict = e instanceof ApiError && e.status === 409;
+      setResult({ ok: false, conflict, message: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="draft-approval" aria-label="Approval">
+      <h3>Approval</h3>
+      {current ? (
+        <p className="notice" role="status">
+          <span className="badge badge-applied">Approved</span> Revision {current.draft_version} was approved on{" "}
+          {formatTimestamp(current.approved_at)}{current.warnings_acknowledged && ` (${current.warnings} acknowledged warning${current.warnings === 1 ? "" : "s"})`}.
+          It's frozen: later edits make a new revision. It isn't a PDF or DOCX yet, and it isn't selected for this application.
+        </p>
+      ) : draft.editable ? (
+        <>
+          <p className="muted small">
+            Approving freezes revision {draft.version} exactly as saved, with its evidence and checks, for a later PDF or DOCX.
+            It doesn't create a document or select anything for this application.
+          </p>
+          {dirty && <p className="small" role="note">Save your changes before approving: only saved text can be approved.</p>}
+          {blocking > 0 && <p className="small error-text" role="note">Resolve the blocking findings (edit and save) before approving.</p>}
+          {warnings > 0 && blocking === 0 && (
+            <label className="check">
+              <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
+              <span>I've reviewed the {warnings} {warnings === 1 ? "warning" : "warnings"} above</span>
+            </label>
+          )}
+          <button type="button" className="btn btn-primary" disabled={!can || busy} onClick={() => void approve()}>
+            {busy ? "Approving…" : `Approve revision ${draft.version}`}
+          </button>
+        </>
+      ) : null}
+      {result?.ok && <p className="saved small" role="status">{result.message}</p>}
+      {result && !result.ok && (
+        <div className="error" role="alert">
+          <span>Not approved: {result.message}</span>
+          {result.conflict && <button type="button" className="btn btn-small" onClick={onApproved}>Reload latest draft</button>}
+        </div>
+      )}
+      {earlier.length > 0 && (
+        <p className="muted small">
+          Earlier approved revisions: {earlier.map((a) => `${a.draft_version} (${formatTimestamp(a.approved_at)})`).join(", ")}.
+        </p>
+      )}
+    </section>
   );
 }
 

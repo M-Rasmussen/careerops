@@ -311,6 +311,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async createDocumentDraft() { throw new ApiError(422, "The demo doesn't generate resumes."); },
     async updateDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async discardDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async approveDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     ...documents.methods,
     async exportApplications() {
       // shortcut: static pre-generated workbook (ignores filters and demo edits); generate in-browser if it matters.

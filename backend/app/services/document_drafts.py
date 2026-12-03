@@ -32,7 +32,7 @@ from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import PROMPT_VERSION, ResumeDraftOutput, ValidationReport, assemble, check
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
-from app.models import AgentRun, Application, ApplicationApplicantInfo, ApplicationStatus, DocumentDraft
+from app.models import AgentRun, Application, ApplicationApplicantInfo, ApplicationStatus, DocumentDraft, DocumentDraftApproval
 from app.schemas import ApplicantSnapshot
 from app.services import ai_usage
 from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
@@ -54,6 +54,10 @@ class DraftConflictError(Exception):
 
 class DraftEditError(ValueError):
     """An edit that references records or facts the draft doesn't have."""
+
+
+class ApprovalRefusedError(ValueError):
+    """An approval the draft's own checks don't allow (blocking findings, or warnings not acknowledged)."""
 
 
 @dataclass(frozen=True)
@@ -262,6 +266,97 @@ def discard(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) ->
     return draft
 
 
+# Résumé header fields copied into an approval (no street address, postal code or application answers).
+CONTACT_FIELDS = ("first_name", "middle_name", "last_name", "preferred_name", "email", "phone", "city", "region", "country")
+
+
+@dataclass(frozen=True)
+class Approved:
+    approval: DocumentDraftApproval
+    created: bool  # False: this exact revision was already approved (the same approval is returned)
+
+
+def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, version: int,
+            acknowledge_warnings: bool) -> Approved:
+    """Freezes the draft's current revision. Locks the application, then the draft (the same order as edits), so an
+    edit and an approval are serialized and an approval only ever copies the exact revision the user reviewed
+    (`version`). The checks are re-run here; blocking findings refuse it, warnings need `acknowledge_warnings`. Writes
+    nothing but the approval: no model call, no document, selection or master change. Raises DraftNotFoundError,
+    DraftConflictError (state or version) or ApprovalRefusedError."""
+    try:
+        draft = _editable(session, application_id, draft_id)
+        if draft.status != "ready":
+            raise DraftConflictError("Only a ready draft can be approved.")
+        if draft.version != version:
+            raise DraftConflictError("This draft changed after you reviewed it (for example in another tab). Reload it "
+                                     "and review it again before approving.")
+        existing = session.scalar(select(DocumentDraftApproval).where(DocumentDraftApproval.draft_id == draft.id,
+                                                                      DocumentDraftApproval.draft_version == version))
+        if existing is not None:
+            session.commit()
+            return Approved(existing, created=False)
+        evidence = evidence_from_json(draft.evidence)
+        content = ResumeDraftOutput.model_validate(draft.content)
+        _check_sources(evidence, content)
+        report = check(evidence, content)
+        if report.blocking:
+            raise ApprovalRefusedError(f"This draft has {len(report.blocking)} blocking finding(s). Fix or remove those "
+                                       "lines, save, and approve again.")
+        warnings = [i for i in report.issues if i.severity == "warning"]
+        if warnings and not acknowledge_warnings:
+            raise ApprovalRefusedError(f"This draft has {len(warnings)} warning(s): confirm you've reviewed them to approve.")
+        info = session.scalar(select(ApplicationApplicantInfo)
+                              .where(ApplicationApplicantInfo.application_id == application_id))
+        if info is None:
+            raise DraftNotFoundError
+        snapshot = ApplicantSnapshot.model_validate(info.snapshot)
+        contact = {f: getattr(snapshot.profile, f) for f in CONTACT_FIELDS}
+        contact["links"] = [{"kind": link.kind, "label": link.label, "url": str(link.url)} for link in snapshot.links]
+        generated = ResumeDraftOutput.model_validate(draft.generated) if draft.generated else None
+        approval = DocumentDraftApproval(
+            id=uuid.uuid4(), application_id=application_id, draft_id=draft.id, draft_version=draft.version,
+            model_id=draft.model_id, prompt_version=draft.prompt_version, snapshot_version=draft.snapshot_version,
+            applicant_info_version=info.version, content=content.model_dump(mode="json"), evidence=draft.evidence,
+            resume=assemble(evidence, content, original=generated, prompt_version=draft.prompt_version).model_dump(mode="json"),
+            contact=contact, report=report.model_dump(mode="json"), warnings_acknowledged=bool(warnings),
+        )
+        session.add(approval)
+        session.commit()
+    except IntegrityError:
+        # Backstop: the same revision approved concurrently (the row locks above normally serialize this).
+        session.rollback()
+        existing = session.scalar(select(DocumentDraftApproval).where(DocumentDraftApproval.draft_id == draft_id,
+                                                                      DocumentDraftApproval.draft_version == version))
+        if existing is None or existing.application_id != application_id:
+            raise
+        return Approved(existing, created=False)
+    except Exception:
+        session.rollback()
+        raise
+    return Approved(approval, created=True)
+
+
+def approvals(session: Session, draft_id: uuid.UUID) -> list[DocumentDraftApproval]:
+    return list(session.scalars(select(DocumentDraftApproval).where(DocumentDraftApproval.draft_id == draft_id)
+                                .order_by(DocumentDraftApproval.draft_version.desc())))
+
+
+def get_approval(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID,
+                 approval_id: uuid.UUID) -> DocumentDraftApproval:
+    approval = session.scalar(select(DocumentDraftApproval).where(
+        DocumentDraftApproval.id == approval_id, DocumentDraftApproval.draft_id == draft_id,
+        DocumentDraftApproval.application_id == application_id))
+    if approval is None:
+        raise DraftNotFoundError  # also another application's or draft's approval
+    return approval
+
+
+def approval_summary(a: DocumentDraftApproval) -> dict[str, Any]:
+    issues = a.report.get("issues", [])
+    return {"id": a.id, "draft_id": a.draft_id, "draft_version": a.draft_version, "approved_at": a.approved_at,
+            "warnings": sum(i["severity"] == "warning" for i in issues), "warnings_acknowledged": a.warnings_acknowledged}
+
+
 def get(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> tuple[DocumentDraft, bool]:
     """(draft, editable). Interrupted generations are settled first."""
     if expire_interrupted(session, application_id):
@@ -294,6 +389,7 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
         "content": content,
         "resume": assemble(evidence, content, original=generated, prompt_version=draft.prompt_version) if content else None,
         "report": report,
+        "approvals": [approval_summary(a) for a in approvals(session, draft.id)],
         "usage": None if run is None else {
             "provider": run.provider, "model": run.model, "status": run.status, "cost_status": run.cost_status,
             "estimated_cost_usd": run.estimated_cost_usd, "reported_cost_usd": run.reported_cost_usd,
