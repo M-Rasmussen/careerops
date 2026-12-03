@@ -161,6 +161,7 @@ def test_a_source_linked_draft_passes_and_keeps_authoritative_facts() -> None:
     ({"projects": [{"ref": "P1", "bullets": [{"text": "Collects trail reports", "facts": ["X1.2"]}]}]}, ("wrong_record", "projects[0].bullets[0]")),
     ({"omitted": ["X1"]}, ("omitted_and_included", "omitted[0]")),
     ({"omitted": ["P9"]}, ("unknown_record", "omitted[0]")),
+    ({"omitted": ["X1.2"]}, ("unknown_record", "omitted[0]")),  # a fact id is not a record (seen in the benchmark)
     ({"education": ["E2"]}, ("unknown_record", "education[0]")),
     ({"education": ["E1", "E1"]}, ("duplicate_record", "education[1]")),
     ({"summary": [{"text": "Engineer.", "facts": ["X3.1"]}]}, ("unknown_fact", "summary[0]")),
@@ -446,3 +447,42 @@ def test_summary_units_are_checked_too() -> None:
     out = draft(summary=[{"text": "Cut latency by 40 ms.", "facts": ["X1.1"]}], projects=[],
                 experience=[{"ref": "X1", "bullets": [{"text": "Reduced response latency by 40%", "facts": ["X1.1"]}]}])
     assert codes(report_for(out, UNITS)) == [("unit_mismatch", "summary[0]")]
+
+
+# --- Found in the local-model benchmark: "REST APIs" vs a fact saying "a REST API" ---
+
+
+def test_singular_and_plural_technology_names_match() -> None:
+    from app.agent.resume_facts import technologies_in
+    assert technologies_in("Designed and built a REST API in FastAPI") == technologies_in("Architected FastAPI REST APIs")
+    assert technologies_in("Exposed a RESTful API") == {"rest apis"}
+
+
+def test_a_faithful_plural_is_not_blocked_but_an_unsupported_one_still_is() -> None:
+    faithful = draft(experience=[{"ref": "X1", "bullets": [
+        {"text": "Built FastAPI and PostgreSQL REST APIs serving 1,200 internal users", "facts": ["X1.1"]}]}],
+        projects=[], summary=[])
+    rest_api_fact = snap(experience=[{**SNAPSHOT["experience"][0], "description":
+                                      "- Built a REST API with FastAPI and PostgreSQL serving 1,200 internal users"}])
+    assert codes(report_for(faithful, rest_api_fact)) == []
+    unrelated = draft(experience=[{"ref": "X2", "bullets": [
+        {"text": "Built and maintained 25 client websites and REST APIs with React", "facts": ["X2.1"]}]}],
+        projects=[], summary=[])
+    assert ("unsupported_technology", "experience[0].bullets[0]") in codes(report_for(unrelated))
+
+
+def test_the_prompt_states_the_structural_and_faithfulness_rules() -> None:
+    """A contract on the instructions only: the checks above, not the prompt, are what catch a model that ignores them."""
+    from app.agent.resume_draft import PROMPT_VERSION, SYSTEM_PROMPT
+    prompt = " ".join(SYSTEM_PROMPT.split())
+    assert PROMPT_VERSION == "resume-draft-v2"
+    for rule in ("Each record appears AT MOST ONCE",
+                 'Fact ids and refs go ONLY in the "facts", "ref", "education" and "omitted" fields',
+                 "never write them in any \"text\"",
+                 "Include every employment record",
+                 "omitted: refs of whole employment records or projects (X1, P2)", "Never fact ids (X1.1)",
+                 "never a record that has a section",
+                 "Keep a fact's metrics and scale", "Do not strengthen the applicant's role",
+                 "do not add a result, benefit or cause-and-effect link",
+                 "do not copy or restate individual bullets", "Never add a skill that is not in those lists"):
+        assert rule in prompt, rule
