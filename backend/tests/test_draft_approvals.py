@@ -22,6 +22,13 @@ from tests.test_document_drafts import app_id  # noqa: F401 (fixture)
 from tests.test_resume_generation import GOOD as SNAPSHOT_GOOD  # a valid output for the race fixtures' snapshot
 
 
+@pytest.fixture(autouse=True)
+def _v4_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover v4 drafts (the generation default until Stage 2D.5G) with v4-shaped scripted output."""
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")
+
+
+
 def approve(client: TestClient, app: str, draft: dict, version: int | None = None, ack: bool = False) -> Any:
     return client.post(url(app, f"/{draft['id']}/approve"),
                        json={"version": draft["version"] if version is None else version, "acknowledge_warnings": ack})

@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 
 from app.agent import pricing
 from app.agent.provider import ModelProvider
-from app.agent.resume_draft import PROMPT_VERSION, ValidationReport
-from app.agent.resume_versions import Generated, Output, assemble, build_messages, check, output_model, response_format
+from app.agent.resume_draft import ValidationReport
+from app.agent.resume_versions import PROMPT_VERSION, Generated, Output, assemble, build_messages, check, output_model, response_format
 from app.agent.resume_facts import ResumeEvidence, build_evidence
 from app.config import GenerationSettings
 from app.models import Application, ApplicationApplicantInfo, ApplicationStatus

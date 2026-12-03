@@ -102,7 +102,8 @@ def test_a_run_records_model_prompt_version_cost_and_findings(factory: Callable[
         {"ref": "X2", "bullets": [{"text": "Maintained the PHP storefront and fixed checkout bugs", "facts": ["X2.1"]}]}],
         "projects": [], "skills": ["Java"], "education": ["E1"], "omitted": [], "gaps": []}
     answered = ModelReply(**{**vars(reply(good, cost="0.0042")), "served_by": "Anthropic"})
-    row = bench.run_one(factory, SETTINGS, CHEAP.id, "C", 1, ScriptedProvider([answered]), FakeCatalog())
+    row = bench.run_one(factory, SETTINGS, CHEAP.id, "C", 1, ScriptedProvider([answered]), FakeCatalog(),
+                        prompt_version="resume-draft-v4")  # a v4-shaped reply
     assert row["ok"] and row["model"] == CHEAP.id and row["prompt_version"] == "resume-draft-v4"
     assert row["served_by"] == "Anthropic" and (row["input_tokens"], row["output_tokens"]) == (900, 300)
     assert row["cost_status"] == ["reported"] and row["reported_cost_usd"] == ["0.004200"]

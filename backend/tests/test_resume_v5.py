@@ -103,9 +103,9 @@ def test_v5_schema_is_strict_and_v4_is_untouched() -> None:
         versions.output_model("resume-draft-v9")
 
 
-def test_the_production_default_is_still_v4() -> None:
-    assert PROMPT_VERSION == versions.PROMPT_VERSION == "resume-draft-v4"
-    assert service.PROMPT_VERSION == "resume-draft-v4"  # what new drafts record
+def test_new_generations_default_to_v5() -> None:
+    assert versions.PROMPT_VERSION == service.PROMPT_VERSION == V5  # what new drafts record (Stage 2D.5G)
+    assert PROMPT_VERSION == "resume-draft-v4"  # v4's module keeps its own version for its drafts
 
 
 # --- The complete example ---
@@ -315,11 +315,12 @@ V5_PROFILE_OUTPUT = {  # for the fictional profile of tests.test_applicant_info.
 
 def test_v4_and_v5_drafts_coexist_through_edit_and_approval(client: TestClient, db_session: Session, app_id: str,
                                                               model: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    v4 = generated(client, app_id, reply(), model=model)  # the production default
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")  # an existing v4 draft
+    v4 = generated(client, app_id, reply(), model=model)
     assert v4["prompt_version"] == "resume-draft-v4" and "skills" in v4["content"]
     ok(client.post(url(app_id, f"/{v4['id']}/discard")))
 
-    monkeypatch.setattr(service, "PROMPT_VERSION", V5)  # only tests (and the benchmark) can ask for v5
+    monkeypatch.setattr(service, "PROMPT_VERSION", V5)  # the default for new drafts since Stage 2D.5G
     provider = model(reply(V5_PROFILE_OUTPUT))
     created = ok(post(client, app_id), 202)
     v5 = ok(client.get(url(app_id, f"/{created['id']}")))
@@ -342,7 +343,9 @@ def test_v4_and_v5_drafts_coexist_through_edit_and_approval(client: TestClient, 
     assert client.patch(url(app_id, f"/{v5['id']}"), json={"version": 2, "content": wrong}).status_code == 422
 
 
-def test_a_v4_draft_stays_v4_through_edit_and_approval(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
+def test_a_v4_draft_stays_v4_through_edit_and_approval(client: TestClient, app_id: str, model: Any,  # noqa: F811
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")  # an existing v4 draft
     draft = generated(client, app_id, reply(), model=model)
     content = copy.deepcopy(draft["content"])
     content["experience"][0]["bullets"][0]["text"] = "Maintained Python services"

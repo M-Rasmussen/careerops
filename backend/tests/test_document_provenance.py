@@ -20,12 +20,20 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import ApplicationDocumentSelection, DocumentDraftApproval, DocumentVersion, RenderedDocumentVersion
+from app.services import document_drafts as service
 from app.services import documents, resume_documents
 from tests.test_document_drafts import _parallel, generated, model, reply, url  # noqa: F401
 from tests.test_document_drafts import app_id  # noqa: F401 (fixture)
 from tests.test_draft_approvals import approve
 from tests.test_resume_documents import LIMIT, _approved, _drop, counts, download, make
 from tests.test_applicant_info import ok
+
+
+@pytest.fixture(autouse=True)
+def _v4_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover v4 drafts (the generation default until Stage 2D.5G) with v4-shaped scripted output."""
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")
+
 
 ONE_JOB_GOOD = {
     "summary": [], "experience": [{"ref": "X1", "bullets": [{"text": "Maintained Python APIs", "facts": ["X1.1"]}]}],

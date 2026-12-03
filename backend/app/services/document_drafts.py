@@ -29,9 +29,9 @@ from sqlalchemy.orm import Session
 
 from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
-from app.agent.resume_draft import PROMPT_VERSION, ValidationReport
+from app.agent.resume_draft import ValidationReport
 from app.agent.resume_draft_v5 import PROMPT_VERSION as V5, review_aids
-from app.agent.resume_versions import Output, assemble, check, output_model, parse
+from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
 from app.models import (
@@ -150,12 +150,12 @@ USAGE_ERRORS: dict[type[Exception], str] = {
 
 def run(factory: Callable[[], Session], settings: GenerationSettings, draft_id: uuid.UUID, model_id: str,
         evidence: ResumeEvidence, job: JobPosting, *, catalog: pricing.PriceCatalog | None = None,
-        provider: ModelProvider | None = None, prompt_version: str = PROMPT_VERSION) -> None:
+        provider: ModelProvider | None = None, prompt_version: str | None = None) -> None:
     """The background step, with the prompt version the draft records. Never raises; every outcome ends in finish().
     No automatic retry."""
     try:
         result = generate_from_evidence(factory, settings, model_id, evidence, job, operation_id=draft_id,
-                                        catalog=catalog, provider=provider, prompt_version=prompt_version)
+                                        catalog=catalog, provider=provider, prompt_version=prompt_version or PROMPT_VERSION)
     except ProviderError as exc:
         finish(factory, draft_id, error=(exc.reason[:40], ai_usage.describe(exc)))
     except tuple(USAGE_ERRORS) as exc:

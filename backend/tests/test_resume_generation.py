@@ -93,6 +93,7 @@ def generate(factory: Callable[[], Session], script: list, snapshot: ApplicantSn
              job: JobPosting = JOB, **kw: Any) -> tuple[ScriptedProvider, Any]:
     provider = ScriptedProvider(script)
     kw.setdefault("catalog", FakeCatalog())
+    kw.setdefault("prompt_version", "resume-draft-v4")  # these tests cover v4 output (the default until Stage 2D.5G)
     return provider, generate_resume(factory, SETTINGS, kw.pop("model", CHEAP).id, snapshot or snap(), job,
                                      provider=provider, now=JAN, **kw)
 

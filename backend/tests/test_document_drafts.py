@@ -32,6 +32,13 @@ from tests.test_ai_usage import CHEAP, DEAR, SETTINGS, FakeCatalog, factory  # n
 from tests.test_applicant_info import PROFILE, fill_profile, info_url, new_draft, ok
 from tests.test_resume_generation import SNAPSHOT
 
+
+@pytest.fixture(autouse=True)
+def _v4_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover v4 drafts (the generation default until Stage 2D.5G) with v4-shaped scripted output."""
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")
+
+
 GOOD = {
     "summary": [],
     "experience": [{"ref": "X1", "bullets": [{"text": "Maintained Python APIs", "facts": ["X1.1"]}]},

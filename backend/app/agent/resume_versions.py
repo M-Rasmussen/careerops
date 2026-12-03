@@ -1,6 +1,6 @@
 """Prompt-version dispatch for resume drafts. A draft is always read, checked, edited, approved and assembled with the
-version it records, never the current default. The default for new drafts stays resume_draft.PROMPT_VERSION (v4)
-until v5 is adopted explicitly; v5 is reachable only by asking for it (tests, the benchmark's --prompt)."""
+version it records, never the current default. PROMPT_VERSION here is the default for new generations (resume-draft-v5
+since Stage 2D.5G); earlier versions stay available for existing drafts and the benchmark's --prompt."""
 
 from typing import Any
 
@@ -8,7 +8,7 @@ from app.agent import resume_draft as v4
 from app.agent import resume_draft_v5 as v5
 from app.agent.resume_facts import ResumeEvidence
 
-PROMPT_VERSION = v4.PROMPT_VERSION
+PROMPT_VERSION = v5.PROMPT_VERSION  # new generations; v2-v4 drafts keep their own recorded version
 SYSTEM_PROMPTS = {**v4.SYSTEM_PROMPTS, v5.PROMPT_VERSION: v5.SYSTEM_PROMPT}
 Output = v4.ResumeDraftOutput | v5.ResumeDraftOutputV5
 Generated = v4.GeneratedResume | v5.GeneratedResumeV5

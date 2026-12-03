@@ -176,7 +176,7 @@ def test_review_aids_read_facts_like_v5_and_offer_only_supported_skills() -> Non
 
 
 def v5_draft(client: TestClient, app_id: str, model: Any, monkeypatch: pytest.MonkeyPatch) -> dict:  # noqa: F811
-    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v5")  # tests only: production stays on v4
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v5")  # explicit (also the default since Stage 2D.5G)
     model(reply(V5_PROFILE_OUTPUT))
     created = ok(post(client, app_id), 202)
     return ok(client.get(url(app_id, f"/{created['id']}")))
@@ -211,7 +211,9 @@ def test_v5_draft_review_estimate_approval_and_documents(client: TestClient, db_
     assert {d["renderer_version"] for d in listed} == {"resume-render-v2"}
 
 
-def test_v4_drafts_keep_renderer_v1_and_the_estimate_uses_it(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
+def test_v4_drafts_keep_renderer_v1_and_the_estimate_uses_it(client: TestClient, app_id: str, model: Any,  # noqa: F811
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")  # a v4 draft (the default until Stage 2D.5G)
     draft = generated(client, app_id, reply(), model=model)
     assert draft["fact_kinds"] is None and draft["skill_options"] is None
     assert ok(client.get(url(app_id, f"/{draft['id']}/page-estimate")))["renderer_version"] == "resume-render-v1"

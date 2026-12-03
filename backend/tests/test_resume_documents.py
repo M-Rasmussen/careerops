@@ -20,6 +20,7 @@ from app.models import (
     AgentRun, Application, ApplicationDocumentSelection, Document, DocumentDraftApproval, DocumentFile, DocumentVersion,
     RenderedDocumentVersion,
 )
+from app.services import document_drafts as service
 from app.services import document_storage as storage
 from app.services import resume_documents
 from app.services.resume_render import render
@@ -27,6 +28,13 @@ from tests.test_applicant_info import PROFILE, info_url, new_draft, ok
 from tests.test_document_drafts import GOOD, _cleanup, _parallel, generated, model, reply, url  # noqa: F401
 from tests.test_document_drafts import app_id  # noqa: F401 (fixture)
 from tests.test_draft_approvals import _ready, approve, edit
+
+
+@pytest.fixture(autouse=True)
+def _v4_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover v4 drafts (the generation default until Stage 2D.5G) with v4-shaped scripted output."""
+    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v4")
+
 
 LIMIT = 250 * 1024 * 1024
 

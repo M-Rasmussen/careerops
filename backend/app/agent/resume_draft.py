@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.agent.resume_facts import RecordEvidence, ResumeEvidence, attributable, canonical, technologies_in
 
-PROMPT_VERSION = "resume-draft-v4"  # the default; earlier versions stay in SYSTEM_PROMPTS for comparisons
+PROMPT_VERSION = "resume-draft-v4"  # this module's newest; the generation default is resume_versions.PROMPT_VERSION
 MAX_JOB_CHARS = 12_000
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]

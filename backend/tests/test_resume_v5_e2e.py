@@ -16,7 +16,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import ApplicationDocumentSelection, DocumentDraftApproval, RenderedDocumentVersion
-from app.services import document_drafts as service
 from app.services.resume_documents import approval_fingerprint
 from scripts.resume_benchmark import SCENARIOS
 from tests.test_applicant_info import fill_profile, info_url, new_draft, ok
@@ -28,7 +27,7 @@ def b(text: str, *facts: str) -> dict[str, Any]:
 
 
 @pytest.fixture
-def e_draft(client: TestClient, model: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[str, dict]:  # noqa: F811
+def e_draft(client: TestClient, model: Any) -> tuple[str, dict]:  # noqa: F811
     fill_profile(client)  # fictional contact details for the header
     app_id = new_draft(client, "Example Freight")
     data = SCENARIOS["E"][0]
@@ -37,7 +36,6 @@ def e_draft(client: TestClient, model: Any, monkeypatch: pytest.MonkeyPatch) -> 
     ok(client.patch(info_url(app_id), json={"version": info["version"], "experience": data["experience"],
                                             "projects": data["projects"], "education": data["education"],
                                             "skills": data["skills"]}))
-    monkeypatch.setattr(service, "PROMPT_VERSION", "resume-draft-v5")  # scratch only: production default untouched
     model(reply(EXAMPLE))  # 2. scripted v5 output
     created = ok(post(client, app_id), 202)
     draft = ok(client.get(url(app_id, f"/{created['id']}")))  # 3. what the screen displays
@@ -50,6 +48,7 @@ def save(client: TestClient, app_id: str, draft: dict, content: dict) -> dict:
 
 def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
+    # The real default (no override): new drafts are v5.
     assert draft["prompt_version"] == "resume-draft-v5" and draft["status"] == "ready" and draft["report"] == {"issues": []}
     assert [s["name"] for s in draft["resume"]["experience"]] == ["Example Labs", "Fictional Consulting Group", "Example Library"]
     assert draft["fact_kinds"]["X2.2"] == "heading" and draft["fact_kinds"]["X2.9"] == "accomplishment"
