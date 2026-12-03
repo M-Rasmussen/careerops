@@ -327,3 +327,17 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .draft-approval { margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 0.75rem; display: grid; gap: 0.5rem; justify-items: start; }
 .draft-documents { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; }
 .draft-documents p { flex-basis: 100%; margin: 0; }
+
+/* resume-draft-v5 review (Stage 2D.5C) */
+.draft-record h4 { display: flex; justify-content: space-between; gap: 1rem; }
+.draft-dates { font-weight: normal; white-space: nowrap; }
+.draft-group h5 { margin: 0.5rem 0 0.25rem; font-size: 0.95rem; }
+.draft-line-tools { display: flex; gap: 0.35rem; margin-top: 0.25rem; }
+.draft-summary { margin: 0 0 0.5rem; }
+.skill-group { margin: 0.35rem 0; }
+.skill-group .chips { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; }
+.skill-group .chips li { display: inline-flex; align-items: center; gap: 0.25rem; }
+.skill-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; margin-top: 0.5rem; }
+.skill-add p { flex-basis: 100%; }
+.draft-pages { margin: 0.5rem 0; }
+.draft-offpage { border-top: 1px dashed var(--border, #ccc); margin-top: 1rem; padding-top: 0.5rem; }

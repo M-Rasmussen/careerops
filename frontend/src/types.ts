@@ -767,8 +767,27 @@ export interface ResumeDraftContent {
   omitted: string[];
   gaps: DraftGap[];
 }
+/** resume-draft-v5: like v4, with skills grouped under fixed categories (presentation only; the names are checked). */
+export const SKILL_CATEGORIES = ["Languages", "Backend", "Frontend", "Databases", "Cloud & DevOps", "Platforms & Tools", "Testing",
+  "Data & AI"] as const;
+export type SkillCategory = (typeof SKILL_CATEGORIES)[number];
+export interface SkillGroup { category: SkillCategory; skills: string[] }
+export interface ResumeDraftV5Content {
+  summary: CitedText[];
+  experience: DraftSection[];
+  projects: DraftSection[];
+  skill_groups: SkillGroup[];
+  education: string[];
+  omitted: string[];
+  gaps: DraftGap[];
+}
+export type AnyDraftContent = ResumeDraftContent | ResumeDraftV5Content;
+/** v5 only: a skill its checks accept (the applicant's own, or shown in a record's facts), with a suggested category. */
+export interface SkillOption { name: string; category: SkillCategory | null; key: string }
+export interface PageEstimate { pages: number; renderer_version: string; draft_version: number }
 export interface DraftIssue { severity: "blocking" | "warning"; code: string; location: string; message: string }
-export interface EvidenceFact { id: string; kind: "accomplishment" | "context"; text: string }
+/** `group`: employment accomplishments under a client/context heading carry that heading's fact id. */
+export interface EvidenceFact { id: string; kind: "accomplishment" | "context"; text: string; group?: string }
 export interface EvidenceRecord {
   ref: string; // X1 (employment) / P1 (project)
   record_id: string;
@@ -778,6 +797,8 @@ export interface EvidenceRecord {
   location: string | null;
   technologies: string[];
   facts: EvidenceFact[];
+  /** Projects: ("link" | "repository" | "demo", URL); absent in evidence recorded before Stage 2D.5A. */
+  links?: [string, string][];
 }
 export interface DraftEvidence {
   experience: EvidenceRecord[];
@@ -807,9 +828,15 @@ export interface DocumentDraft extends DocumentDraftSummary {
   prompt_version: string;
   snapshot_version: number;
   evidence: DraftEvidence;
-  generated: ResumeDraftContent | null;
-  content: ResumeDraftContent | null;
+  generated: AnyDraftContent | null;
+  content: AnyDraftContent | null;
   report: { issues: DraftIssue[] } | null;
+  /** `content` assembled by the server (employers, titles and dates from the evidence; v5: employers newest first). */
+  resume?: { experience: { ref: string }[] } | null;
+  /** v5 only: how each fact is read (a heading or context line is never a bullet on its own). */
+  fact_kinds?: Record<string, "heading" | "context" | "accomplishment"> | null;
+  /** v5 only: the skills that can be added (nothing else passes the checks). */
+  skill_options?: SkillOption[] | null;
   /** Approved revisions of this draft (newest first). An approval is frozen: later edits never change it. */
   approvals: DraftApproval[];
   usage: {
@@ -943,7 +970,9 @@ export interface DataAdapter {
   /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */
   createDocumentDraft(applicationId: string, model: string, idempotencyKey: string): Promise<DocumentDraft>;
   /** Saves edited text; the server re-runs the checks. A stale `version` is refused (409), never overwritten. */
-  updateDocumentDraft(applicationId: string, draftId: string, version: number, content: ResumeDraftContent): Promise<DocumentDraft>;
+  updateDocumentDraft(applicationId: string, draftId: string, version: number, content: AnyDraftContent): Promise<DocumentDraft>;
+  /** Pages of the PDF the saved revision would become if approved now. Read-only: nothing is stored or approved. */
+  estimateDraftPages(applicationId: string, draftId: string): Promise<PageEstimate>;
   discardDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Freezes the reviewed revision `version` (409 if it changed since; 422 with blocking findings or unacknowledged
    * warnings). Never creates or selects a document and never calls a model. */

@@ -5,13 +5,14 @@ import { useAsync } from "../hooks/useAsync";
 import { ErrorBox, Loading, saveBlob } from "../components/ui";
 import { useUnsavedWarning } from "../components/ProfileSections";
 import { formatTimestamp } from "../dates";
+import { Checks, DraftLine, recordFor, recordHeading } from "./DraftParts";
+import { V5DraftContent, isV5 } from "./ResumeDraftV5";
 import type {
-  CitedText, DocumentDraft, DocumentDraftSummary, DraftApproval, DraftEvidence, DraftIssue, EvidenceRecord, GenerationStatus,
-  RenderFormat, ResumeDraftContent,
+  CitedText, DocumentDraft, DocumentDraftSummary, DraftApproval, GenerationStatus,
+  RenderFormat, AnyDraftContent, ResumeDraftContent, ResumeDraftV5Content,
 } from "../types";
 
 const POLL_MS = 3000;
-const MAX_TEXT = 300; // the server's limit for one summary sentence or bullet
 
 const STATUS_LABELS: Record<DocumentDraftSummary["status"], string> = {
   generating: "Generating", ready: "Ready for review", failed: "Failed", discarded: "Discarded",
@@ -136,7 +137,7 @@ function GenerateControls({ applicationId, preparing, status, statusError, busy,
 
 type Edits = Record<string, string>; // location ("summary[0]", "experience[1].bullets[2]") -> edited text
 
-function textAt(content: ResumeDraftContent | null, at: string): string | undefined {
+function textAt(content: AnyDraftContent | null, at: string): string | undefined {
   const m = /^(summary)\[(\d+)\]$|^(experience|projects)\[(\d+)\]\.bullets\[(\d+)\]$/.exec(at);
   if (!content || !m) return undefined;
   return m[1] ? content.summary[+m[2]]?.text : content[m[3] as "experience" | "projects"][+m[4]]?.bullets[+m[5]]?.text;
@@ -160,13 +161,16 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
   const loaded = useAsync(() => data.getDocumentDraft(applicationId, summary.id), [data, applicationId, summary.id, summary.status]);
   const info = useAsync(() => data.getApplicantInfo(applicationId), [data, applicationId]);
   const [draft, setDraft] = useState<DocumentDraft | null>(null);
-  const [edits, setEdits] = useState<Edits>({});
+  const [edits, setEdits] = useState<Edits>({}); // v4: edited text by location
+  const [work, setWork] = useState<ResumeDraftV5Content | null>(null); // v5: the whole unsaved working copy
+  const [pages, setPages] = useState<{ busy?: boolean; text?: string; error?: string }>({});
   const [state, setState] = useState<{ kind: "idle" | "saving" | "saved" | "error" | "conflict"; message?: string }>({ kind: "idle" });
 
   useEffect(() => {
     if (loaded.data) {
       setDraft(loaded.data);
       setEdits({});
+      setWork(v5Content(loaded.data));
     }
   }, [loaded.data]);
 
@@ -180,7 +184,9 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
     return () => window.clearTimeout(timer);
   }, [draft, loaded.reload, onChanged]);
 
-  const dirty = useMemo(() => Object.entries(edits).some(([at, t]) => t !== textAt(draft?.content ?? null, at)), [edits, draft]);
+  const dirty = useMemo(() => work
+    ? JSON.stringify(work) !== JSON.stringify(draft?.content)
+    : Object.entries(edits).some(([at, t]) => t !== textAt(draft?.content ?? null, at)), [edits, work, draft]);
   useUnsavedWarning(dirty, "this resume draft"); // in-app links and closing/reloading the tab ask first
 
   if (!draft) {
@@ -189,14 +195,19 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
 
   const save = async () => {
     if (!draft.content) return;
-    if (Object.values(edits).some((t) => !t.trim())) {
+    const texts = work ? [...work.summary, ...work.experience.flatMap((x) => x.bullets), ...work.projects.flatMap((x) => x.bullets)]
+      .map((x) => x.text) : Object.values(edits);
+    if (texts.some((t) => !t.trim())) {
       return setState({ kind: "error", message: "A summary sentence or bullet can't be empty." });
     }
     setState({ kind: "saving" });
     try {
-      const saved = await data.updateDocumentDraft(applicationId, draft.id, draft.version, withEdits(draft.content, edits));
+      const content = work ?? withEdits(draft.content as ResumeDraftContent, edits);
+      const saved = await data.updateDocumentDraft(applicationId, draft.id, draft.version, content);
       setDraft(saved);
       setEdits({});
+      setWork(v5Content(saved));
+      setPages({});
       const issues = saved.report?.issues ?? [];
       const blocking = issues.filter((i) => i.severity === "blocking").length;
       setState({ kind: "saved", message: `Saved. Checks re-run: ${blocking} blocking, ${issues.length - blocking} warnings.` });
@@ -210,12 +221,25 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
   const discard = async () => {
     if (!window.confirm("Discard this draft? It stays in the draft list as discarded and can't be edited again.")) return;
     try {
-      setDraft(await data.discardDocumentDraft(applicationId, draft.id));
+      const discarded = await data.discardDocumentDraft(applicationId, draft.id);
+      setDraft(discarded);
       setEdits({});
+      setWork(v5Content(discarded));
       setState({ kind: "idle" });
       onChanged();
     } catch (e) {
       setState({ kind: e instanceof ApiError && e.status === 409 ? "conflict" : "error", message: (e as Error).message });
+    }
+  };
+
+  const estimate = async () => {
+    setPages({ busy: true });
+    try {
+      const e = await data.estimateDraftPages(applicationId, draft.id);
+      setPages({ text: `About ${e.pages} ${e.pages === 1 ? "page" : "pages"} as a PDF (revision ${e.draft_version}, ${e.renderer_version}). ` +
+        "Nothing is removed to fit a page." });
+    } catch (e) {
+      setPages({ error: (e as Error).message });
     }
   };
 
@@ -249,10 +273,13 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
       )}
       {draft.status === "discarded" && <p className="notice">This draft was discarded. It's shown read-only.</p>}
 
-      {draft.content && (
+      {draft.content && (work ? (
+        <V5DraftContent draft={draft} work={work} editable={draft.editable} dirty={dirty}
+          onChange={(next) => { setWork(next); setState({ kind: "idle" }); }} />
+      ) : (
         <DraftContent draft={draft} edits={edits} editable={draft.editable}
           onEdit={(at, text) => { setEdits((e) => ({ ...e, [at]: text })); setState({ kind: "idle" }); }} />
-      )}
+      ))}
 
       {state.kind === "conflict" && (
         <div className="error" role="alert">
@@ -270,12 +297,22 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
               {state.kind === "saving" ? "Saving…" : "Save changes"}
             </button>
             <button type="button" className="btn btn-ghost" disabled={!dirty || state.kind === "saving"}
-              onClick={() => { setEdits({}); setState({ kind: "idle" }); }}>Undo unsaved changes</button>
+              onClick={() => { setEdits({}); setWork(v5Content(draft)); setState({ kind: "idle" }); }}>Undo unsaved changes</button>
             {dirty && <span className="muted small" role="status">Unsaved changes</span>}
           </>
         )}
         {canDiscard && <button type="button" className="btn btn-danger" onClick={() => void discard()}>Discard draft</button>}
       </div>
+      {draft.content && (
+        <div className="draft-pages">
+          <button type="button" className="btn btn-small" disabled={dirty || pages.busy} onClick={() => void estimate()}>
+            {pages.busy ? "Estimating…" : "Estimate pages"}
+          </button>
+          {dirty && <span className="muted small"> Save first: the estimate is for the saved revision.</span>}
+          {pages.text && <span className="small" role="status"> {pages.text}</span>}
+          {pages.error && <span className="error-text small" role="alert"> Couldn't estimate: {pages.error}</span>}
+        </div>
+      )}
 
       {(draft.status === "ready" || draft.approvals.length > 0) && (
         <ApprovalPanel applicationId={applicationId} draft={draft} dirty={dirty} preparing={preparing} onApproved={reloadLatest}
@@ -436,62 +473,17 @@ function ApprovalDocuments({ applicationId, draftId, approval, preparing, onCrea
   );
 }
 
-// --- Content, checks and evidence ---
-
-function recordFor(evidence: DraftEvidence, ref: string): EvidenceRecord | undefined {
-  return [...evidence.experience, ...evidence.projects].find((r) => r.ref === ref);
+/** The editable working copy of a v5 draft (null for v2-v4 drafts, which keep the text-only editor). */
+function v5Content(d: DocumentDraft): ResumeDraftV5Content | null {
+  return isV5(d) && d.content && "skill_groups" in d.content ? (JSON.parse(JSON.stringify(d.content)) as ResumeDraftV5Content) : null;
 }
 
-function recordHeading(r: EvidenceRecord): string {
-  return [r.name, r.title, r.dates, r.location].filter(Boolean).join(" · ");
-}
-
-function locationLabel(draft: DocumentDraft, at: string): string {
-  const c = draft.content!;
-  const m = /^(summary|experience|projects|skills|education|omitted)\[(\d+)\](?:\.bullets\[(\d+)\])?$/.exec(at);
-  if (!m) return recordFor(draft.evidence, at)?.name ?? at; // a record ref ("X2")
-  const [, part, i, j] = m;
-  if (part === "summary") return `Summary sentence ${+i + 1}`;
-  if (part === "experience" || part === "projects") {
-    const ref = c[part][+i]?.ref ?? "";
-    const name = recordFor(draft.evidence, ref)?.name ?? `unknown record ${ref}`;
-    return j === undefined ? name : `${name}, bullet ${+j + 1}`;
-  }
-  return `${part[0].toUpperCase()}${part.slice(1)} ${+i + 1}`;
-}
-
-function Checks({ draft }: { draft: DocumentDraft }) {
-  const issues = draft.report?.issues ?? [];
-  const blocking = issues.filter((i) => i.severity === "blocking");
-  const warnings = issues.filter((i) => i.severity === "warning");
-  const item = (i: DraftIssue, n: number) => <li key={n}><strong>{locationLabel(draft, i.location)}:</strong> {i.message}</li>;
-  return (
-    <div className="draft-checks" role="group" aria-label="Checks">
-      {blocking.length > 0 ? (
-        <div className="notice notice-warn" role="alert">
-          <strong>{blocking.length} blocking {blocking.length === 1 ? "finding" : "findings"}</strong> (unsupported by this draft's evidence): fix or remove these before using the draft.
-          <ul className="reasons">{blocking.map(item)}</ul>
-        </div>
-      ) : (
-        <p className="notice">
-          The checks found no unsupported numbers, technologies or citations. That isn't proof the draft is accurate:
-          compare every line with its evidence.
-        </p>
-      )}
-      {warnings.length > 0 && (
-        <details className="evidence" open={blocking.length === 0}>
-          <summary>{warnings.length} {warnings.length === 1 ? "warning" : "warnings"} to review</summary>
-          <ul className="reasons">{warnings.map(item)}</ul>
-        </details>
-      )}
-    </div>
-  );
-}
+// --- v4 content ---
 
 function DraftContent({ draft, edits, editable, onEdit }: {
   draft: DocumentDraft; edits: Edits; editable: boolean; onEdit: (at: string, text: string) => void;
 }) {
-  const c = draft.content!;
+  const c = draft.content as ResumeDraftContent;
   const ev = draft.evidence;
   const issuesAt = (at: string) => (draft.report?.issues ?? []).filter((i) => i.location === at);
   const line = (at: string, item: CitedText) => (
@@ -542,58 +534,5 @@ function DraftContent({ draft, edits, editable, onEdit }: {
         ) : <p className="muted small">None listed. That doesn't mean every requirement is met.</p>}
       </section>
     </>
-  );
-}
-
-function DraftLine({ at, item, evidence, edited, original, issues, editable, onEdit }: {
-  at: string; item: CitedText; evidence: DraftEvidence; edited: string | undefined; original: string | undefined;
-  issues: DraftIssue[]; editable: boolean; onEdit: (at: string, text: string) => void;
-}) {
-  const text = edited ?? item.text;
-  const changedFromGenerated = original !== undefined && item.text !== original;
-  const facts = item.facts.map((id) => {
-    const record = recordFor(evidence, id.split(".")[0]);
-    const fact = record?.facts.find((f) => f.id === id);
-    const school = evidence.education.find((e) => e.ref === id);
-    return { id, record, fact, school };
-  });
-  const missing = facts.filter((f) => !f.fact && !f.school);
-  return (
-    <li className="draft-line">
-      {editable ? (
-        <textarea aria-label={`Text of ${at}`} value={text} maxLength={MAX_TEXT} rows={2} onChange={(e) => onEdit(at, e.target.value)} />
-      ) : <p>{text}</p>}
-      <div className="small">
-        {issues.map((x, n) => (
-          <span key={n} className={x.severity === "blocking" ? "badge badge-blocking" : "badge badge-review"} title={x.message}>
-            {x.severity === "blocking" ? "Blocking" : "Warning"}: {x.message}
-          </span>
-        ))}
-        {changedFromGenerated && <span className="badge badge-review">Edited</span>}
-      </div>
-      {changedFromGenerated && <p className="muted small">Generated text: {original}</p>}
-      {missing.length > 0 && (
-        <p className="error-text small" role="alert">Cites {missing.map((f) => f.id).join(", ")}, which this draft's evidence doesn't contain.</p>
-      )}
-      <details className="evidence">
-        <summary>Evidence ({item.facts.join(", ") || "no citations"})</summary>
-        <ul className="evidence-list">
-          {facts.map(({ id, record, fact, school }) => (
-            <li key={id}>
-              <strong>{id}</strong>{" "}
-              {fact && record ? (
-                <>
-                  <span className="muted">{recordHeading(record)}</span>
-                  {fact.kind === "context" && <span className="muted"> (heading, not an accomplishment)</span>}
-                  <div className="evidence-text">{fact.text}</div>
-                </>
-              ) : school ? (
-                <span>{[school.degree, school.field_of_study, school.institution, school.dates].filter(Boolean).join(", ")}</span>
-              ) : <span className="error-text">Not found in this draft's evidence</span>}
-            </li>
-          ))}
-        </ul>
-      </details>
-    </li>
   );
 }

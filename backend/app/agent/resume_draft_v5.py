@@ -29,6 +29,7 @@ from app.agent.resume_facts import (
     Fact, RecordEvidence, ResumeEvidence, attributable, canonical, chronological, is_group_heading, technologies_in,
 )
 from app.agent.skill_categories import CATEGORIES, category
+from app.services.technologies import BY_NAME
 
 PROMPT_VERSION = "resume-draft-v5"
 SkillCategory = Literal["Languages", "Backend", "Frontend", "Databases", "Cloud & DevOps", "Platforms & Tools", "Testing",
@@ -382,3 +383,34 @@ def assemble(evidence: ResumeEvidence, output: ResumeDraftOutputV5, original: Re
         omitted=list(output.omitted),
         gaps=list(output.gaps),
     )
+
+
+# --- What the review screen needs to edit a v5 draft safely ---
+
+
+def review_aids(evidence: ResumeEvidence) -> dict[str, Any]:
+    """`fact_kinds`: how v5 reads each fact (heading / context / accomplishment), so the editor offers only
+    accomplishments as bullets and groups them like `assemble`. `skill_options`: every skill v5's checks accept (the
+    applicant's own skills, then technologies a record's facts show being used), with a suggested category and the
+    canonical key used to spot aliases; nothing else can be added from the editor."""
+    vocab = evidence.vocabulary
+    kinds = {f.id: kind(r, f) for r in (*evidence.experience, *evidence.projects) for f in r.facts}
+    options: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def offer(name: str, original: str) -> None:
+        key = canonical(name)
+        if key not in seen:
+            seen.add(key)
+            options.append({"name": name, "category": category(name, original), "key": key})
+
+    for s in evidence.skills:
+        offer(s.name, s.category)
+    for r in (*evidence.experience, *evidence.projects):
+        shown = technologies_in(r.text, vocab)
+        for t in r.technologies:
+            if canonical(t) in shown:
+                offer(t, "")
+        for key in sorted(shown - seen):
+            offer(next((n for n in BY_NAME if n.casefold() == key), key), "")
+    return {"fact_kinds": kinds, "skill_options": options}

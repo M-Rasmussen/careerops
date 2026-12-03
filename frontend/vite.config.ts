@@ -17,6 +17,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // UI tests drive whole pages with user-event; under CPU load (e.g. right after the backend suite) the 5 s default
+    // timed out healthy tests. A slow test still fails, just not because the machine is busy.
+    testTimeout: 20_000,
     // Lets the responsive-layout test read the real stylesheet (CSS is otherwise stubbed out in tests).
     css: { include: [/styles\.css/] },
   },

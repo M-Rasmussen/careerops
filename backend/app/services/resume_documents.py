@@ -8,6 +8,7 @@ lock), re-checks for an existing rendering, stores the bytes within the quota, a
 model call. Rendering happens before any lock (it's pure), so a slow rendering never blocks other changes."""
 
 import hashlib
+import io
 import json
 import uuid
 from dataclasses import dataclass
@@ -17,15 +18,28 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Document, DocumentVersion, RenderedDocumentVersion
+from pypdf import PdfReader
+
+from app.agent.resume_facts import evidence_from_json
+from app.agent.resume_versions import assemble, parse
+from app.models import ApplicationApplicantInfo, Document, DocumentVersion, RenderedDocumentVersion
+from app.schemas import ApplicantSnapshot
 from app.schemas import DocumentDetail
 from app.services import document_drafts, document_storage as storage
 from app.services.application_documents import _lock_preparing
 from app.services.document_validation import MEDIA_TYPES, validate
 from app.services.documents import get_document
-from app.services.resume_render import FORMATS, RENDERER_VERSION, RenderError, render
+from app.services import resume_render, resume_render_v2
+from app.services.resume_render import FORMATS, RenderError
 
 FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
+V5 = "resume-draft-v5"
+
+
+def renderer_for(prompt_version: str) -> Any:
+    """resume-draft-v5 approvals (groups, categorized skills, project links) render with resume-render-v2; every earlier
+    approval keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
+    return resume_render_v2 if prompt_version == V5 else resume_render
 FINGERPRINT_VERSION = "approval-content-v1"
 
 
@@ -41,18 +55,45 @@ def approval_fingerprint(resume: dict[str, Any], contact: dict[str, Any]) -> str
 
 
 @dataclass(frozen=True)
+class PageEstimate:
+    pages: int
+    renderer_version: str
+    draft_version: int
+
+
+def estimate_pages(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> PageEstimate:
+    """Pages of the PDF the saved draft revision would become if approved now: the same assembly, header and renderer
+    an approval would use. Read-only: nothing is rendered to storage, approved or changed. Raises DraftNotFoundError,
+    DraftConflictError (no content yet) or RenderError (characters the PDF font lacks)."""
+    draft = document_drafts.get(session, application_id, draft_id)[0]
+    if not draft.content:
+        raise document_drafts.DraftConflictError("This draft has no content to estimate yet.")
+    info = session.scalar(select(ApplicationApplicantInfo).where(ApplicationApplicantInfo.application_id == application_id))
+    if info is None:
+        raise document_drafts.DraftNotFoundError
+    evidence = evidence_from_json(draft.evidence)
+    content = parse(draft.prompt_version, draft.content)
+    resume = assemble(evidence, content, None, draft.prompt_version).model_dump(mode="json")
+    contact = document_drafts.contact_header(ApplicantSnapshot.model_validate(info.snapshot))
+    renderer = renderer_for(draft.prompt_version)
+    pages = len(PdfReader(io.BytesIO(renderer.render("pdf", resume, contact))).pages)
+    return PageEstimate(pages, renderer.RENDERER_VERSION, draft.version)
+
+
+@dataclass(frozen=True)
 class Created:
     document: DocumentDetail
     version_id: uuid.UUID
     created: bool  # False: this approval was already rendered in this format (the existing document is returned)
+    renderer_version: str
 
 
-def _existing(session: Session, approval_id: uuid.UUID, fmt: str) -> tuple[uuid.UUID, uuid.UUID] | None:
+def _existing(session: Session, approval_id: uuid.UUID, fmt: str, renderer: str) -> tuple[uuid.UUID, uuid.UUID] | None:
     row = session.execute(
         select(RenderedDocumentVersion.version_id, DocumentVersion.document_id)
         .join(DocumentVersion, DocumentVersion.id == RenderedDocumentVersion.version_id)
         .where(RenderedDocumentVersion.approval_id == approval_id, RenderedDocumentVersion.format == fmt,
-               RenderedDocumentVersion.renderer_version == RENDERER_VERSION)).first()
+               RenderedDocumentVersion.renderer_version == renderer)).first()
     return (row.version_id, row.document_id) if row else None
 
 
@@ -64,11 +105,13 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
     if fmt not in FORMATS:
         raise RenderError("Choose PDF or DOCX.")
     approval = document_drafts.get_approval(session, application_id, draft_id, approval_id)  # scoped to the application
-    found = _existing(session, approval.id, fmt)
+    renderer = renderer_for(approval.prompt_version)
+    version_name = renderer.RENDERER_VERSION
+    found = _existing(session, approval.id, fmt, version_name)
     if found:
         session.commit()
-        return Created(get_document(session, found[1]), found[0], created=False)
-    data = render(fmt, approval.resume, approval.contact)  # the frozen approval is the only input
+        return Created(get_document(session, found[1]), found[0], created=False, renderer_version=version_name)
+    data = renderer.render(fmt, approval.resume, approval.contact)  # the frozen approval is the only input
     validated = validate(data)  # the same checks as an upload, in an isolated process
     if validated.media_type != MEDIA_TYPES[fmt]:
         raise RenderError("The rendered file didn't validate as the requested format.")
@@ -82,10 +125,10 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
     session.commit()  # ends the read; the write below starts with the application lock
     try:
         _lock_preparing(session, application_id)
-        found = _existing(session, approval_ref[0], fmt)  # a concurrent request may have just stored it
+        found = _existing(session, approval_ref[0], fmt, version_name)  # a concurrent request may have just stored it
         if found:
             session.commit()
-            return Created(get_document(session, found[1]), found[0], created=False)
+            return Created(get_document(session, found[1]), found[0], created=False, renderer_version=version_name)
         stored = storage.store_within_quota(session, data, validated.media_type, library_limit)
         document = Document(id=uuid.uuid4(), kind="resume", application_id=application_id, is_master=False,
                             title=f"Generated resume, draft revision {draft_version} ({FORMAT_NAMES[fmt]})")
@@ -97,16 +140,16 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
         session.flush()
         session.add(RenderedDocumentVersion(version_id=version.id, approval_id=approval_ref[0], application_id=application_id,
                                             draft_id=approval_ref[1], draft_version=draft_version, format=fmt,
-                                            renderer_version=RENDERER_VERSION, **frozen))
+                                            renderer_version=version_name, **frozen))
         session.commit()
     except IntegrityError:
         session.rollback()  # backstop: the same rendering stored concurrently
-        found = _existing(session, approval_ref[0], fmt)
+        found = _existing(session, approval_ref[0], fmt, version_name)
         if found is None:
             raise
-        return Created(get_document(session, found[1]), found[0], created=False)
+        return Created(get_document(session, found[1]), found[0], created=False, renderer_version=version_name)
     except Exception:
         session.rollback()
         raise
-    return Created(get_document(session, document.id), version.id, created=True)
+    return Created(get_document(session, document.id), version.id, created=True, renderer_version=version_name)
 

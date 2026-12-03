@@ -152,6 +152,8 @@ export const liveAdapter: DataAdapter = {
   updateDocumentDraft: (id, draftId, version, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`,
       send("PATCH", { version, content })),
+  estimateDraftPages: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/page-estimate`),
   approveDocumentDraft: (id, draftId, version, acknowledgeWarnings) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/approve`,
       send("POST", { version, acknowledge_warnings: acknowledgeWarnings })),

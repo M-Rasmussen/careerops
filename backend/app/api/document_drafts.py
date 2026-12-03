@@ -26,7 +26,7 @@ from app.services.document_storage import LibraryQuotaExceededError
 from app.services.document_validation import DocumentRejectedError
 from app.services.documents import DocumentConflictError
 from app.services.resume_generation import GenerationInputError
-from app.services.resume_render import RENDERER_VERSION, RenderError
+from app.services.resume_render import RenderError
 
 router = APIRouter(prefix="/api/applications/{application_id}/document-drafts", tags=["document drafts"])
 
@@ -87,6 +87,8 @@ class DocumentDraftRead(DocumentDraftSummary):
     content: Content | None  # the current, editable version
     resume: Resume | None  # `content` under the snapshot's employers, titles, dates and schools
     report: ValidationReport | None  # checks of `content`: blocking findings and warnings
+    fact_kinds: dict[str, Literal["heading", "context", "accomplishment"]] | None = None  # v5: how each fact is read
+    skill_options: list[dict[str, Any]] | None = None  # v5: the skills the checks accept (name, category, key)
     usage: DraftUsage | None
     approvals: list[ApprovalSummary]  # newest revision first
 
@@ -148,6 +150,22 @@ def list_drafts(application_id: uuid.UUID, session: Session = Depends(get_db)) -
 @router.get("/{draft_id}", response_model=DocumentDraftRead)
 def get_draft(application_id: uuid.UUID, draft_id: uuid.UUID, session: Session = Depends(get_db)) -> DocumentDraftRead:
     return _read(session, *_errors(lambda: service.get(session, application_id, draft_id)))
+
+
+class PageEstimateRead(BaseModel):
+    pages: int  # of the PDF this saved revision would become if approved now (renderer_version's rules)
+    renderer_version: str
+    draft_version: int
+
+
+@router.get("/{draft_id}/page-estimate", response_model=PageEstimateRead)
+def page_estimate(application_id: uuid.UUID, draft_id: uuid.UUID, session: Session = Depends(get_db)) -> PageEstimateRead:
+    """Read-only: renders the saved revision in memory to count pages. Nothing is stored, approved or selected."""
+    try:
+        done = _errors(lambda: resume_documents.estimate_pages(session, application_id, draft_id))
+    except RenderError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    return PageEstimateRead(pages=done.pages, renderer_version=done.renderer_version, draft_version=done.draft_version)
 
 
 @router.patch("/{draft_id}", response_model=DocumentDraftRead)
@@ -215,7 +233,7 @@ def render_approval(application_id: uuid.UUID, draft_id: uuid.UUID, approval_id:
         raise HTTPException(status_code=status.HTTP_507_INSUFFICIENT_STORAGE, detail=str(exc)) from None
     if not done.created:
         response.status_code = status.HTTP_200_OK
-    return RenderedDocument(created=done.created, format=payload.format, renderer_version=RENDERER_VERSION,
+    return RenderedDocument(created=done.created, format=payload.format, renderer_version=done.renderer_version,
                             version_id=done.version_id, document=done.document)
 
 

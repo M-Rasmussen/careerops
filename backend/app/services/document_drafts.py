@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import PROMPT_VERSION, ValidationReport
+from app.agent.resume_draft_v5 import PROMPT_VERSION as V5, review_aids
 from app.agent.resume_versions import Output, assemble, check, output_model, parse
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
@@ -277,6 +278,13 @@ def discard(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) ->
 CONTACT_FIELDS = ("first_name", "middle_name", "last_name", "preferred_name", "email", "phone", "city", "region", "country")
 
 
+def contact_header(snapshot: ApplicantSnapshot) -> dict[str, Any]:
+    """The résumé header an approval freezes: contact fields and links of the application's applicant information."""
+    contact: dict[str, Any] = {f: getattr(snapshot.profile, f) for f in CONTACT_FIELDS}
+    contact["links"] = [{"kind": link.kind, "label": link.label, "url": str(link.url)} for link in snapshot.links]
+    return contact
+
+
 @dataclass(frozen=True)
 class Approved:
     approval: DocumentDraftApproval
@@ -316,9 +324,7 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
                               .where(ApplicationApplicantInfo.application_id == application_id))
         if info is None:
             raise DraftNotFoundError
-        snapshot = ApplicantSnapshot.model_validate(info.snapshot)
-        contact = {f: getattr(snapshot.profile, f) for f in CONTACT_FIELDS}
-        contact["links"] = [{"kind": link.kind, "label": link.label, "url": str(link.url)} for link in snapshot.links]
+        contact = contact_header(ApplicantSnapshot.model_validate(info.snapshot))
         generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
         approval = DocumentDraftApproval(
             id=uuid.uuid4(), application_id=application_id, draft_id=draft.id, draft_version=draft.version,
@@ -417,6 +423,7 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
         "content": content,
         "resume": assemble(evidence, content, generated, draft.prompt_version) if content else None,
         "report": report,
+        **(review_aids(evidence) if draft.prompt_version == V5 else {"fact_kinds": None, "skill_options": None}),
         "approvals": _approval_summaries(session, draft.id),
         "usage": None if run is None else {
             "provider": run.provider, "model": run.model, "status": run.status, "cost_status": run.cost_status,

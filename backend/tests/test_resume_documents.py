@@ -181,7 +181,7 @@ def test_the_library_quota_applies_and_nothing_is_left_behind(engine: Engine) ->
 
 def test_a_failure_after_storing_rolls_everything_back(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     f, draft_id, approval_id = _approved(engine)
-    monkeypatch.setattr(resume_documents, "RENDERER_VERSION", "x" * 41)  # too long for its column: fails on insert
+    monkeypatch.setattr(resume_documents.resume_render, "RENDERER_VERSION", "x" * 41)  # too long for its column: fails on insert
     try:
         with Session(engine) as s:
             before = counts(s)
