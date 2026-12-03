@@ -150,6 +150,7 @@ def request_match(
                 job_fingerprint=job_fingerprint(ctx.job, ctx.job_description),
                 profile_snapshot=ctx.profile,
                 prompt_version=PROMPT_VERSION,
+                created_at=datetime.now(timezone.utc),  # orders assessments (now() ties within one transaction)
             )
             session.add(match)
             session.flush()
