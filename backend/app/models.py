@@ -932,12 +932,25 @@ class DocumentDraftApproval(Base):
     )
 
 
+# The copied approval metadata is complete, or (legacy rows only) entirely absent: never partly filled.
+PROVENANCE_ALL_OR_NONE = (
+    "(approval_sha256 IS NULL AND fingerprint_version IS NULL AND model_id IS NULL AND prompt_version IS NULL "
+    "AND approved_at IS NULL AND warnings_acknowledged IS NULL) OR (approval_sha256 IS NOT NULL AND fingerprint_version "
+    "IS NOT NULL AND model_id IS NOT NULL AND prompt_version IS NOT NULL AND approved_at IS NOT NULL AND "
+    "warnings_acknowledged IS NOT NULL)"
+)
+
+
 class RenderedDocumentVersion(Base):
     """Provenance of a document version rendered from an approval (Stage 2D.4C), one row per generated version.
     The approval, application and draft ids are copied values, not foreign keys: an approval goes with its draft when
     a Preparing application is deleted, while a document kept in the library must keep saying where it came from.
-    Insert-only (trigger); removed only with its version. One rendering per approval, format and renderer version
-    (unique), so a repeated request returns the existing document instead of storing another."""
+    Since 2D.4E it also copies, at rendering, the approval's content fingerprint (resume_documents.approval_fingerprint,
+    `fingerprint_version`), model, prompt version, approval time and warning acknowledgement: enough to identify what
+    was approved, not to reconstruct it (the approval's evidence and text go with the approval). Those columns are all
+    set, or all empty only for a row rendered before 2D.4E whose approval no longer existed at migration (CHECK).
+    Insert-only: UPDATE is refused, and DELETE is refused while its version exists (it goes only with its version).
+    One rendering per approval, format and renderer version (unique), so a repeated request returns the existing one."""
 
     __tablename__ = "rendered_document_versions"
 
@@ -948,9 +961,17 @@ class RenderedDocumentVersion(Base):
     draft_version: Mapped[int] = mapped_column(Integer)
     format: Mapped[str] = mapped_column(String(10))
     renderer_version: Mapped[str] = mapped_column(String(40))
+    approval_sha256: Mapped[str | None] = mapped_column(String(64))  # the approval content, not the file's bytes
+    fingerprint_version: Mapped[str | None] = mapped_column(String(40))
+    model_id: Mapped[str | None] = mapped_column(String(220))
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    warnings_acknowledged: Mapped[bool | None] = mapped_column(Boolean)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
         CheckConstraint("format IN ('pdf', 'docx')", name="ck_rendered_document_versions_format"),
+        CheckConstraint(PROVENANCE_ALL_OR_NONE, name="ck_rendered_document_versions_provenance"),
+        CheckConstraint("approval_sha256 ~ '^[0-9a-f]{64}$'", name="ck_rendered_document_versions_sha256"),
         UniqueConstraint("approval_id", "format", "renderer_version", name="uq_rendered_document_versions_render"),
     )

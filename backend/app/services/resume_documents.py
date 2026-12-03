@@ -7,8 +7,11 @@ lock), re-checks for an existing rendering, stores the bytes within the quota, a
 (source "generated") and its provenance row. Any failure rolls all of it back. Never a master, never selected; no
 model call. Rendering happens before any lock (it's pure), so a slow rendering never blocks other changes."""
 
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +26,18 @@ from app.services.documents import get_document
 from app.services.resume_render import FORMATS, RENDERER_VERSION, RenderError, render
 
 FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
+FINGERPRINT_VERSION = "approval-content-v1"
+
+
+def approval_fingerprint(resume: dict[str, Any], contact: dict[str, Any]) -> str:
+    """SHA-256 (hex) of an approval's frozen content, reproducible from the stored approval:
+    UTF-8 bytes of the JSON object {"contact": <approval.contact>, "format": "approval-content-v1",
+    "resume": <approval.resume>} (values exactly as stored, JSON types), keys sorted at every level, separators ","
+    and ":", no whitespace, non-ASCII characters written as themselves. Changing any of this needs a new
+    FINGERPRINT_VERSION. It identifies the approved content; it can't be turned back into it."""
+    canonical = json.dumps({"contact": contact, "format": FINGERPRINT_VERSION, "resume": resume}, sort_keys=True,
+                           ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -58,6 +73,12 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
     if validated.media_type != MEDIA_TYPES[fmt]:
         raise RenderError("The rendered file didn't validate as the requested format.")
     draft_version, approval_ref = approval.draft_version, (approval.id, approval.draft_id)
+    # Copied now from the frozen approval, so a kept document still says what it was rendered from after the approval
+    # has gone with its draft.
+    frozen = {"approval_sha256": approval_fingerprint(approval.resume, approval.contact),
+              "fingerprint_version": FINGERPRINT_VERSION, "model_id": approval.model_id,
+              "prompt_version": approval.prompt_version, "approved_at": approval.approved_at,
+              "warnings_acknowledged": approval.warnings_acknowledged}
     session.commit()  # ends the read; the write below starts with the application lock
     try:
         _lock_preparing(session, application_id)
@@ -76,7 +97,7 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
         session.flush()
         session.add(RenderedDocumentVersion(version_id=version.id, approval_id=approval_ref[0], application_id=application_id,
                                             draft_id=approval_ref[1], draft_version=draft_version, format=fmt,
-                                            renderer_version=RENDERER_VERSION))
+                                            renderer_version=RENDERER_VERSION, **frozen))
         session.commit()
     except IntegrityError:
         session.rollback()  # backstop: the same rendering stored concurrently
