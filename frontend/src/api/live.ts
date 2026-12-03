@@ -117,6 +117,9 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/applicant-profile/${c}/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   reorderProfileRecords: (c, ids) => json(`/api/applicant-profile/${c}/order`, send("PUT", { ids })),
+  accomplishmentTargets: () => json("/api/applicant-profile/accomplishments/targets"),
+  previewAccomplishment: (input) => json("/api/applicant-profile/accomplishments/preview", send("POST", input)),
+  saveAccomplishment: (input) => json("/api/applicant-profile/accomplishments", send("POST", input)),
   // The raw file is the request body (type detected by content on the server); it is never stored.
   previewResume: (file) =>
     json("/api/applicant-profile/resume/preview", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),

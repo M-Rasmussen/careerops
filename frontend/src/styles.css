@@ -348,3 +348,19 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .skill-rows dt { display: inline; font-weight: 600; }
 .skill-rows dd { display: inline; margin: 0; }
 .draft-available { margin-top: 0.75rem; }
+
+/* Stage 2D.7A: Requirements to Verify */
+.requirement-list { list-style: none; padding: 0; margin: 0.4rem 0 0; display: grid; gap: 0.6rem; }
+.requirement-list > li { border: 1px solid var(--border, #e3e3e3); border-radius: 7px; padding: 0.55rem 0.7rem; }
+.requirement-list p { margin: 0.25rem 0; }
+.requirement-head { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: baseline; }
+.requirement-partially_supported, .requirement-supported_by_dates { color: var(--offer); }
+.requirement-not_documented, .requirement-uncertain { color: var(--muted); }
+.requirement-not_demonstrated { color: var(--muted); border-style: dashed; }
+.add-experience { margin-top: 0.5rem; }
+.add-experience form { display: grid; gap: 0.5rem; max-width: 40rem; }
+.add-experience label { display: grid; gap: 0.2rem; font-size: 0.85rem; }
+.add-experience fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.add-experience fieldset label { display: flex; gap: 0.3rem; align-items: center; }
+.add-experience textarea, .add-experience input:not([type]), .add-experience select { width: 100%; box-sizing: border-box; }
+.proposed { margin: 0.3rem 0; padding: 0.4rem 0.7rem; border-left: 3px solid var(--primary); background: var(--surface); }

@@ -758,6 +758,31 @@ export interface ApplicationDocuments {
 export interface CitedText { text: string; facts: string[] }
 export interface DraftSection { ref: string; bullets: CitedText[] }
 export interface DraftGap { requirement: string; note: string }
+/** Stage 2D.7A: how much of a gap the draft's own evidence covers (deterministic; about the evidence, not the person). */
+export type RequirementStatus = "partially_supported" | "not_documented" | "not_demonstrated" | "uncertain" | "supported_by_dates";
+export interface DraftRequirement extends DraftGap {
+  status: RequirementStatus;
+  explanation: string;
+  /** Up to 3 related accomplishments from the draft's evidence. */
+  evidence: { id: string; record: string; record_name: string; text: string }[];
+  /** Duration requirements of a role or of employment in general (lower bounds; never written onto a resume). */
+  duration: { required_years: number; months_at_least: number; scope: "role" | "total"; role: string | null;
+    records: string[]; undated: string[] } | null;
+}
+export type AccomplishmentSource = "experience" | "projects";
+export interface AccomplishmentTarget { source: AccomplishmentSource; id: string; name: string; title: string | null; groups: string[] }
+export interface AccomplishmentInput {
+  source: AccomplishmentSource; record_id: string; group: string | null; action: string; technologies: string[];
+  result: string | null; context: string | null; requirement: string | null;
+}
+export interface AccomplishmentPreview {
+  /** The exact line that would be saved. */
+  text: string; record_name: string; group: string | null;
+  issues: { severity: "blocking" | "warning"; code: string; message: string }[];
+  /** Technologies named that aren't in My Profile's skills: offered separately, never added automatically. */
+  new_skills: string[]; base_sha256: string; blocked: boolean;
+}
+export interface AccomplishmentSaved { saved: boolean; text: string; source: AccomplishmentSource; record: ProfileRecord }
 export interface ResumeDraftContent {
   summary: CitedText[];
   experience: DraftSection[];
@@ -837,6 +862,8 @@ export interface DocumentDraft extends DocumentDraftSummary {
   fact_kinds?: Record<string, "heading" | "context" | "accomplishment"> | null;
   /** v5 only: the skills that can be added (nothing else passes the checks). */
   skill_options?: SkillOption[] | null;
+  /** The saved revision's gaps, classified against this draft's own evidence (recomputed on read, never stored). */
+  requirements?: DraftRequirement[] | null;
   /** Approved revisions of this draft (newest first). An approval is frozen: later edits never change it. */
   approvals: DraftApproval[];
   usage: {
@@ -929,6 +956,12 @@ export interface DataAdapter {
   deleteProfileRecord(collection: ProfileCollection, id: string): Promise<void>;
   /** Every record id of the collection, in the new order (links, education, experience). */
   reorderProfileRecords(collection: Exclude<ProfileCollection, "skills">, ids: string[]): Promise<ProfileRecord[]>;
+  /** Employment and project records an accomplishment can be added to, with each job's client/context groups. */
+  accomplishmentTargets(): Promise<AccomplishmentTarget[]>;
+  /** The exact line that would be added and what the checks found. Changes nothing. */
+  previewAccomplishment(input: AccomplishmentInput): Promise<AccomplishmentPreview>;
+  /** Adds the confirmed line to that record of My Profile (409 if it changed since the preview; a repeat changes nothing). */
+  saveAccomplishment(input: AccomplishmentInput & { base_sha256: string; confirmed: true }): Promise<AccomplishmentSaved>;
   /** The application's own copy of My Profile (created by startApplicationDraft). */
   getApplicantInfo(applicationId: string): Promise<ApplicantInfo>;
   /** Changes this application's copy only, never My Profile. */

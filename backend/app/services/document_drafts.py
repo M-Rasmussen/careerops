@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import ValidationReport
+from app.agent.requirements import CLASSIFIER_VERSION, classify_gaps
 from app.agent.resume_draft_v5 import PROMPT_VERSION as V5, review_aids
 from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse
 from app.agent.resume_facts import ResumeEvidence, build_evidence, evidence_from_json, evidence_to_json
@@ -432,6 +433,9 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
         "resume": assemble(evidence, content, generated, draft.prompt_version) if content else None,
         "report": report,
         **(review_aids(evidence) if draft.prompt_version == V5 else {"fact_kinds": None, "skill_options": None}),
+        # Requirements to Verify: the saved revision's gaps against this draft's own evidence (recomputed, never stored)
+        "requirements": classify_gaps(content.gaps, evidence, draft.created_at.date()) if content else None,
+        "requirements_version": CLASSIFIER_VERSION if content else None,
         "approvals": _approval_summaries(session, draft.id),
         "usage": None if run is None else {
             "provider": run.provider, "model": run.model, "status": run.status, "cost_status": run.cost_status,

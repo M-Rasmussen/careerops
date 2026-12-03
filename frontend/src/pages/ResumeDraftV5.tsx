@@ -3,6 +3,7 @@
 // change edits an unsaved working copy; Save sends it through the usual PATCH (draft version checked, the server
 // re-runs v5's checks), so nothing here can bypass them. Headings come from the evidence and are read-only; a bullet's
 // group follows from what it cites, so it can't be moved into another client's group.
+import { RequirementsToVerify } from "./RequirementsToVerify";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useData } from "../api/context";
@@ -326,9 +327,7 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
             the resume and {available.filter((p) => !p.listed).length === 1 ? "wasn't" : "weren't"} listed as left out by the draft.
           </p>
         )}
-        <h4>Job requirements without evidence</h4>
-        {work.gaps.length ? <ul className="reasons">{work.gaps.map((g, n) => <li key={n}><strong>{g.requirement}:</strong> {g.note}</li>)}</ul>
-          : <p className="muted small">None listed. That doesn't mean every requirement is met.</p>}
+        <RequirementsToVerify requirements={draft.requirements} gaps={work.gaps} />
       </section>
     </>
   );

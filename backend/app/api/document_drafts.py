@@ -89,6 +89,9 @@ class DocumentDraftRead(DocumentDraftSummary):
     report: ValidationReport | None  # checks of `content`: blocking findings and warnings
     fact_kinds: dict[str, Literal["heading", "context", "accomplishment"]] | None = None  # v5: how each fact is read
     skill_options: list[dict[str, Any]] | None = None  # v5: the skills the checks accept (name, category, key)
+    # Stage 2D.7A: each gap of `content` (requirement + note unchanged) classified against `evidence`; never stored
+    requirements: list[dict[str, Any]] | None = None
+    requirements_version: str | None = None
     usage: DraftUsage | None
     approvals: list[ApprovalSummary]  # newest revision first
 

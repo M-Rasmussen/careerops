@@ -4,7 +4,7 @@ no authentication in CareerOps, so anyone who can reach the API can read this pr
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from app.schemas import (
     ApplicantProfileUpdate, ApplicantProjectUpdate, ApplicantSkillUpdate, RecordOrder,
 )
 from app.services import applicant_profile as service
+from app.services import profile_evidence as evidence
 
 router = APIRouter(prefix="/api/applicant-profile", tags=["applicant profile"])
 
@@ -76,3 +77,44 @@ for _name, _update in (("links", ApplicantLinkUpdate), ("education", ApplicantEd
                        ("experience", ApplicantExperienceUpdate), ("skills", ApplicantSkillUpdate),
                        ("projects", ApplicantProjectUpdate)):
     _register(_name, _update)
+
+
+# --- Stage 2D.7A: one accomplishment from "Requirements to Verify" (the applicant's own words, confirmed) ---
+
+
+@router.get("/accomplishments/targets", name="accomplishment_targets")
+def accomplishment_targets(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Employment and project records an accomplishment can be added to, with each job's client/context groups."""
+    return evidence.targets(session)
+
+
+def _preview_read(p: evidence.Preview) -> dict[str, Any]:
+    return {"text": p.text, "record_name": p.record_name, "group": p.group, "issues": p.issues, "new_skills": p.new_skills,
+            "base_sha256": p.base_sha256, "blocked": p.blocked}
+
+
+@router.post("/accomplishments/preview", name="preview_accomplishment")
+def preview_accomplishment(payload: evidence.AccomplishmentInput, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """The exact line that would be saved, and what the checks found. Changes nothing."""
+    try:
+        return _preview_read(evidence.preview(session, payload))
+    except evidence.TargetError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+
+
+@router.post("/accomplishments", name="save_accomplishment")
+def save_accomplishment(payload: evidence.AccomplishmentSave, response: Response,
+                        session: Session = Depends(get_db)) -> dict[str, Any]:
+    """201 saved; 200 this exact line was already saved (a repeated request); 409 the record changed since the preview;
+    422 blocking findings, or the record/group is gone."""
+    try:
+        saved, record = evidence.save(session, payload)
+    except evidence.TargetError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except evidence.StaleRecordError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This record changed in My Profile since the preview. Review it again.") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    response.status_code = status.HTTP_201_CREATED if saved else status.HTTP_200_OK
+    return {"saved": saved, "text": evidence.compose(payload), "source": payload.source, "record": record.model_dump(mode="json")}

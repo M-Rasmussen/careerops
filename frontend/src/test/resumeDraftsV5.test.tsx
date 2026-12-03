@@ -326,3 +326,132 @@ describe("2D.6A review improvements", () => {
     expect(within(projects).queryByRole("group", { name: "Available projects" })).not.toBeInTheDocument();
   });
 });
+
+// --- Stage 2D.7A: Requirements to Verify and "Add my experience" ---
+
+const REQUIREMENTS: DocumentDraft["requirements"] = [
+  { requirement: "Experience performing code reviews", note: "No code review work is described.", status: "not_documented",
+    explanation: "Your profile mentions code, but no accomplishment shows this. Your experience may not be written down yet.",
+    evidence: [], duration: null },
+  { requirement: "Production APIs using Express", note: "Only a personal project.", status: "partially_supported",
+    explanation: "Related accomplishments appear only in personal projects, but they don't fully establish this requirement.",
+    evidence: [{ id: "P1.1", record: "P1", record_name: "Incident Tracker", text: "Built the Express API for incident intake" }],
+    duration: null },
+];
+const TARGETS = [
+  { source: "experience" as const, id: "r2", name: "Fictional Consulting Group", title: "Software Engineer",
+    groups: ["Client: Northwind Telecom", "Client: Harbor Retirement"] },
+  { source: "experience" as const, id: "r1", name: "Example Labs", title: "AI Trainer", groups: [] },
+];
+const PREVIEW = { text: "Reviewed pull requests for the order-status service. Technologies: Kotlin.", record_name: "Fictional Consulting Group",
+  group: "Client: Northwind Telecom", issues: [], new_skills: ["Kotlin"], base_sha256: "a".repeat(64), blocked: false };
+
+function captureAdapter(over: Partial<DataAdapter> = {}) {
+  return adapterWith(makeDraft({ requirements: REQUIREMENTS }), {
+    accomplishmentTargets: async () => TARGETS,
+    previewAccomplishment: async () => PREVIEW,
+    saveAccomplishment: async () => ({ saved: true, text: PREVIEW.text, source: "experience", record: { id: "r2" } as never }),
+    ...over,
+  });
+}
+
+const verify = () => within(draftArea().getByRole("region", { name: "Requirements to Verify" }));
+
+async function fillForm() {
+  await userEvent.click(within(verify().getByRole("listitem", { name: "Experience performing code reviews" }))
+    .getByRole("button", { name: "Add my experience" }));
+  const form = within(await verify().findByRole("form", { name: "Add my experience" }));
+  await userEvent.selectOptions(await form.findByLabelText("Employer or project"), "r2");
+  await userEvent.selectOptions(form.getByLabelText("Client/context"), "Client: Northwind Telecom");
+  await userEvent.type(form.getByLabelText("What did you personally do? *"), "Reviewed pull requests for the order-status service");
+  await userEvent.type(form.getByLabelText(/Technologies used/), "Kotlin");
+  return form;
+}
+
+describe("Requirements to Verify", () => {
+  it("shows each requirement with its classification, explanation, the draft's note and related evidence", async () => {
+    await open(captureAdapter());
+    expect(draftArea().queryByText("Job requirements without evidence")).not.toBeInTheDocument();
+    const first = within(verify().getByRole("listitem", { name: "Experience performing code reviews" }));
+    expect(first.getByText("Not documented")).toBeInTheDocument();
+    expect(first.getByText(/may not be written down yet/)).toBeInTheDocument();
+    expect(first.getByText("Draft note: No code review work is described.")).toBeInTheDocument();
+    const second = within(verify().getByRole("listitem", { name: "Production APIs using Express" }));
+    expect(second.getByText("Partially supported")).toBeInTheDocument();
+    expect(second.getByText("Incident Tracker: Built the Express API for incident intake")).toBeInTheDocument();
+    expect(verify().getAllByRole("button", { name: "Add my experience" })).toHaveLength(2);
+  });
+
+  it("previews the exact line, needs confirmation, saves it to My Profile and offers new skills separately", async () => {
+    const adapter = captureAdapter();
+    await open(adapter);
+    await fillForm();
+    await userEvent.click(verify().getByRole("button", { name: "Preview" }));
+    expect(adapter.previewAccomplishment).toHaveBeenCalledWith({
+      source: "experience", record_id: "r2", group: "Client: Northwind Telecom",
+      action: "Reviewed pull requests for the order-status service", technologies: ["Kotlin"], result: null, context: null,
+      requirement: "Experience performing code reviews" });
+    const confirm = within(await verify().findByRole("group", { name: "Confirm accomplishment" }));
+    expect(confirm.getByText(PREVIEW.text)).toBeInTheDocument();
+    expect(confirm.getByText("Client: Northwind Telecom")).toBeInTheDocument();
+    const button = confirm.getByRole("button", { name: "Confirm and save" });
+    expect(button).toBeDisabled();
+    await userEvent.click(confirm.getByLabelText(/This is accurate/));
+    await userEvent.click(button);
+    expect(await verify().findByText("Experience saved to My Profile.")).toBeInTheDocument();
+    expect(adapter.saveAccomplishment).toHaveBeenCalledWith(expect.objectContaining({
+      record_id: "r2", base_sha256: PREVIEW.base_sha256, confirmed: true }));
+    expect(verify().getByRole("link", { name: "View in My Profile" })).toHaveAttribute("href", "/profile");
+    expect(verify().getByText("Create a new resume version to use this experience.")).toBeInTheDocument();
+    expect(verify().queryByRole("button", { name: /new resume version/i })).not.toBeInTheDocument(); // informational only
+    expect(adapter.createProfileRecord).not.toHaveBeenCalled(); // skills are never added automatically
+    await userEvent.click(verify().getByRole("button", { name: "Add Kotlin to Skills" }));
+    expect(adapter.createProfileRecord).toHaveBeenCalledWith("skills", { name: "Kotlin", category: "Technical" });
+    expect(adapter.createDocumentDraft).not.toHaveBeenCalled();
+    expect(adapter.updateDocumentDraft).not.toHaveBeenCalled(); // this draft is never changed
+  });
+
+  it("cancels without saving, from the form or the preview", async () => {
+    const adapter = captureAdapter();
+    await open(adapter);
+    await fillForm();
+    await userEvent.click(verify().getByRole("button", { name: "Cancel" }));
+    expect(verify().queryByRole("form", { name: "Add my experience" })).not.toBeInTheDocument();
+    await fillForm();
+    await userEvent.click(verify().getByRole("button", { name: "Preview" }));
+    await verify().findByRole("group", { name: "Confirm accomplishment" });
+    await userEvent.click(verify().getByRole("button", { name: "Edit" }));
+    expect(verify().getByLabelText("What did you personally do? *")).toHaveValue("Reviewed pull requests for the order-status service");
+    await userEvent.click(verify().getByRole("button", { name: "Preview" }));
+    await userEvent.click(await verify().findByRole("button", { name: "Cancel" }));
+    expect(adapter.saveAccomplishment).not.toHaveBeenCalled();
+  });
+
+  it("can't confirm a blocked line, and a changed record sends the user back to review", async () => {
+    const blocked = { ...PREVIEW, blocked: true, issues: [{ severity: "blocking" as const, code: "duplicate", message: "Fictional Consulting Group already has this accomplishment." }] };
+    const adapter = captureAdapter({ previewAccomplishment: async () => blocked });
+    await open(adapter);
+    await fillForm();
+    await userEvent.click(verify().getByRole("button", { name: "Preview" }));
+    expect(await verify().findByRole("alert")).toHaveTextContent("already has this accomplishment");
+    expect(verify().queryByLabelText(/This is accurate/)).not.toBeInTheDocument();
+    expect(verify().getByRole("button", { name: "Confirm and save" })).toBeDisabled();
+
+    vi.mocked(adapter.previewAccomplishment).mockResolvedValue(PREVIEW);
+    vi.mocked(adapter.saveAccomplishment).mockRejectedValue(new ApiError(409, "This record changed in My Profile since the preview. Review it again."));
+    await userEvent.click(verify().getByRole("button", { name: "Edit" }));
+    await userEvent.click(verify().getByRole("button", { name: "Preview" }));
+    await userEvent.click(await verify().findByLabelText(/This is accurate/));
+    await userEvent.click(verify().getByRole("button", { name: "Confirm and save" }));
+    expect(await verify().findByRole("alert")).toHaveTextContent("Review it again");
+    expect(verify().getByRole("form", { name: "Add my experience" })).toBeInTheDocument();
+  });
+
+  it("points to My Profile when there's no record of that kind", async () => {
+    await open(captureAdapter());
+    await userEvent.click(verify().getAllByRole("button", { name: "Add my experience" })[0]);
+    await verify().findByLabelText("Employer or project");
+    await userEvent.click(verify().getByLabelText("Personal project"));
+    expect(verify().getByRole("link", { name: "Add one in My Profile" })).toHaveAttribute("href", "/profile");
+  });
+});

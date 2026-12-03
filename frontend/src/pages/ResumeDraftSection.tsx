@@ -1,3 +1,4 @@
+import { RequirementsToVerify } from "./RequirementsToVerify";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useData } from "../api/context";
@@ -524,12 +525,7 @@ function DraftContent({ draft, edits, editable, onEdit }: {
         <dt>Education</dt><dd>{education.length ? education.join("; ") : "None chosen"}</dd>
         <dt>Left out</dt><dd>{omitted.length ? omitted.join("; ") : "Nothing listed"}</dd>
       </dl>
-      <section aria-label="Gaps">
-        <h3>Job requirements without evidence</h3>
-        {c.gaps.length ? (
-          <ul className="reasons">{c.gaps.map((g, i) => <li key={i}><strong>{g.requirement}:</strong> {g.note}</li>)}</ul>
-        ) : <p className="muted small">None listed. That doesn't mean every requirement is met.</p>}
-      </section>
+      <RequirementsToVerify requirements={draft.requirements} gaps={c.gaps} />
     </>
   );
 }

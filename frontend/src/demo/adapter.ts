@@ -311,6 +311,10 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async createDocumentDraft() { throw new ApiError(422, "The demo doesn't generate resumes."); },
     async updateDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async estimateDraftPages() { throw new ApiError(404, "Draft or application not found"); },
+    // The demo has no drafts, so "Requirements to Verify" (the only caller) never appears.
+    async accomplishmentTargets() { return []; },
+    async previewAccomplishment() { throw new ApiError(404, "Not available in the demo"); },
+    async saveAccomplishment() { throw new ApiError(404, "Not available in the demo"); },
     async discardDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async approveDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async createDocumentFromApproval() { throw new ApiError(404, "Approval or application not found"); },
