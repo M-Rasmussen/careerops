@@ -44,6 +44,7 @@ class ModelReply:
     cost_usd: Decimal | None = None  # provider-reported cost (OpenRouter `usage.cost`); None = not reported
     finish_reason: str | None = None  # "stop", "length" (output truncated), "error", "content_filter", ...
     response_id: str | None = None  # provider's id for the request (for reconciliation; never shown to the model)
+    served_by: str | None = None  # OpenRouter: the upstream provider that answered (e.g. "Anthropic"), if reported
 
 
 class ModelProvider(Protocol):
@@ -171,10 +172,11 @@ def parse_chat_completion(raw: bytes) -> ModelReply:
     try:
         data = json.loads(raw)
         usage = data.get("usage") or {}
-        rid = data.get("id")
+        rid, served = data.get("id"), data.get("provider")
         meta = dict(
             input_tokens=_count(usage.get("prompt_tokens")), output_tokens=_count(usage.get("completion_tokens")),
             cost_usd=_cost(usage.get("cost")), response_id=rid if isinstance(rid, str) and len(rid) <= 200 else None,
+            served_by=served if isinstance(served, str) and len(served) <= 100 else None,
         )
         choice = (data.get("choices") or [None])[0]
         if data.get("error") is not None or (isinstance(choice, dict) and (

@@ -51,3 +51,94 @@ Models: `qwen3:4b-instruct-2507-q4_K_M` (4B), `qwen3:8b-q4_K_M` (8B, hidden reas
 - Neither local model is suitable unattended; every draft needs line-by-line human review.
 - The checks catch unsupported numbers, technologies, skills and citations; they cannot detect changed meaning or added
   outcomes when the words used are generic ("efficiency", "performance").
+
+## Cloud comparison (Stage 2D.3B, prepared, not run)
+
+Candidates (OpenRouter catalog, 2026-12-02; prices change, so re-run `plan` first): economical
+`anthropic/claude-haiku-5.5` ($0.10 / $0.50 per million input / output tokens, reasoning optional) and stronger
+`anthropic/claude-sonnet-5.5` ($2 / $10, reasoning mandatory, default effort high). Worst case per run at 4000 output
+tokens: $0.0024 and $0.047; one run per scenario for both: $0.148; two rounds: about $0.30.
+
+Same fixtures, prompt `resume-draft-v2`, `GENERATION_MAX_OUTPUT_TOKENS` 4000 and criteria as above, through the same
+metered path, with `backend/scripts/resume_benchmark.py` (`plan`, `run`, `drop`; see its docstring).
+
+### Safeguards
+
+- Fictional scenarios only (in the script); every call is `generate_resume` → `metered_completion`: allowlist (the
+  model must be in `GENERATION_MODELS`, set on the benchmark command only, never in `.env`), $0.25 per-generation cap,
+  budget = the scratch database's ledger capped at $1.00 by the script, no retry by CareerOps.
+- Database: only `careerops_bench_[a-z0-9_]+`; the connection URL and the server's `current_database()` must both be
+  that database; a migrated database containing applicant profiles, applications, documents or jobs is refused, as is
+  an unmigrated database with tables. `drop` removes only a name that passes the same check.
+- Interrupted runs: the reservation stays charged; after 1 hour it becomes `assumed` (still counted). The ledger lives
+  in the scratch database, so dropping it forgets the spend: the OpenRouter key's own $1 limit is the hard cap.
+- Results (stdout, JSON lines, fictional data): model id, prompt version, finish reason, input/output tokens (output
+  includes reasoning), latency, estimated/reported cost and cost status, findings, the assembled draft, `served_by`.
+  Nothing is written to application logs (the metered path logs at most an exception type and run id).
+
+### Routing (unchanged)
+
+Every OpenRouter request sends only the allowlisted `model` (no `models` list, so never another model), a strict
+`json_schema` `response_format`, and `provider: {data_collection: "deny", require_parameters: true, max_price}`; models
+without structured-output support are refused before any call. Provider-level failover within the same model stays
+on (OpenRouter's `allow_fallbacks` defaults to true: if an attempt fails before any output, another provider of the same
+model is tried). Turning it off (`allow_fallbacks: false`) would mean only the top-ranked provider is used: fewer hidden
+attempts, but a single provider outage fails the run. Whether a failed attempt is billed is not documented. Kept on;
+not changed without a decision. Limitation: OpenRouter's documented response has no top-level provider name, so
+`served_by` is recorded only when a response includes one and is usually empty; results may come from different
+providers (Anthropic, Google Vertex, Azure, Amazon Bedrock) of the same model. Bedrock and Claude Platform on AWS list
+`response_format` but not strict structured outputs; malformed output is still rejected locally (and billed).
+
+### OpenRouter key setup (you, before any paid run)
+
+1. Credits: buy a small amount on openrouter.ai. OpenRouter publishes no minimum purchase amount; its fee is 5.5% with
+   a $0.80 minimum per purchase. **Auto top-up:** OpenRouter offers it ("auto top up so that the balance is replenished
+   when it gets below the set threshold"); make sure it is not enabled on the Credits page (no saved threshold), so the
+   balance can't refill itself.
+2. Privacy settings: confirm Input & Output Logging is off and "use of inputs/outputs" is off.
+3. Keys → Create key, name `careerops-benchmark`, **Credit limit $1** with **no reset** (a lifetime cap; if the dialog
+   forces a reset interval, don't use the key and say so). Copy it once; it is shown only at creation.
+4. From the repository root, put it in `.env` (gitignored, mode 600) without echoing it, without shell history and without duplicate entries
+   (replaces an existing `OPENROUTER_API_KEY=` line):
+   ```bash
+   read -rsp 'OpenRouter key: ' K && echo && K="$K" python3 - <<'PY'
+   import os, pathlib
+   p, k = pathlib.Path(".env"), os.environ["K"].strip()
+   if not k.startswith("sk-or-"):
+       raise SystemExit("That doesn't look like an OpenRouter key; .env unchanged.")
+   kept = [l for l in p.read_text().splitlines() if not l.startswith("OPENROUTER_API_KEY=")]
+   p.write_text("\n".join(kept + [f"OPENROUTER_API_KEY={k}"]) + "\n")
+   PY
+   unset K; grep -c '^OPENROUTER_API_KEY=.\+' .env   # 1 (never prints the key)
+   ```
+5. Check what the containers receive (no model call; the second command is OpenRouter's free key-info request and
+   prints only the limit fields):
+   ```bash
+   docker compose run --rm --no-deps -T --entrypoint python api -c \
+     'import os; print("key present:", bool(os.environ.get("OPENROUTER_API_KEY")))'
+   docker compose run --rm --no-deps -T --entrypoint python api -c '
+   import json, os, urllib.request
+   r = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + os.environ["OPENROUTER_API_KEY"]})
+   d = json.load(urllib.request.urlopen(r, timeout=30))["data"]
+   print({k: d.get(k) for k in ("limit", "limit_reset", "limit_remaining", "usage")})'
+   ```
+   Expect `limit` 1 and `limit_reset` None. `docker compose run` reads `.env` each time, so the benchmark needs no
+   restart. The running API only sees the key after `docker compose up -d --wait api` (not needed for the benchmark;
+   with an empty `GENERATION_MODELS` it still can't use cloud models).
+6. Run (one run per scenario first; Haiku scenario A alone is the cheapest probe of routing and privacy):
+   ```bash
+   M="openrouter:anthropic/claude-haiku-5.5,openrouter:anthropic/claude-sonnet-5.5"
+   DB=careerops_bench_$(date -u +%Y%m%d%H%M%S)
+   docker compose exec -T db sh -c "createdb -U \"\$POSTGRES_USER\" $DB"
+   docker compose run --rm --no-deps -T -e GENERATION_MODELS="$M" --entrypoint python api -m scripts.resume_benchmark plan ${M//,/ }
+   docker compose run --rm --no-deps -T -e GENERATION_MODELS="$M" --entrypoint python api \
+     -m scripts.resume_benchmark run "$DB" openrouter:anthropic/claude-haiku-5.5 --scenarios A > haiku-A.jsonl
+   ```
+7. Afterwards: delete the key on OpenRouter's Keys page (a deleted or disabled key is refused with 401), remove it
+   locally with `sed -i '/^OPENROUTER_API_KEY=/d' .env`, and drop the scratch database with
+   `docker compose run --rm --no-deps -T --entrypoint python api -m scripts.resume_benchmark drop "$DB"`.
+
+Review each draft for: schema compliance; blocking findings; unsupported claims the checks miss; metrics kept with
+their meaning; leadership/outcome inflation; project vs employer technology attribution; employment omissions; summary
+quality; clarity and naturalness; latency; input/output tokens; reported cost. Compare with 8B v2 above. No blocking
+findings is not proof of accuracy.

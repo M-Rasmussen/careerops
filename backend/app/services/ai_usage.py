@@ -233,6 +233,13 @@ def _parse_structured(reply: ModelReply) -> Any:
         raise ProviderError("invalid_response", "The model's output wasn't valid JSON", reply=reply) from None
 
 
+def worst_case(price: pricing.ModelPrice, messages: list[dict[str, Any]], response_format: dict[str, Any] | None,
+               settings: GenerationSettings) -> Decimal:
+    """The estimate a cloud call is reserved at: the whole request as prompt plus every allowed output token."""
+    payload = {"messages": messages, "response_format": response_format}
+    return pricing.worst_case_cost(price, pricing.estimate_prompt_tokens(payload), settings.max_output_tokens)
+
+
 def metered_completion(
     factory: Callable[[], Session], settings: GenerationSettings, model_id: str, messages: list[dict[str, Any]], *,
     kind: str, response_format: dict[str, Any] | None = None, operation_id: uuid.UUID | None = None,
@@ -255,8 +262,7 @@ def metered_completion(
         price = (catalog or default_catalog()).price(model.model)  # network, before any DB work
         if response_format is not None and not price.structured_outputs:
             raise StructuredOutputUnsupportedError("This model doesn't support structured output.")
-        payload = {"messages": messages, "response_format": response_format}
-        estimate = pricing.worst_case_cost(price, pricing.estimate_prompt_tokens(payload), settings.max_output_tokens)
+        estimate = worst_case(price, messages, response_format, settings)
         routing: dict[str, Any] = {"data_collection": "deny", "require_parameters": True,
                                    "max_price": pricing.max_price(price)}
         if settings.require_zdr:
