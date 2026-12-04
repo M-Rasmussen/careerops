@@ -228,6 +228,33 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
       `professional_experience_years_at_least`. The summary check accepts "N years" for it (`_check_summary`
       `extra_sources`).
     - v5 drafts keep their own prompt and messages.
+- **`resume-draft-v7` — interview-focused generation (default):**
+  - **Same machinery as v5/v6:** schema, checks and assembly (`resume_draft_v5.FAMILY`); only the instructions and
+    context differ.
+  - **Instructions (`SYSTEM_PROMPT_V7`):**
+    - An expert technical résumé writer and advocate whose goal is the best chance of an interview.
+    - Start from the original résumé and tailor rather than rewrite; read the whole posting; keywords only where the
+      evidence supports them; transferable experience; keep quantified, technical accomplishments (never drop valuable
+      ones to save space).
+    - Professional experience first; only the projects that help; a tailored summary; no generic AI phrasing.
+    - A complete one page (`PAGE_WORDS_V7`, about 380–420 words) with no bullet or skill quotas.
+    - A final self-review against the original.
+    - v5's output-format section and its "Hard limits" (non-fabrication) block, reused verbatim, plus the
+      deterministic years figure.
+  - **Context, in order:**
+    1. `job_posting`: company, title and the complete description (up to 30,000 characters; v5/v6 cut it at 12,000).
+    2. `original_resume`: `services/resume_baseline.original_resume`, the master résumé from the Document Library read
+       with the isolated extractor. The header above the first section heading is dropped; emails, phones, URLs and
+       the applicant's name are redacted. `None` when there's no master résumé.
+    3. `applicant_evidence`: all of My Profile, with `professional_experience_years_at_least`.
+  - **The baseline is frozen with the draft:** `ResumeEvidence.baseline`, stored as `evidence.baseline_resume`
+    (optional key, so older drafts read as having none). The skill check also accepts skills written in it
+    (advisory).
+  - **Rendering: `resume-render-v3`** (`resume_render_v3.py`), compact for v7:
+    - 0.5" margins and tighter spacing (about 400–420 words per page vs about 380 for v2).
+    - Concise project headings: the name, then a links line; no role or dates.
+    - Built on v2's `layout`/`_pdf`/`_docx` with a `Style` preset. v2's defaults are unchanged and its output is
+      byte-identical, so v5/v6 drafts and stored documents keep v2.
 
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 

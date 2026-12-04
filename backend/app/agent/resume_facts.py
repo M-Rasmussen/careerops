@@ -89,6 +89,9 @@ class ResumeEvidence:
     education: tuple[EducationEvidence, ...]
     skills: tuple[SkillEvidence, ...]
     facts: dict[str, Fact] = field(default_factory=dict)  # every fact by id
+    # resume-draft-v7: the applicant's original résumé (master résumé text, contact details removed) as the baseline;
+    # "" when there is none or in evidence stored before v7.
+    baseline: str = ""
 
     def record(self, ref: str) -> RecordEvidence | None:
         return next((r for r in (*self.experience, *self.projects) if r.ref == ref), None)
@@ -326,6 +329,7 @@ def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
         "education": [{"ref": e.ref, "record_id": str(e.record_id), "institution": e.institution, "degree": e.degree,
                        "field_of_study": e.field_of_study, "dates": e.dates} for e in ev.education],
         "skills": [{"name": s.name, "category": s.category} for s in ev.skills],
+        **({"baseline_resume": ev.baseline} if ev.baseline else {}),
     }
 
 
@@ -344,4 +348,5 @@ def evidence_from_json(data: dict[str, Any]) -> ResumeEvidence:
     education = tuple(EducationEvidence(e["ref"], UUID(e["record_id"]), e["institution"], e["degree"], e["field_of_study"],
                                         e["dates"]) for e in data["education"])
     skills = tuple(SkillEvidence(s["name"], s["category"]) for s in data["skills"])
-    return ResumeEvidence(experience, projects, education, skills, {f.id: f for r in (*experience, *projects) for f in r.facts})
+    return ResumeEvidence(experience, projects, education, skills, {f.id: f for r in (*experience, *projects) for f in r.facts},
+                          data.get("baseline_resume") or "")

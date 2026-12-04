@@ -23,6 +23,29 @@ LINK_LABELS = {"repository": "GitHub", "demo": "Live demo", "link": "Link"}
 
 
 @dataclass(frozen=True)
+class Style:
+    """Sizes and spacing in points (margins in inches). The defaults are resume-render-v2's exact values; a renderer
+    that changes any of them has its own RENDERER_VERSION (resume_render_v3)."""
+
+    margin: float = 0.55
+    base: tuple[float, float] = (10, 12.5)  # font size, leading
+    name: tuple[float, float] = (17, 21)
+    contact: tuple[float, float, float] = (9.5, 12, 2)  # size, leading, space after
+    section: tuple[float, float, float] = (10.5, 13, 7)  # size, leading, space before
+    group: tuple[float, float, float] = (9.5, 12, 2)
+    bullet_leading: float = 12
+    links: tuple[float, float] = (9.5, 12)
+    entry_space: float = 3  # above each job / project / school
+    rule: tuple[float, float] = (1, 3)  # space before / after the line under a section title
+    docx_line_spacing: float = 1.05
+    docx_heading: tuple[float, float] = (7, 3)  # space before / after a section title
+    docx_group_before: float = 2
+
+
+V2_STYLE = Style()
+
+
+@dataclass(frozen=True)
 class Group:
     heading: str | None  # the applicant's own client/context heading; None = bullets without one
     bullets: tuple[str, ...]
@@ -86,18 +109,19 @@ def _groups(item: dict[str, Any]) -> tuple[Group, ...]:
     return tuple(out)
 
 
-def layout(resume: dict[str, Any], contact: dict[str, Any]) -> Layout:
-    """From an approval's frozen `resume` and `contact` only. Missing optional fields simply aren't shown."""
+def layout(resume: dict[str, Any], contact: dict[str, Any], concise_projects: bool = False) -> Layout:
+    """From an approval's frozen `resume` and `contact` only. Missing optional fields simply aren't shown.
+    `concise_projects`: a project's heading is its name only (its links follow on the next line), without role or dates."""
     header_links = tuple((_shown(url), url) for link in contact.get("links") or [] if (url := _http(link.get("url"))))
     skills = tuple((c, s) for g in resume.get("skill_groups") or []
                    if (c := _clean(g.get("category"))) and (s := _join(*g.get("skills", []))))
     if not skills and resume.get("skills"):
         skills = (("Skills", _join(*resume["skills"]) or ""),)
 
-    def job(i: dict[str, Any], detail: str | None) -> Job:
+    def job(i: dict[str, Any], detail: str | None, dated: bool = True) -> Job:
         links = tuple((LINK_LABELS.get(link.get("kind"), "Link"), _shown(url), url) for link in i.get("links") or []
                       if (url := _http(link.get("url"))))
-        return Job(_clean(i.get("name")) or "", detail, _clean(i.get("dates")), _groups(i), links)
+        return Job(_clean(i.get("name")) or "", detail, _clean(i.get("dates")) if dated else None, _groups(i), links)
 
     return Layout(
         name=_join(contact.get("preferred_name") or contact.get("first_name"), contact.get("last_name"), sep=" "),
@@ -107,7 +131,8 @@ def layout(resume: dict[str, Any], contact: dict[str, Any]) -> Layout:
         summary=_join(*(s.get("text") for s in resume.get("summary", [])), sep=" "),
         skills=skills,
         experience=tuple(job(i, _join(i.get("title"), i.get("location"))) for i in resume.get("experience", [])),
-        projects=tuple(job(i, _clean(i.get("title"))) for i in resume.get("projects", [])),
+        projects=tuple(job(i, None if concise_projects else _clean(i.get("title")), dated=not concise_projects)
+                       for i in resume.get("projects", [])),
         education=tuple(Job(_clean(e.get("institution")) or "", _join(e.get("degree"), e.get("field_of_study")),
                             _graduation(e.get("dates"))) for e in resume.get("education", [])),
     )
@@ -139,7 +164,7 @@ def _heading(j: Job, sep: str = " — ") -> tuple[str, str | None]:
 # --- PDF ---
 
 
-def _pdf(lay: Layout) -> bytes:
+def _pdf(lay: Layout, st: Style = V2_STYLE) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import LETTER
@@ -150,17 +175,19 @@ def _pdf(lay: Layout) -> bytes:
 
     _register_fonts()
     _check_glyphs(lay)
-    base = ParagraphStyle("base", fontName="CO-Sans", fontSize=10, leading=12.5)
-    name = ParagraphStyle("name", parent=base, fontName="CO-Sans-Bold", fontSize=17, leading=21)
-    contact = ParagraphStyle("contact", parent=base, fontSize=9.5, leading=12, spaceAfter=2)
-    section = ParagraphStyle("section", parent=base, fontName="CO-Sans-Bold", fontSize=10.5, leading=13, spaceBefore=7)
+    base = ParagraphStyle("base", fontName="CO-Sans", fontSize=st.base[0], leading=st.base[1])
+    name = ParagraphStyle("name", parent=base, fontName="CO-Sans-Bold", fontSize=st.name[0], leading=st.name[1])
+    contact = ParagraphStyle("contact", parent=base, fontSize=st.contact[0], leading=st.contact[1], spaceAfter=st.contact[2])
+    section = ParagraphStyle("section", parent=base, fontName="CO-Sans-Bold", fontSize=st.section[0], leading=st.section[1],
+                             spaceBefore=st.section[2])
     skill = ParagraphStyle("skill", parent=base, leftIndent=12, firstLineIndent=-12)  # long lines wrap under the list
-    group = ParagraphStyle("group", parent=base, fontName="CO-Sans-Bold", fontSize=9.5, leading=12, spaceBefore=2)
+    group = ParagraphStyle("group", parent=base, fontName="CO-Sans-Bold", fontSize=st.group[0], leading=st.group[1],
+                           spaceBefore=st.group[2])
     right = ParagraphStyle("right", parent=base, alignment=TA_RIGHT)
-    bullet = ParagraphStyle("bullet", parent=base, leading=12)
-    link_style = ParagraphStyle("links", parent=base, fontSize=9.5, leading=12)
+    bullet = ParagraphStyle("bullet", parent=base, leading=st.bullet_leading)
+    link_style = ParagraphStyle("links", parent=base, fontSize=st.links[0], leading=st.links[1])
 
-    margin = 0.55 * inch
+    margin = st.margin * inch
     width = LETTER[0] - 2 * margin - 12  # the page frame keeps 6 pt of padding on each side
     dates_width = 1.45 * inch
 
@@ -179,7 +206,7 @@ def _pdf(lay: Layout) -> bytes:
 
     def entry(j: Job) -> list[Any]:
         """A heading never ends a page alone: it stays with its links, first group heading and first bullet."""
-        first: list[Any] = [Spacer(1, 3), head(j)]
+        first: list[Any] = [Spacer(1, st.entry_space), head(j)]
         if j.links:
             first.append(Paragraph(" | ".join(f"{escape(label)}: <link href={quoteattr(url)} color='#1a4b8c'>"
                                               f"{escape(shown)}</link>" for label, shown, url in j.links), link_style))
@@ -203,7 +230,8 @@ def _pdf(lay: Layout) -> bytes:
         story.append(Paragraph(" | ".join(line), contact))
     for title, value in _sections(lay):
         story += [Paragraph(escape(title.upper()), section),
-                  HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#555555"), spaceBefore=1, spaceAfter=3)]
+                  HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#555555"), spaceBefore=st.rule[0],
+                             spaceAfter=st.rule[1])]
         if isinstance(value, str):
             story.append(Paragraph(escape(value), base))
         elif title == "Technical Skills":
@@ -222,7 +250,7 @@ def _pdf(lay: Layout) -> bytes:
 # --- DOCX ---
 
 
-def _docx(lay: Layout) -> bytes:
+def _docx(lay: Layout, st: Style = V2_STYLE) -> bytes:
     import docx
     from docx.enum.text import WD_TAB_ALIGNMENT
     from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -233,22 +261,22 @@ def _docx(lay: Layout) -> bytes:
     d = docx.Document()
     sec = d.sections[0]
     sec.page_width, sec.page_height = Inches(8.5), Inches(11)
-    sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = Inches(0.55)
-    text_width = Inches(8.5 - 1.1)
+    sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = Inches(st.margin)
+    text_width = Inches(8.5 - 2 * st.margin)
 
     normal = d.styles["Normal"]
-    normal.font.name, normal.font.size = "Arial", Pt(10)
+    normal.font.name, normal.font.size = "Arial", Pt(st.base[0])
     normal.paragraph_format.space_after, normal.paragraph_format.space_before = Pt(0), Pt(0)
-    normal.paragraph_format.line_spacing = 1.05
+    normal.paragraph_format.line_spacing = st.docx_line_spacing
     heading = d.styles["Heading 1"]
-    heading.font.name, heading.font.size, heading.font.bold = "Arial", Pt(10.5), True
+    heading.font.name, heading.font.size, heading.font.bold = "Arial", Pt(st.section[0]), True
     heading.font.color.rgb = RGBColor(0, 0, 0)
-    heading.paragraph_format.space_before, heading.paragraph_format.space_after = Pt(7), Pt(3)
+    heading.paragraph_format.space_before, heading.paragraph_format.space_after = Pt(st.docx_heading[0]), Pt(st.docx_heading[1])
     heading.paragraph_format.keep_with_next = True
     sub = d.styles["Heading 2"]  # client/context headings: a real heading style, so ATS parsers and screen readers see it
-    sub.font.name, sub.font.size, sub.font.bold, sub.font.italic = "Arial", Pt(9.5), True, False
+    sub.font.name, sub.font.size, sub.font.bold, sub.font.italic = "Arial", Pt(st.group[0]), True, False
     sub.font.color.rgb = RGBColor(0, 0, 0)
-    sub.paragraph_format.space_before, sub.paragraph_format.space_after = Pt(2), Pt(0)
+    sub.paragraph_format.space_before, sub.paragraph_format.space_after = Pt(st.docx_group_before), Pt(0)
     sub.paragraph_format.keep_with_next = True
     border = OxmlElement("w:pBdr")  # a thin rule under each section heading
     bottom = OxmlElement("w:bottom")
@@ -280,14 +308,14 @@ def _docx(lay: Layout) -> bytes:
         paragraph._p.append(link)
 
     def small(p: Any, text: str) -> None:
-        p.add_run(text).font.size = Pt(9.5)
+        p.add_run(text).font.size = Pt(st.links[0])
 
     if lay.name:
         run = d.add_paragraph().add_run(lay.name)
-        run.bold, run.font.size = True, Pt(17)
+        run.bold, run.font.size = True, Pt(st.name[0])
     if lay.contact or lay.links:
         p = d.add_paragraph()
-        p.paragraph_format.space_after = Pt(2)
+        p.paragraph_format.space_after = Pt(st.contact[2])
         items: list[tuple[str, str | None]] = [(t, None) for t in lay.contact] + [(s, u) for s, u in lay.links]
         for i, (shown, url) in enumerate(items):
             if i:
@@ -307,7 +335,7 @@ def _docx(lay: Layout) -> bytes:
             continue
         for j in value:
             p = d.add_paragraph()
-            p.paragraph_format.space_before = Pt(3)
+            p.paragraph_format.space_before = Pt(st.entry_space)
             p.paragraph_format.keep_with_next = bool(j.groups or j.links)
             p.paragraph_format.tab_stops.add_tab_stop(text_width, WD_TAB_ALIGNMENT.RIGHT)
             name, detail = _heading(j)

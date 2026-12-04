@@ -19,9 +19,10 @@ type Part = "experience" | "projects";
 type Kinds = Record<string, "heading" | "context" | "accomplishment">;
 const LINK_LABELS: Record<string, string> = { repository: "GitHub", demo: "Live demo", link: "Link" };
 
-// resume-draft-v6 has v5's structure (only the generation instructions differ).
+// resume-draft-v6 and v7 have v5's structure (only the generation instructions and context differ).
+const V5_FAMILY = [V5, "resume-draft-v6", "resume-draft-v7"];
 export function isV5(draft: DocumentDraft): boolean {
-  return draft.prompt_version === V5 || draft.prompt_version === "resume-draft-v6";
+  return V5_FAMILY.includes(draft.prompt_version);
 }
 
 const clone = (c: ResumeDraftV5Content): ResumeDraftV5Content => JSON.parse(JSON.stringify(c)) as ResumeDraftV5Content;

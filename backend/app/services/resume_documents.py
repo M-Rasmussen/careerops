@@ -29,15 +29,18 @@ from app.services import document_drafts, document_storage as storage
 from app.services.application_documents import _lock_preparing
 from app.services.document_validation import MEDIA_TYPES, validate
 from app.services.documents import get_document
-from app.services import resume_render, resume_render_v2
+from app.services import resume_render, resume_render_v2, resume_render_v3
 from app.services.resume_render import FORMATS, RenderError
 
 FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
 
 
 def renderer_for(prompt_version: str) -> Any:
-    """resume-draft-v5 approvals (groups, categorized skills, project links) render with resume-render-v2; every earlier
+    """resume-draft-v7 approvals render with resume-render-v3 (compact); v5/v6 approvals (groups, categorized skills,
+    project links) with resume-render-v2; every earlier
     approval keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
+    if prompt_version == "resume-draft-v7":
+        return resume_render_v3  # compact (the applicant's résumé is the formatting baseline)
     return resume_render_v2 if prompt_version in V5_FAMILY else resume_render
 FINGERPRINT_VERSION = "approval-content-v1"
 

@@ -19,7 +19,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -31,7 +31,7 @@ from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import ValidationReport
 from app.agent.requirements import CLASSIFIER_VERSION, classify_gaps
-from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, review_aids
+from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY, review_aids
 from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse
 from app.agent.resume_facts import ResumeEvidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
@@ -40,7 +40,7 @@ from app.models import (
     RenderedDocumentVersion,
 )
 from app.schemas import ApplicantSnapshot
-from app.services import ai_usage, profile_evidence
+from app.services import ai_usage, profile_evidence, resume_baseline
 from app.services.applicant_info import snapshot_from_profile
 from app.services.applicant_profile import get_profile, lock_profile
 from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
@@ -103,6 +103,8 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
     ai_usage.ModelNotAllowedError, DraftNotFoundError, DraftConflictError or GenerationInputError."""
     if settings.find(model_id) is None:
         raise ai_usage.ModelNotAllowedError("This model isn't one of the configured generation models.")
+    # The original résumé (master résumé, contact details removed), read before any lock: v7's baseline.
+    baseline = resume_baseline.original_resume(session) if PROMPT_VERSION in BASELINE_VERSIONS else ""
     try:
         application = _lock_application(session, application_id)
         existing = session.scalar(select(DocumentDraft).where(DocumentDraft.idempotency_key == idempotency_key))
@@ -119,7 +121,7 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
             raise DraftConflictError("A resume is already being generated for this application.")
         # The latest saved My Profile, captured here, before the model is called: this draft's evidence never changes
         # afterwards, whatever happens to My Profile or the application's own (historical) applicant information.
-        evidence = require_evidence(profile_evidence.current_evidence(session))
+        evidence = replace(require_evidence(profile_evidence.current_evidence(session)), baseline=baseline)
         job = application.job
         posting = JobPosting(job.id, job.company, job.title, job.description)
         draft = DocumentDraft(
