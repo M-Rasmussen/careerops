@@ -5,23 +5,18 @@ import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, ExternalLink, Loading, safeExternalUrl } from "../components/ui";
 import { formatTimestamp } from "../dates";
 import {
-  DISCOVERY_SORTS, EMPLOYMENT_TYPES, GEOGRAPHIES, JOB_PROVIDERS, PROVIDER_LABELS, ROLE_FAMILIES, SENIORITY_LEVELS, WORKPLACE_TYPES,
+  DISCOVERY_SORTS, EMPLOYMENT_TYPES, EXPERIENCE_FITS, GEOGRAPHIES, JOB_PROVIDERS, PROVIDER_LABELS, ROLE_FAMILIES, SENIORITY_LEVELS,
+  WORKPLACE_TYPES,
 } from "../types";
 import type {
-  DiscoveredJob, DiscoveredJobQuery, DiscoveryFilters, DiscoveryRun, DiscoverySort, EmploymentTypeFilter, ExperienceMatch, FilterResult,
-  JobProvider, ReviewStatus,
+  DiscoveredJob, DiscoveredJobQuery, DiscoveryFilters, DiscoveryRun, DiscoverySort, EmploymentTypeFilter, ExperienceFitFilter,
+  FilterResult, JobProvider, ReviewStatus,
 } from "../types";
+import { QueueProgress, fitLabel, useMatchingQueue } from "./MatchingQueue";
 
 const PAGE_SIZE = 20;
 const RESULT_LABELS: Record<FilterResult, string> = { match: "Matches preferences", unknown: "Unknown / not enough info", rejected: "Doesn't match preferences" };
 const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later: "Review later", saved: "Saved", skipped: "Passed" };
-const EXPERIENCE_LABELS: Record<ExperienceMatch["status"], string> = {
-  not_evaluated: "Not assessed", running: "Assessment running", current: "Assessed (current)",
-  stale: "Assessed (needs refresh)", historical: "Assessed (old pasted profile)", failed: "Last assessment failed",
-};
-const OVERALL_LABELS: Record<string, string> = {
-  strong: "strong", moderate: "moderate", weak: "weak", insufficient_information: "not enough information",
-};
 export const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
 const providerLabel = (p: string) => PROVIDER_LABELS[p as JobProvider] ?? p;
 const ATS_PROVIDERS: string[] = ["greenhouse", "lever", "lever_eu", "ashby"];
@@ -44,6 +39,7 @@ function readQuery(p: URLSearchParams): DiscoveredJobQuery {
     review_status: p.has("review_status") ? (get("review_status") === "all" ? "" : (get("review_status") as ReviewStatus)) : "new",
     hide_duplicates: get("show_duplicates") !== "1",
     sort: (get("sort") || "discovered") as DiscoverySort,
+    experience_fit: get("experience_fit") as ExperienceFitFilter | "",
     company_id: get("company") || undefined,
   };
 }
@@ -68,6 +64,7 @@ export function DiscoveryPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<DiscoveryRun | null>(null);
   const [tick, setTick] = useState(0); // bumps after review actions so counts refresh with the list
   const { data: rows, error, loading, reload } = useAsync(
@@ -81,6 +78,8 @@ export function DiscoveryPage() {
   const jobs = rows?.slice(0, PAGE_SIZE) ?? [];
   const run = lastRun ?? runs.data?.[0] ?? null;
   const running = run?.status === "running";
+  const [queueKey, setQueueKey] = useState(0);
+  const queue = useMatchingQueue(queueKey, () => setTick((t) => t + 1)); // cards refresh as results arrive
 
   // A run is processed in the background: poll its progress, and refresh counts and cards as boards finish.
   useEffect(() => {
@@ -121,13 +120,14 @@ export function DiscoveryPage() {
   const reset = () => setParams({}, { replace: true });
   const refresh = () => { setTick((t) => t + 1); reload(); };
 
-  async function act(id: string, fn: () => Promise<unknown>, done?: string) {
+  async function act(id: string, fn: () => Promise<unknown>, done?: string | true) {
     setBusy(id);
     setActionError(null);
     setNotice(null);
     try {
-      await fn();
-      if (done) setNotice(done);
+      const out = await fn();
+      if (done === true) setMatchNotice(out as string);
+      else if (done) setNotice(done);
       refresh();
     } catch (e) {
       setActionError((e as Error).message);
@@ -163,11 +163,30 @@ export function DiscoveryPage() {
             </p>
           )}
         </div>
-        <button type="button" className="btn btn-primary" disabled={busy !== null || running}
-          onClick={() => act("run", async () => setLastRun(await data.startDiscoveryRun()))}>
-          {busy === "run" ? "Starting…" : running ? "Discovery running…" : "Run discovery"}
-        </button>
+        <div className="actions head-actions">
+          <button type="button" className="btn btn-primary" disabled={busy !== null || running}
+            onClick={() => act("run", async () => {
+              const started = await data.startDiscoveryRun();
+              setLastRun(started);
+              setQueueKey((k) => k + 1);
+              return started.matching_note ? `Discovery started. Experience matching wasn't queued: ${started.matching_note}`
+                : started.matching ? `Discovery started. ${queuedText(started.matching)}` : "Discovery started.";
+            }, true)}>
+            {busy === "run" ? "Starting…" : running ? "Discovery running…" : "Run discovery"}
+          </button>
+          <button type="button" className="btn" disabled={busy !== null}
+            title="Assess jobs whose AI result is missing or out of date, using your latest My Profile. Doesn't search for new jobs."
+            onClick={() => act("reassess", async () => {
+              const r = await data.reassessWithProfile();
+              setQueueKey((k) => k + 1);
+              return r.queued === 0 && r.already_queued === 0 ? `Every assessment is current for your latest My Profile (${r.current} jobs). Nothing to do.`
+                : queuedText(r);
+            }, true)}>
+            {busy === "reassess" ? "Queueing…" : "Reassess with My Profile"}
+          </button>
+        </div>
       </div>
+      {queue.status && <QueueProgress status={queue.status} />}
 
       {data.mode === "demo" && (
         <p className="notice">Demo: employers, boards, and postings are fictional and runs are simulated. No job board, provider, or AI is contacted; filter results and technologies are prerecorded.</p>
@@ -190,6 +209,7 @@ export function DiscoveryPage() {
       {run && <RunSummary run={run} />}
       {actionError && <ErrorBox message={actionError} />}
       {notice && <p className="notice" role="status">{notice} <Link to="/jobs">View saved jobs</Link></p>}
+      {matchNotice && <p className="notice" role="status">{matchNotice}</p>}
       {query.company_id && (
         <p className="notice">
           Showing jobs for <strong>{company.data?.name ?? "one employer"}</strong>.{" "}
@@ -246,6 +266,12 @@ export function DiscoveryPage() {
         <label>Saved history
           <select value={query.saved_state} onChange={(e) => update({ saved_state: e.target.value })}>
             <option value="">Any</option><option value="saved">Saved now</option><option value="unsaved">Previously saved, removed</option><option value="never">Never saved</option>
+          </select>
+        </label>
+        <label>Experience fit
+          <select value={query.experience_fit} onChange={(e) => update({ experience_fit: e.target.value })}>
+            <option value="">All</option>
+            {Object.entries(EXPERIENCE_FITS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
         <label>Sort
@@ -308,7 +334,7 @@ export function DiscoveryPage() {
   );
 }
 
-type Act = (id: string, fn: () => Promise<unknown>, done?: string) => void;
+type Act = (id: string, fn: () => Promise<unknown>, done?: string | true) => void;
 
 function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act: Act }) {
   const data = useData();
@@ -341,7 +367,6 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
           </div>
         </div>
         <div className="job-badges">
-          <span className={`badge badge-${j.filter_result}`}>{RESULT_LABELS[j.filter_result]}</span>
           <span className="badge badge-review">{unsaved ? "Removed from saved" : REVIEW_LABELS[j.review_status]}</span>
         </div>
       </div>
@@ -368,10 +393,15 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
           {j.technologies.length > 8 && <li className="muted">+{j.technologies.length - 8}</li>}
         </ul>
       )}
+      <p className={`job-fit small fit-${j.experience_match.classification ?? j.experience_match.status}`}>
+        <span className="muted">Preference fit: </span><span className={`badge badge-${j.filter_result}`}>{RESULT_LABELS[j.filter_result]}</span>
+        <br /><span className="muted">Experience fit: </span><strong>{fitLabel(j.experience_match)}</strong>
+        {j.experience_match.recommendation && j.experience_match.classification && (
+          <span className="fit-reason"><span className="muted">Reason: </span>{j.experience_match.recommendation}</span>
+        )}
+      </p>
       <p className="job-meta small muted">
-        Experience fit (AI): {EXPERIENCE_LABELS[j.experience_match.status]}
-        {j.experience_match.overall_match && <> ({OVERALL_LABELS[j.experience_match.overall_match] ?? j.experience_match.overall_match})</>}
-        {" · "}Source: {providerLabel(j.provider)}{employerSource ? " (employer job board)" : " (job feed)"}
+        Source: {providerLabel(j.provider)}{employerSource ? " (employer job board)" : " (job feed)"}
         {j.duplicate_of_id && <span className="warn-text"> · Possible duplicate of a posting seen earlier</span>}
       </p>
 
@@ -475,23 +505,47 @@ function JobDetails({ id }: { id: string }) {
       </section>
       <section aria-label="Experience fit">
         <h4>Experience fit (AI)</h4>
-        <p><strong>{EXPERIENCE_LABELS[em.status]}</strong></p>
-        {em.overall_match && (
-          <>
-            <p>Overall: {OVERALL_LABELS[em.overall_match] ?? em.overall_match}{em.evaluated_at && <span className="muted"> · {formatTimestamp(em.evaluated_at)}</span>}</p>
-            {em.recommendation && <p className="small">{em.recommendation}</p>}
-          </>
-        )}
+        <p><strong>{fitLabel(em)}</strong>{em.evaluated_at && <span className="muted"> · assessed {formatTimestamp(em.evaluated_at)}</span>}</p>
+        {em.recommendation && <p className="small">{em.recommendation}</p>}
         {(em.stale_reasons ?? []).length > 0 && <ul className="reasons">{em.stale_reasons!.map((x) => <li key={x}>{x}</li>)}</ul>}
-        {em.status === "not_evaluated" || em.status === "stale" || em.status === "historical" || em.status === "failed" ? (
-          d.review_status === "saved" && d.saved_job_id
-            ? <AssessFit jobId={d.saved_job_id} description={d.description} onDone={reload} rerun={em.status !== "not_evaluated"} />
-            : <p className="muted small">Save the job first to assess your experience fit.</p>
-        ) : null}
-        {em.match_id && <p className="small"><Link to="/matching">See the full assessment in AI matching</Link></p>}
-        <p className="muted small">Preference fit (above) uses only your search preferences. Experience fit compares the posting
-          with your latest My Profile using AI, only when you ask; it's a judgement, not a precise score. Neither uses company prestige.</p>
+        {em.error_type && <p className="small warn-text">Last attempt: {em.error_type}{em.retry_at && em.status === "queued" ? `; retrying after ${formatTimestamp(em.retry_at)}` : ""}</p>}
+        {["not_evaluated", "stale", "failed", "historical"].includes(em.status) && <AssessNow id={d.id} onDone={reload} />}
+        {em.match_id && <p className="small"><Link to={`/matching?match=${encodeURIComponent(em.match_id)}`}>See the evidence in AI matching</Link></p>}
+        <p className="muted small">Preference fit uses only your search preferences. Experience fit compares the posting with your
+          latest My Profile using your local AI model; it's a judgement from documented evidence, not a precise score. Neither uses company prestige.</p>
       </section>
+    </div>
+  );
+}
+
+function queuedText(r: { queued: number; already_queued: number; current: number; insufficient: number; deferred: number }): string {
+  return `Experience matching: ${r.queued} jobs queued, ${r.already_queued} already queued, ${r.current} current`
+    + `${r.insufficient ? `, ${r.insufficient} with too little description` : ""}`
+    + `${r.deferred ? `; ${r.deferred} more will be queued next time` : ""}.`;
+}
+
+/** Queues this one job ahead of the rest; the background worker assesses it with the local model. */
+function AssessNow({ id, onDone }: { id: string; onDone: () => void }) {
+  const data = useData();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function assess() {
+    setBusy(true);
+    setError(null);
+    try {
+      await data.assessDiscoveredJob(id);
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="actions">
+      {error && <p className="error small" role="alert">{error}</p>}
+      <button type="button" className="btn btn-small" disabled={busy} onClick={() => void assess()}>
+        {busy ? "Queueing…" : "Assess this job next"}</button>
     </div>
   );
 }
@@ -622,34 +676,5 @@ function FiltersPanel({ onSaved }: { onSaved: () => void }) {
         </form>
       )}
     </details>
-  );
-}
-
-
-/** One explicit, rate-limited assessment of a saved job's experience fit (the same service as AI matching). */
-function AssessFit({ jobId, description, onDone, rerun }: { jobId: string; description: string | null; onDone: () => void; rerun: boolean }) {
-  const data = useData();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (!description?.trim()) return <p className="muted small">The posting has no description to assess. Use AI matching and paste it.</p>;
-  async function assess() {
-    setBusy(true);
-    setError(null);
-    try {
-      await data.requestMatch({ job_id: jobId, job_description: description!.trim().slice(0, 30_000), force: false });
-      onDone();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="actions">
-      {error && <p className="error small" role="alert">{error}</p>}
-      <button type="button" className="btn btn-small" disabled={busy} onClick={() => void assess()}>
-        {busy ? "Assessing…" : rerun ? "Assess again with My Profile" : "Assess experience fit"}</button>
-      {description.trim().length > 30_000 && <span className="muted small">Only the first 30,000 characters of the description are sent.</span>}
-    </div>
   );
 }

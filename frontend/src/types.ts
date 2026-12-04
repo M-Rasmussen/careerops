@@ -94,8 +94,18 @@ export interface Qualification {
   note: string;
 }
 
+/** Experience fit since job-match-v4 (Stage 2D.9E). Insufficient information is not a poor match. */
+export type Classification = "strong_match" | "good_match" | "stretch" | "unlikely" | "insufficient_information";
+export const CLASSIFICATION_LABELS: Record<Classification, string> = {
+  strong_match: "Strong match", good_match: "Good match", stretch: "Stretch opportunity", unlikely: "Unlikely match",
+  insufficient_information: "Insufficient information",
+};
+
+/** The stored assessment body: job-match-v4 has classification + strongest_evidence; earlier ones overall_match. */
 export interface Assessment {
-  overall_match: OverallMatch;
+  overall_match?: OverallMatch;
+  classification?: Classification;
+  strongest_evidence?: string[];
   recommendation: string;
   supported: Qualification[];
   partial: Qualification[];
@@ -128,12 +138,18 @@ export interface AgentRun {
 
 export interface JobMatch {
   id: string;
-  job_id: string;
-  overall_match: OverallMatch;
+  /** A saved job (AI Matching page) or, for automatic matching, a discovered job (then `job` is null). */
+  job_id: string | null;
+  discovered_job_id?: string | null;
+  /** Before job-match-v4; null for classified assessments. */
+  overall_match: OverallMatch | null;
+  classification?: Classification | null;
   assessment: Assessment;
   job_description: string;
   created_at: string;
-  job: Job;
+  job: Job | null;
+  /** A discovered job's company / title / location. */
+  posting?: { company: string; title: string; location: string | null } | null;
   run: AgentRun;
   reused: boolean;
   /** Stage 2D.8C (computed when read): "my_profile" = made from My Profile; absent/null = the old pasted profile. */
@@ -143,6 +159,9 @@ export interface JobMatch {
   stale_reasons?: string[];
   /** Where each evidence quote comes from in the profile the assessment saw. */
   evidence_sources?: EvidenceSource[];
+  /** Which My Profile evidence and instructions it used (fingerprint of the profile it saw). */
+  profile_fingerprint?: string | null;
+  prompt_version?: string | null;
 }
 
 export interface EvidenceSource {
@@ -259,14 +278,49 @@ export interface PostingLink {
   via: string;
 }
 
-/** Experience fit (AI), separate from preference fit. Read from saved assessments; never started by listing jobs. */
+/** Experience fit (AI), separate from preference fit: the posting's latest automatic assessment and queue state.
+ * Never started by listing jobs. insufficient = the posting's description is too short to assess. */
 export interface ExperienceMatch {
-  status: "not_evaluated" | "running" | "current" | "stale" | "historical" | "failed";
+  status: "not_evaluated" | "queued" | "running" | "current" | "stale" | "historical" | "failed" | "insufficient";
   match_id: string | null;
   overall_match: OverallMatch | null;
+  classification?: Classification | null;
   evaluated_at: string | null;
   recommendation: string | null;
   stale_reasons?: string[];
+  error_type?: string | null;
+  retry_at?: string | null;
+}
+
+export const EXPERIENCE_FITS = {
+  strong_match: "Strong match", good_match: "Good match", stretch: "Stretch opportunity", unlikely: "Unlikely match",
+  insufficient_information: "Insufficient information", not_evaluated: "Not assessed", pending: "Queued / assessing",
+  stale: "Stale", failed: "Failed",
+} as const;
+export type ExperienceFitFilter = keyof typeof EXPERIENCE_FITS;
+
+/** What one matching action queued. */
+export interface EnqueueResult {
+  eligible: number; queued: number; already_queued: number; current: number; insufficient: number; deferred: number;
+}
+
+/** Automatic matching queue: counts from actual tasks and assessments of the jobs visible in Job Discovery. */
+export interface MatchingQueueStatus {
+  eligible: number;
+  by_state: Record<"not_evaluated" | "queued" | "running" | "current" | "stale" | "failed" | "insufficient", number>;
+  by_result: Record<string, number>;
+  retry_scheduled: number;
+  failures: Record<string, number>;
+  paused: boolean;
+  provider_unavailable_until: string | null;
+  provider_error_type: string | null;
+  idle_reason: "not_local" | "paused" | "provider_unavailable" | "daily_limit" | null;
+  runs_today: number;
+  max_runs_per_day: number;
+  concurrency: number;
+  local_problem: string | null;
+  provider: string | null;
+  model: string | null;
 }
 
 export interface DiscoveredJob {
@@ -334,7 +388,7 @@ export interface DiscoverySummary {
 export const EMPLOYMENT_TYPES = ["Full-time", "Contract", "Contract-to-hire", "Part-time", "Temporary", "Internship"] as const;
 export type EmploymentTypeFilter = (typeof EMPLOYMENT_TYPES)[number] | "unknown";
 
-export const DISCOVERY_SORTS = { discovered: "Newest discovered", posted: "Newest posted", salary: "Highest salary", title: "Job title", company: "Company name" } as const;
+export const DISCOVERY_SORTS = { discovered: "Newest discovered", posted: "Newest posted", salary: "Highest salary", title: "Job title", company: "Company name", experience: "Best experience fit" } as const;
 export type DiscoverySort = keyof typeof DISCOVERY_SORTS;
 
 export interface DiscoveredJobQuery {
@@ -354,6 +408,7 @@ export interface DiscoveredJobQuery {
   /** Any of EMPLOYMENT_TYPES and/or "unknown"; empty = no filter. */
   employment_type?: EmploymentTypeFilter[];
   sort?: DiscoverySort;
+  experience_fit?: ExperienceFitFilter | "";
 }
 
 export interface DiscoverySourceOutcome {
@@ -406,6 +461,9 @@ export interface DiscoveryRun {
   tasks_done: number;
   tasks_failed: number;
   tasks_remaining: number;
+  /** Run discovery also queues experience matching (start response only). */
+  matching?: EnqueueResult | null;
+  matching_note?: string | null;
 }
 
 export interface Company {
@@ -948,6 +1006,17 @@ export interface DataAdapter {
   /** Starts an AI analysis (may cost money in live mode); only call from a user action. */
   requestMatch(payload: MatchRequest): Promise<JobMatch>;
   listMatches(limit: number, offset: number): Promise<JobMatch[]>;
+  getMatch(id: string): Promise<JobMatch>;
+  /** Automatic matching queue (local model only; assessments run in the background). */
+  getMatchingQueue(): Promise<MatchingQueueStatus>;
+  /** Queues every job whose assessment is missing or stale for the latest My Profile. Contacts no job source. */
+  reassessWithProfile(): Promise<EnqueueResult>;
+  /** Queues one discovered job ahead of the rest (unless its assessment is current). */
+  assessDiscoveredJob(id: string): Promise<EnqueueResult>;
+  pauseMatching(): Promise<void>;
+  resumeMatching(): Promise<void>;
+  cancelQueuedMatching(): Promise<{ cancelled: number }>;
+  retryFailedMatching(): Promise<EnqueueResult>;
   /** Enables or disables monitoring of one employer ATS board. */
   updateJobSource(id: string, payload: { enabled?: boolean }): Promise<JobSource>;
   listCompanies(query: CompanyQuery, limit: number, offset: number): Promise<Company[]>;

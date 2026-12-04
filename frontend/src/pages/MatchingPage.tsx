@@ -1,19 +1,30 @@
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading } from "../components/ui";
 import { formatTimestamp } from "../dates";
-import type { EvidenceSource, Job, JobMatch, MatchingProfileSummary, OverallMatch, Qualification } from "../types";
+import { CLASSIFICATION_LABELS } from "../types";
+import type { Classification, EvidenceSource, Job, JobMatch, MatchingProfileSummary, OverallMatch, Qualification } from "../types";
+import { QueueManager } from "./MatchingQueue";
 
 // Reuses the status badge colors; the text label is always shown alongside.
+// Assessments before job-match-v4 keep their own scale (never converted to the new categories).
 const OVERALL: Record<OverallMatch, { label: string; badge: string }> = {
-  strong: { label: "Strong match", badge: "badge-offer" },
-  moderate: { label: "Moderate match", badge: "badge-interviewing" },
-  weak: { label: "Weak match", badge: "badge-rejected" },
+  strong: { label: "Strong (older scale)", badge: "badge-offer" },
+  moderate: { label: "Moderate (older scale)", badge: "badge-interviewing" },
+  weak: { label: "Weak (older scale)", badge: "badge-rejected" },
   insufficient_information: { label: "Insufficient information", badge: "badge-withdrawn" },
 };
+const CLASSIFIED: Record<Classification, string> = {
+  strong_match: "badge-offer", good_match: "badge-interviewing", stretch: "badge-applied", unlikely: "badge-rejected",
+  insufficient_information: "badge-withdrawn",
+};
+
+/** What was assessed: a saved job, or a discovered posting (automatic matching). */
+const subject = (m: JobMatch) => m.job ? `${m.job.title} at ${m.job.company}`
+  : m.posting ? `${m.posting.title} at ${m.posting.company}` : "A discovered job";
 
 export function MatchingPage() {
   const data = useData();
@@ -22,6 +33,11 @@ export function MatchingPage() {
   const base = useAsync(() => Promise.all([data.getAIStatus(), data.getMatchingProfile(), fetchAll(data.listJobs)]), [data]);
   const history = useAsync(() => data.listMatches(50, 0), [data]);
   const [shown, setShown] = useState<JobMatch | null>(null);
+  const [params] = useSearchParams();
+  const linked = params.get("match"); // from Job Discovery: "See the evidence in AI matching"
+  useEffect(() => {
+    if (linked) data.getMatch(linked).then(setShown, () => undefined);
+  }, [data, linked]);
 
   if (base.loading) return <Loading what="AI matching" />;
   if (base.error || !base.data) return <ErrorBox message={base.error ?? "Failed to load"} onRetry={base.reload} />;
@@ -32,7 +48,8 @@ export function MatchingPage() {
       <div className="page-head">
         <div>
           <h1>AI matching</h1>
-          <p className="page-sub">Compare your latest My Profile with a saved job. Analysis runs only when you click Analyze match.</p>
+          <p className="page-sub">Assessments of your experience against jobs, from your latest My Profile. Discovered jobs are assessed
+            automatically in the background; a saved job can also be analyzed here on request.</p>
         </div>
       </div>
 
@@ -47,6 +64,7 @@ export function MatchingPage() {
       )}
 
       <ProfileSource profile={profile} />
+      <QueueManager refreshKey={0} onChange={history.reload} />
       <AnalyzeForm
         jobs={jobs}
         blocked={!status.configured ? "AI provider not configured." : profile.empty ? "Add your experience to My Profile first." : null}
@@ -62,14 +80,14 @@ export function MatchingPage() {
               {history.data.map((m) => (
                 <li key={m.id}>
                   <div className="list-main">
-                    <strong>{m.job.title} at {m.job.company}</strong>
+                    <strong>{subject(m)}</strong>
                     <span className="muted">{formatTimestamp(m.created_at)} · {m.run.provider}/{m.run.model}</span>
                   </div>
                   <div className="list-meta">
-                    <OverallBadge value={m.overall_match} />
+                    <ResultBadge match={m} />
                     {m.freshness && m.freshness !== "current" && <span className="badge badge-withdrawn">{FRESHNESS[m.freshness]}</span>}
                     <button type="button" className="btn btn-small" onClick={() => setShown(m)}>
-                      View<span className="sr-only"> assessment for {m.job.title} at {m.job.company}</span>
+                      View<span className="sr-only"> assessment for {subject(m)}</span>
                     </button>
                   </div>
                 </li>
@@ -81,8 +99,9 @@ export function MatchingPage() {
   );
 }
 
-function OverallBadge({ value }: { value: OverallMatch }) {
-  return <span className={`badge ${OVERALL[value].badge}`}>{OVERALL[value].label}</span>;
+function ResultBadge({ match: m }: { match: JobMatch }) {
+  if (m.classification) return <span className={`badge ${CLASSIFIED[m.classification]}`}>{CLASSIFICATION_LABELS[m.classification]}</span>;
+  return m.overall_match ? <span className={`badge ${OVERALL[m.overall_match].badge}`}>{OVERALL[m.overall_match].label}</span> : null;
 }
 
 const FRESHNESS = { current: "Current", stale: "Needs refresh", historical: "Old pasted profile" } as const;
@@ -207,16 +226,28 @@ function AssessmentView({ match, demo }: { match: JobMatch; demo: boolean }) {
   return (
     <section className="card assessment" aria-labelledby="result-h">
       <div className="card-head">
-        <h2 id="result-h">{match.job.title} at {match.job.company}</h2>
-        <OverallBadge value={match.overall_match} />
+        <h2 id="result-h">{subject(match)}</h2>
+        <ResultBadge match={match} />
       </div>
       <p className="muted small">
         {demo && <><strong>Recorded demo trace, fictional data.</strong> · </>}
         Assessed {formatTimestamp(match.created_at)}
+        {match.discovered_job_id ? " · automatic (Job Discovery)" : " · saved job"}
+        {match.profile_fingerprint && <> · My Profile revision {match.profile_fingerprint.slice(0, 8)}</>}
+        {match.prompt_version && <> · instructions {match.prompt_version}</>}
         {match.reused && " · Reused an earlier assessment for identical inputs (no new AI call)"}
       </p>
-      <h3>Recommendation</h3>
+      <h3>{match.classification ? "Why" : "Recommendation"}</h3>
       <p>{a.recommendation}</p>
+      {(a.strongest_evidence ?? []).length > 0 && (
+        <>
+          <h3>Strongest supporting experience</h3>
+          {a.strongest_evidence!.map((ev, j) => {
+            const where = sourceText((match.evidence_sources ?? []).find((x) => x.quote === ev));
+            return <blockquote key={j}>“{ev}”{where && <span className="muted small"> — {where}</span>}</blockquote>;
+          })}
+        </>
+      )}
       {match.freshness && match.freshness !== "current" && (
         <div className="notice" role="note">
           <strong>{match.freshness === "historical" ? "Historical assessment." : "This assessment needs a refresh."}</strong>{" "}

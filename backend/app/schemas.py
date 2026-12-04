@@ -251,6 +251,8 @@ class JobMatchRead(BaseModel):
     freshness: Literal["current", "stale", "historical"] = "historical"
     stale_reasons: list[str] = Field(default_factory=list)
     evidence_sources: list[dict[str, Any]] = Field(default_factory=list)  # where each quote is in the profile it saw
+    profile_fingerprint: str | None = None  # the My Profile evidence revision it used
+    prompt_version: str | None = None
 
 
 class MatchingProfileSummary(BaseModel):
@@ -419,17 +421,20 @@ class PostingLink(BaseModel):
 
 
 class ExperienceMatch(BaseModel):
-    """Experience fit: the AI assessment state of a saved job (Stage 2D.8C), read from saved assessments, never computed
-    here. current/stale/historical as in `matching.freshness`; running = an assessment is in progress; failed = the
-    latest attempt failed (the previous assessment, if any, is still shown). Separate from preference fit."""
+    """Experience fit of a discovered job (Stage 2D.9F): its posting's latest automatic assessment and queue state, never
+    computed here. queued/running = waiting or in progress (the previous result, if any, is still shown); current /
+    stale as in `matching.freshness`; failed = the latest attempt failed; insufficient = the posting's description is
+    too short to assess; not_evaluated = nothing yet. Separate from preference fit."""
 
-    status: Literal["not_evaluated", "running", "current", "stale", "historical", "failed"]
+    status: Literal["not_evaluated", "queued", "running", "current", "stale", "historical", "failed", "insufficient"]
     match_id: uuid.UUID | None = None
     overall_match: str | None = None  # before job-match-v4
     classification: str | None = None  # job-match-v4
     evaluated_at: datetime | None = None
     recommendation: str | None = None
     stale_reasons: list[str] = Field(default_factory=list)
+    error_type: str | None = None  # the last failed attempt's category (failed, or queued for a retry)
+    retry_at: datetime | None = None  # queued: not before this time
 
 
 class DiscoveredJobRead(BaseModel):
@@ -503,7 +508,7 @@ class DiscoverySummary(BaseModel):
     closed: int = 0  # postings their employer stopped listing (confirmed by 2 complete syncs); kept, hidden
 
 
-DiscoverySort = Literal["discovered", "posted", "salary", "title", "company"]
+DiscoverySort = Literal["discovered", "posted", "salary", "title", "company", "experience"]
 
 
 class ReviewUpdate(BaseModel):

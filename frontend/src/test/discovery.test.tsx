@@ -28,7 +28,7 @@ describe("Job discovery cards", () => {
     expect(within(c).getByText(/^Last seen /)).toBeInTheDocument();
     expect(within(c).getByText('Role: Backend ("backend")')).toBeInTheDocument();
     expect(within(within(c).getByRole("list", { name: "Technologies mentioned" })).getByText("FastAPI")).toBeInTheDocument();
-    expect(within(c).getByText(/Experience fit \(AI\): Not assessed/)).toBeInTheDocument();
+    expect(c.querySelector(".job-fit")).toHaveTextContent(/Preference fit: Matches preferences\s*Experience fit: Not assessed/);
     // Three different destinations.
     const posting = within(c).getByRole("link", { name: /^Open employer job posting/ });
     expect(posting).toHaveAttribute("href", "https://example.com/discovery/kestrel/backend-python");
@@ -351,7 +351,7 @@ describe("required experience and employment type", () => {
     // "Senior" in a title never becomes a years requirement.
     const quill = within(card("Full Stack Engineer")).getByText(/Experience required:/).closest("p")!;
     expect(quill).toHaveTextContent("Experience required: Not specified");
-    expect(within(card("Full Stack Engineer")).getByText(/Experience fit \(AI\): Not assessed/)).toBeInTheDocument();
+    expect(card("Full Stack Engineer").querySelector(".job-fit")).toHaveTextContent(/Experience fit: Not assessed/);
     expect(within(card("Data Engineer II")).getByText("Employment type not stated", { selector: ".badge-employment" })).toBeInTheDocument();
   });
 
@@ -465,26 +465,53 @@ describe("background sync progress", () => {
   });
 });
 
-describe("experience fit (Stage 2D.8C)", () => {
-  it("is labelled separately from preference fit, explains stale results, and assesses only on an explicit click", async () => {
+describe("experience fit (Stage 2D.9)", () => {
+  it("shows the stored classification and reason, explains stale results, and queues only on an explicit click", async () => {
     const base = spiedAdapter();
+    const em = { status: "stale" as const, match_id: "m1", overall_match: null, classification: "good_match" as const,
+      evaluated_at: "2026-12-01T10:00:00Z", recommendation: "Relevant REST API work; Kubernetes not shown.",
+      stale_reasons: ["My Profile changed since this assessment."] };
     const adapter = spiedAdapter({
-      getDiscoveredJob: async (id) => ({ ...(await base.getDiscoveredJob(id)), review_status: "saved", saved_job_id: "job-1",
-        experience_match: { status: "stale", match_id: "m1", overall_match: "moderate", evaluated_at: "2026-12-01T10:00:00Z",
-          recommendation: "Fictional recommendation.", stale_reasons: ["My Profile changed since this assessment."] } }),
-      requestMatch: async () => ({}) as never,
+      listDiscoveredJobs: async (...a) => (await base.listDiscoveredJobs(...a)).map((j) => ({ ...j, experience_match: em })),
+      getDiscoveredJob: async (id) => ({ ...(await base.getDiscoveredJob(id)), experience_match: em }),
+      assessDiscoveredJob: async () => ({ eligible: 1, queued: 1, already_queued: 0, current: 0, insufficient: 0, deferred: 0 }),
     });
     renderAt("/discovery", adapter);
     await screen.findByRole("heading", { name: "Backend Developer (Python)", level: 3 });
-    await userEvent.click(within(card("Backend Developer (Python)")).getByRole("button", { name: /^Details/ }));
+    const c = card("Backend Developer (Python)");
+    expect(c.querySelector(".job-fit")).toHaveTextContent(/Experience fit: Good match \(stale\)\s*Reason: Relevant REST API work/);
+    await userEvent.click(within(c).getByRole("button", { name: /^Details/ }));
     const fit = await screen.findByRole("region", { name: "Experience fit" });
-    expect(within(fit).getByText("Assessed (needs refresh)")).toBeInTheDocument();
+    expect(within(fit).getByText("Good match (stale)")).toBeInTheDocument();
     expect(within(fit).getByText("My Profile changed since this assessment.")).toBeInTheDocument();
-    expect(within(fit).getByText(/Overall: moderate/)).toBeInTheDocument();
-    expect(screen.getByText("Preference fit")).toBeInTheDocument();
-    expect(adapter.requestMatch).not.toHaveBeenCalled(); // opening details never assesses
-    await userEvent.click(within(fit).getByRole("button", { name: "Assess again with My Profile" }));
-    expect(adapter.requestMatch).toHaveBeenCalledTimes(1);
-    expect(adapter.requestMatch).toHaveBeenCalledWith({ job_id: "job-1", job_description: expect.any(String), force: false });
+    expect(within(fit).getByRole("link", { name: "See the evidence in AI matching" })).toHaveAttribute("href", "/matching?match=m1");
+    expect(adapter.assessDiscoveredJob).not.toHaveBeenCalled(); // opening details never assesses
+    await userEvent.click(within(fit).getByRole("button", { name: "Assess this job next" }));
+    expect(adapter.assessDiscoveredJob).toHaveBeenCalledWith(expect.any(String));
+    expect(adapter.requestMatch).not.toHaveBeenCalled();
+  });
+
+  it("offers Reassess with My Profile beside Run discovery, without running discovery", async () => {
+    const adapter = spiedAdapter({
+      reassessWithProfile: async () => ({ eligible: 12, queued: 0, already_queued: 0, current: 12, insufficient: 0, deferred: 0 }),
+    });
+    renderAt("/discovery", adapter);
+    const reassess = await screen.findByRole("button", { name: "Reassess with My Profile" });
+    expect(screen.getByRole("button", { name: "Run discovery" })).toBeInTheDocument();
+    await userEvent.click(reassess);
+    expect(await screen.findByText(/Every assessment is current for your latest My Profile \(12 jobs\)/)).toBeInTheDocument();
+    expect(adapter.startDiscoveryRun).not.toHaveBeenCalled();
+    expect(screen.getByRole("status", { name: "Experience matching progress" })).toHaveTextContent(/eligible · 0 queued · 0 assessing/);
+  });
+
+  it("filters and sorts by experience fit through the URL", async () => {
+    const adapter = spiedAdapter();
+    renderAt("/discovery", adapter);
+    await screen.findByRole("heading", { name: "Backend Developer (Python)", level: 3 });
+    await userEvent.selectOptions(screen.getByLabelText("Experience fit"), "strong_match");
+    await userEvent.selectOptions(screen.getByLabelText("Sort"), "experience");
+    await waitFor(() => expect(adapter.listDiscoveredJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ experience_fit: "strong_match", sort: "experience" }), expect.any(Number), 0));
   });
 });
+

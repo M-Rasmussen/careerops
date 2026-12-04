@@ -169,8 +169,9 @@ def test_card_links_technologies_and_company_website(client: TestClient, db_sess
     assert f["company_info"]["website"] is None  # identity not verified: no website shown
     h = cards[str(hima.id)]
     assert h["posting_link"]["kind"] == "aggregator" and h["posting_link"]["url"].startswith("https://himalayas.app/")
-    assert h["experience_match"] == {"status": "not_evaluated", "match_id": None, "overall_match": None, "classification": None,
-                                     "evaluated_at": None, "recommendation": None, "stale_reasons": []}
+    assert h["experience_match"] == {"status": "insufficient", "match_id": None, "overall_match": None, "classification": None,
+                                     "evaluated_at": None, "recommendation": None, "stale_reasons": [], "error_type": None,
+                                     "retry_at": None}
 
 
 def test_details_requirements_and_missing_data(client: TestClient, db_session: Session) -> None:
@@ -186,51 +187,6 @@ def test_details_requirements_and_missing_data(client: TestClient, db_session: S
     assert d2["requirements"]["sections_found"] is False and d2["requirements"]["required"] == []
     assert (d2["posted_at"], d2["employment_type"], d2["salary_min"], d2["location"]) == (None, None, None, None)
     assert client.get(f"/api/discovery/jobs/{uuid.uuid4()}").status_code == 404
-
-
-def test_experience_fit_follows_my_profile_and_never_runs_by_itself(client: TestClient, db_session: Session, use_ai: Any,
-                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stage 2D.8C: discovery shows the same assessments AI matching makes from My Profile, and when they're stale."""
-    monkeypatch.setattr("app.services.matching.configured_model", lambda settings=None: ("fake", "scripted"))
-    fill_my_profile(client)
-    job = lead(db_session)
-    saved = client.post(f"/api/discovery/jobs/{job.id}/save").json()
-    assert saved["experience_match"]["status"] == "not_evaluated"
-    assert db_session.scalar(select(func.count()).select_from(AgentRun)) == 0  # listing and saving never assess
-    use_ai(happy_script(saved["saved_job_id"]))
-    assert client.post("/api/matches", json={"job_id": saved["saved_job_id"], "job_description": JD}).status_code == 201
-    em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["classification"], em["stale_reasons"]) == ("current", "good_match", [])
-    assert client.post("/api/applicant-profile/projects", json={"name": "Sample CLI", "description": "- Wrote a CLI"}).status_code == 201
-    em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["stale_reasons"]) == ("stale", ["My Profile changed since this assessment."])
-    assert em["classification"] == "good_match"  # the earlier result is kept and labelled, never rewritten
-    # The latest attempt failed: still shows the earlier assessment, labelled failed.
-    db_session.add(AgentRun(kind="job_match", job_id=uuid.UUID(saved["saved_job_id"]), status="failed", provider="fake",
-                            model="scripted", steps=1, tool_calls=[], started_at=datetime.now(timezone.utc) + timedelta(seconds=5)))
-    db_session.commit()
-    em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["classification"]) == ("failed", "good_match")
-
-
-def test_assessments_from_the_pasted_profile_are_historical(client: TestClient, db_session: Session) -> None:
-    job = lead(db_session)
-    saved = client.post(f"/api/discovery/jobs/{job.id}/save").json()
-    db_session.add(CandidateProfile(id=1, resume_text="Python dev"))
-    run = AgentRun(kind="job_match", job_id=uuid.UUID(saved["saved_job_id"]), status="succeeded", provider="openai", model="m", steps=1, tool_calls=[])
-    db_session.add(run)
-    db_session.flush()
-    db_session.add(JobMatch(run_id=run.id, job_id=run.job_id, overall_match="moderate", job_description="d", input_hash="h" * 64,
-                            assessment={"overall_match": "moderate", "recommendation": "Worth applying.", "supported": [], "partial": [], "missing": [], "uncertainties": []}))
-    db_session.commit()
-    em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["overall_match"], em["recommendation"]) == ("historical", "moderate", "Worth applying.")
-    assert em["stale_reasons"] == ["Made from the pasted resume text used before My Profile."]
-    running = AgentRun(kind="job_match", job_id=run.job_id, status="running", provider="openai", model="m", steps=0, tool_calls=[],
-                       started_at=datetime.now(timezone.utc) + timedelta(seconds=5))
-    db_session.add(running)
-    db_session.commit()
-    assert get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]["status"] == "running"
 
 
 def test_save_unsave_resave_lifecycle(client: TestClient, db_session: Session) -> None:
@@ -428,4 +384,4 @@ def test_card_shows_required_experience_or_nothing(client: TestClient, db_sessio
     cards = {j["id"]: j for j in get(client, "/api/discovery/jobs")}
     assert cards[str(stated.id)]["experience_required"] == ["5+ years in backend development"]
     assert cards[str(silent.id)]["experience_required"] == []  # never inferred from "Senior" or "II"
-    assert cards[str(silent.id)]["experience_match"]["status"] == "not_evaluated"  # a separate concept
+    assert cards[str(silent.id)]["experience_match"]["status"] == "insufficient"  # a separate concept (and too short to assess)

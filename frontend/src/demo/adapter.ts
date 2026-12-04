@@ -143,6 +143,8 @@ function matches(f: ApplicationFilters, a: Application): boolean {
 const byApplied = (a: Application, b: Application) =>
   (b.applied_date ?? "").localeCompare(a.applied_date ?? "") || b.created_at.localeCompare(a.created_at);
 
+const DEMO_NO_QUEUE = "Demo mode doesn't run automatic AI matching. The private app assesses jobs in the background with your local model.";
+
 export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications.xlsx"): DataAdapter {
   let state = load();
   const commit = () => save(state);
@@ -263,6 +265,27 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
         .slice(offset, offset + limit)
         .map((m) => ({ ...m, job: state.jobs.find((j) => j.id === m.job_id)! }));
     },
+    async getMatch(id) {
+      const m = state.matches.find((x) => x.id === id);
+      if (!m) throw new Error("Match not found");
+      return { ...m, job: state.jobs.find((j) => j.id === m.job_id)! };
+    },
+    // Automatic matching isn't simulated: the demo has only recorded traces, and never invents an assessment.
+    async getMatchingQueue() {
+      const eligible = (await discovery.getDiscoverySummary({})).total;
+      return {
+        eligible, by_state: { not_evaluated: eligible, queued: 0, running: 0, current: 0, stale: 0, failed: 0, insufficient: 0 },
+        by_result: {}, retry_scheduled: 0, failures: {}, paused: false, provider_unavailable_until: null, provider_error_type: null,
+        idle_reason: "not_local", runs_today: 0, max_runs_per_day: 20, concurrency: 1, provider: "demo", model: "recorded-trace",
+        local_problem: "Demo mode: automatic matching isn't simulated. The private app assesses jobs with your local model.",
+      };
+    },
+    async reassessWithProfile() { throw new Error(DEMO_NO_QUEUE); },
+    async assessDiscoveredJob() { throw new Error(DEMO_NO_QUEUE); },
+    async retryFailedMatching() { throw new Error(DEMO_NO_QUEUE); },
+    async pauseMatching() {},
+    async resumeMatching() {},
+    async cancelQueuedMatching() { return { cancelled: 0 }; },
     ...discovery,
     async startApplicationDraft(jobId) {
       const job = state.jobs.find((j) => j.id === jobId);

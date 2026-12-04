@@ -162,7 +162,8 @@ function matches(d: DiscoveredJob, f: DiscoveredJobQuery, includeResult = true):
     (!f.employment_type?.length || f.employment_type.includes(d.employment_type === null ? "unknown" : (d.employment_type as EmploymentTypeFilter))) &&
     (f.saved_state !== "saved" || d.review_status === "saved") &&
     (f.saved_state !== "unsaved" || (!!d.unsaved_at && d.review_status !== "saved")) &&
-    (f.saved_state !== "never" || (!d.saved_job_id && d.review_status !== "saved"))
+    (f.saved_state !== "never" || (!d.saved_job_id && d.review_status !== "saved")) &&
+    (!f.experience_fit || (f.experience_fit === "not_evaluated" && d.experience_match.status === "not_evaluated"))
   );
 }
 
@@ -173,6 +174,7 @@ const SORTS: Record<string, (a: DiscoveredJob, b: DiscoveredJob) => number> = {
   salary: (a, b) => (comparable(b) ?? -1) - (comparable(a) ?? -1) || byNewest(a, b),
   title: (a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || byNewest(a, b),
   company: (a, b) => a.company.toLowerCase().localeCompare(b.company.toLowerCase()) || a.title.localeCompare(b.title),
+  experience: byNewest, // the demo has no classified assessments
 };
 
 export function discoveryMethods(get: () => Context, set: (patch: Partial<Context>) => void): DiscoveryMethods {

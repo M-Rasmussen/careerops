@@ -15,6 +15,8 @@ from app.models import Application, ApplicationDocumentSelection, DocumentDraftA
 from tests.test_applicant_info import PROFILE, fill_profile, new_draft, ok
 from tests.test_discovery_ux import lead
 from tests.test_document_drafts import model, post, reply, url  # noqa: F401 (fixtures)
+from app.services import match_queue as mq
+from tests.test_match_queue import ENV, LOCAL, AnyJob, factory  # noqa: F401 (fixture)
 from tests.test_matching import happy_script, use_ai  # noqa: F401 (fixture)
 from tests.test_resume_v5 import V5_PROFILE_OUTPUT
 
@@ -37,7 +39,8 @@ def match_body(quote: str) -> dict[str, Any]:
 
 
 def test_requirement_to_profile_to_resume_and_matching(client: TestClient, db_session: Session, model: Any,  # noqa: F811
-                                                         use_ai: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+                                                         use_ai: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+                                                         factory: Any) -> None:  # noqa: F811
     monkeypatch.setattr("app.services.matching.configured_model", lambda settings=None: ("fake", "scripted"))
     fill_profile(client)
     consulting = ok(client.post(f"{PROFILE}/experience", json={
@@ -53,7 +56,9 @@ def test_requirement_to_profile_to_resume_and_matching(client: TestClient, db_se
     assert req["requirement"] == GAP["requirement"] and req["status"] in ("not_documented", "not_demonstrated")
 
     # AI matching before the new evidence (a saved job from discovery, explicitly assessed).
-    discovered = lead(db_session, description="Required: code reviews, Java. Preferred: Kubernetes.", filter_result="match")
+    discovered = lead(db_session, description="Example Freight builds shipment tracking software for regional carriers. "
+                      "You will maintain Java services, review pull requests and improve test coverage with a small team. "
+                      "Required: code reviews, Java. Preferred: Kubernetes.", filter_result="match")
     saved = ok(client.post(f"/api/discovery/jobs/{discovered.id}/save"))
     job_id = saved["saved_job_id"]
     before_listing = count(db_session, JobMatch)
@@ -62,6 +67,11 @@ def test_requirement_to_profile_to_resume_and_matching(client: TestClient, db_se
     use_ai(happy_script(job_id, match_body("Built order status APIs in Java")))
     old = ok(client.post("/api/matches", json={"job_id": job_id, "job_description": discovered.description}), 201)
     assert old["freshness"] == "current"
+    # The same posting, assessed automatically by the matching queue (as Run discovery would).
+    mq.enqueue(db_session, "discovery", ENV, settings=LOCAL)
+    db_session.commit()
+    assert mq.run_next(factory, AnyJob(assessment=match_body("Built order status APIs in Java")), LOCAL, ENV)["result"] == "assessed"
+    assert ok(client.get(f"/api/discovery/jobs/{discovered.id}"))["experience_match"]["status"] == "current"
 
     # 2-5. Add my experience: detailed, multi-paragraph, previewed, confirmed, saved under its client.
     payload = {"source": "experience", "record_id": consulting["id"], "group": "Client: Harbor Retirement", "body": DETAIL,
@@ -98,6 +108,10 @@ def test_requirement_to_profile_to_resume_and_matching(client: TestClient, db_se
     assert len(provider.calls) == 3 and new["freshness"] == "current"
     assert new["evidence_sources"][0]["client_or_context"] == "Client: Harbor Retirement"
     assert new["evidence_sources"][0]["kind"] == "professional"
+    assert mq.enqueue(db_session, "reassess", ENV, settings=LOCAL)["queued"] == 1  # Reassess with My Profile
+    db_session.commit()
+    quote = "I reviewed every pull request for the beneficiary service"
+    assert mq.run_next(factory, AnyJob(assessment=match_body(quote)), LOCAL, ENV)["result"] == "assessed"
     assert ok(client.get(f"/api/discovery/jobs/{discovered.id}"))["experience_match"]["status"] == "current"
 
     # 12. Nothing approved, selected or submitted automatically.
