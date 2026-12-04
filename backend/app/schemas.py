@@ -506,6 +506,9 @@ class DiscoveryRunRead(BaseModel):
     tasks_done: int = 0
     tasks_failed: int = 0
     tasks_remaining: int = 0
+    # Run discovery also queues AI experience matching (Stage 2D.9C); set on the start response only.
+    matching: dict[str, int] | None = None
+    matching_note: str | None = None
 
 
 # --- Company registry ---

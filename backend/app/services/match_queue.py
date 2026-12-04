@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from app.agent.matching_profile import fingerprint, is_empty
 from app.agent.orchestrator import PROMPT_VERSION, run_agent
 from app.agent.provider import ModelProvider
-from app.config import AISettings, MatchingQueueEnv, get_ai_settings
+from app.config import AISettings, MatchingQueueEnv, get_ai_settings, get_matching_queue_env
 from app.models import AgentRun, DiscoveredJob, JobMatch, MatchingQueueState, MatchTask
 from app.schemas import MAX_JOB_DESCRIPTION_CHARS
 from app.services import discovery, matching
@@ -213,6 +213,25 @@ def enqueue(session: Session, origin: str, env: MatchingQueueEnv, ids: list[uuid
         counts["queued"] += len(inserted)
         counts["already_queued"] += len(chunk) - len(inserted)  # queued meanwhile by a concurrent action
     return counts
+
+
+def enqueue_quietly(session: Session, origin: str, env: MatchingQueueEnv | None = None,
+                    settings: AISettings | None = None) -> tuple[dict[str, int] | None, str | None]:
+    """For Run discovery: queue matching if it can run, never failing the discovery itself. (counts, None) or
+    (None, why not). A savepoint keeps the caller's transaction usable either way; the caller commits."""
+    settings = settings or get_ai_settings()
+    if not settings.configured:
+        return None, None  # AI matching isn't set up: nothing to say on every run
+    try:
+        with session.begin_nested():
+            return enqueue(session, origin, env or get_matching_queue_env(), settings=settings), None
+    except NotLocalError as exc:
+        return None, str(exc)
+    except matching.ProfileMissingError:
+        return None, "My Profile has no experience, projects or skills yet."
+    except Exception:
+        log.exception("Queueing experience matching failed")
+        return None, "Experience matching couldn't be queued (unexpected error)."
 
 
 # --- Queue control ------------------------------------------------------------------------------------------------

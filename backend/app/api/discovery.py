@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.config import DiscoverySettingsEnv, get_discovery_env
+from app.api.match_queue import get_notifier
+from app.config import AISettings, DiscoverySettingsEnv, get_ai_settings, get_discovery_env
 from app.db import get_db, get_session_factory
 from app.schemas import (
     DiscoveredJobDetail,
@@ -26,6 +27,7 @@ from app.schemas import (
     ReviewUpdate,
 )
 from app.services import discovery as service
+from app.services import match_queue
 from app.services import sync
 from app.services.discovery_filters import ROLE_FAMILY_KEYS, SENIORITY_LEVELS
 from app.services.job_sources import EMPLOYMENT_TYPES, HttpClient
@@ -105,14 +107,22 @@ def start_run(
     client: HttpClient = Depends(get_http_client),
     env: DiscoverySettingsEnv = Depends(get_discovery_env),
     execute: RunExecutor = Depends(get_run_executor),
+    settings: AISettings = Depends(get_ai_settings),
+    notify: Callable[[], None] = Depends(get_notifier),
 ) -> DiscoveryRunRead:
     """Queues a run: every verified board not synced in the last DISCOVERY_MIN_RESYNC_MINUTES (overdue first), plus
     enabled job feeds. Returns at once with status "running"; poll GET /runs/{id} for progress. 409 if a run is
     active or no source is available."""
     run_id = _handle(lambda: sync.start_run(factory, env))
+    # The backlog: every visible job without a current AI assessment (new jobs are queued when the run finishes).
+    counts, why = match_queue.enqueue_quietly(session, "discovery", settings=settings)
+    session.commit()
+    if counts and counts["queued"]:
+        notify()
     execute(factory, client, env)
     session.expire_all()
-    return service.get_run(session, run_id)  # type: ignore[arg-type,return-value]
+    run = service.get_run(session, run_id)  # type: ignore[arg-type]
+    return run.model_copy(update={"matching": counts, "matching_note": why})
 
 
 @router.get("/coverage", response_model=DiscoveryCoverage)
