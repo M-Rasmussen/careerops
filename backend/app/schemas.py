@@ -469,6 +469,11 @@ class DiscoveredJobRead(BaseModel):
     last_seen_at: datetime
     filter_result: FilterResult
     filter_reasons: list[str]
+    department: str | None = None
+    # Career-role eligibility (Stage 1), separate from preference fit; None = not classified yet.
+    role_eligibility: Literal["eligible", "excluded", "unclear"] | None = None
+    role_family: str | None = None
+    role_reasons: list[str] = Field(default_factory=list)
     review_status: ReviewStatus
     saved_job_id: uuid.UUID | None
     unsaved_at: datetime | None

@@ -144,6 +144,39 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
     `?match=<id>` links.
   - **Demo:** automatic matching isn't simulated.
   - **Tests** run with `AI_PROVIDER=""` unless they configure AI.
+- **Relevance screening, Stage 1 — career-role eligibility** (branch `feature/discovery-role-eligibility`, migration 0029):
+  - **What it answers:** is this posting an occupation you pursue? It's separate from preference fit
+    (`filter_result`, unchanged); location, workplace, seniority and salary never affect it.
+  - **Target occupations** are the existing preferences: `role_families` (none chosen = all), `title_keywords`
+    (eligible) and `excluded_keywords` (excluded).
+  - **`services/role_eligibility.classify(title, department, description, criteria)`** (`CLASSIFIER_VERSION`
+    "roles-v1", deterministic, no AI) returns eligible / excluded / unclear, the role family and reasons:
+    - **Role segment:** the first part of the title whose head word is an occupation. Leading labels ("Senior,",
+      "Large Enterprise,") and department qualifiers (", Engineering") are skipped.
+    - **Head noun:** engineering, management, non-technical or other, read past levels ("II", "Intern").
+    - **Families:** role-family phrases are word-bounded, the most specific wins, and under a non-engineering head
+      only descriptive phrases count.
+    - **Order of decision:**
+      1. excluded and title keywords;
+      2. management (head noun, or director / VP / head of anywhere in the role segment);
+      3. pre-sales engineering, then non-software engineering (decided by the role segment);
+      4. a role family;
+      5. non-technical occupations (the role segment; the qualifier only after a head word that names no
+         occupation);
+      6. hands-on software specialties (frontend, mobile, data, ML/AI, security, forward deployed…), which count
+         under the Software engineering family;
+      7. for anything else: the department (technical / non-technical), then the description (≥3 known
+         technologies plus software wording). Customer-facing engineering titles are decided by department, or
+         stay unclear.
+    - No technology platform gets special treatment.
+  - **Storage:** `discovered_jobs` columns `department` (the provider's own department/team field — Greenhouse
+    `departments`, Lever `categories.department/team`, Ashby `department/team` — filled on the next sync),
+    `role_eligibility` (CHECK, indexed), `role_family`, `role_reasons` (JSONB), `role_version`. NULL = not classified.
+  - **When it's computed:** in `persist_jobs` (every sync, like `filter_result`), in `save_filters` (role
+    preferences changed), and by `discovery.reclassify_roles` / `scripts/classify_roles.py` (dry run by default,
+    `--apply`, idempotent; touches only the role columns).
+  - **API:** returned on discovered-job reads. No UI and no change to AI matching yet.
+  - **Unclear jobs** stay visible; nothing is deleted.
 
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 

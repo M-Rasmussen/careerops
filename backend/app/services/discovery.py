@@ -42,7 +42,7 @@ from app.schemas import (
     JobSourceUpdate,
     PostingLink,
 )
-from app.services import matching
+from app.services import matching, role_eligibility
 from app.services.aggregators import BudgetExceeded, fetch_himalayas, fetch_jsearch, jsearch_queries, query_key
 from app.services.companies import ConflictError, NotFoundError, Resolver, known_board, needs_verification, record_verification, touch_companies
 from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate
@@ -160,8 +160,33 @@ def save_filters(session: Session, filters: DiscoveryFilters) -> DiscoveryFilter
     # shortcut: loads every discovered job into memory; fine for one person's leads, batch with yield_per past ~50k rows.
     for job in session.scalars(select(DiscoveredJob)):
         job.filter_result, job.filter_reasons = evaluate(job, criteria)
+        _set_role(job, role_eligibility.classify(job.title, job.department, job.description, criteria))  # role preferences
     session.commit()
     return filters
+
+
+def _set_role(job: DiscoveredJob, role: "role_eligibility.RoleResult") -> None:
+    job.role_eligibility, job.role_family, job.role_reasons = role.eligibility, role.family, role.reasons
+    job.role_version = role_eligibility.CLASSIFIER_VERSION
+
+
+def reclassify_roles(session: Session, apply: bool) -> list[tuple[DiscoveredJob, str | None, "role_eligibility.RoleResult"]]:
+    """Career-role eligibility for every stored posting (archived ones too) with the current preferences. Returns the
+    postings whose stored result would change (eligibility, family, reasons or version); writes only with apply=True.
+    Idempotent: a second run finds nothing to change. Touches only the role columns."""
+    criteria = get_filters(session).model_dump()
+    changes = []
+    # shortcut: loads every posting; fine for one person's data, batch with yield_per past ~50k rows.
+    for job in session.scalars(select(DiscoveredJob).order_by(DiscoveredJob.first_seen_at, DiscoveredJob.id)):
+        role = role_eligibility.classify(job.title, job.department, job.description, criteria)
+        if (job.role_eligibility, job.role_family, job.role_reasons, job.role_version) != \
+                (role.eligibility, role.family, role.reasons, role_eligibility.CLASSIFIER_VERSION):
+            changes.append((job, job.role_eligibility, role))
+            if apply:
+                _set_role(job, role)
+    if apply:
+        session.commit()
+    return changes
 
 
 # --- Runs ---------------------------------------------------------------------------------------
@@ -230,6 +255,7 @@ def persist_jobs(
             if ref and source_id is None:
                 candidates.setdefault((ref.provider, ref.board.lower()), (ref, company_id, next(u for u in job.ats_urls if parse_ats_url(u))))
             result, reasons = evaluate(job, criteria)
+            role = role_eligibility.classify(job.title, job.department, job.description, criteria)
             stats["matched"] += result == "match"
             stats["unknown"] += result == "unknown"
             rows.append({**{k: getattr(job, k) for k in JOB_COLUMNS}, "id": uuid.uuid4(), "source_id": source_id,
@@ -238,6 +264,9 @@ def persist_jobs(
                          # Recomputed from the posting on every sync: same text, same result.
                          "non_vacancy_reason": non_vacancy_reason(job.title, job.description, job.company),
                          "missing_count": 0, "closed_at": None,  # listed again: open
+                         # Career-role eligibility: recomputed from the posting like preference fit.
+                         "role_eligibility": role.eligibility, "role_family": role.family, "role_reasons": role.reasons,
+                         "role_version": role_eligibility.CLASSIFIER_VERSION,
                          "appearances": [{"generation": generation, "via": via, "provider": job.provider,
                                           "source_id": str(source_id) if source_id else None, "first_seen_at": now}]})
         stmt = pg_insert(DiscoveredJob).values(rows)

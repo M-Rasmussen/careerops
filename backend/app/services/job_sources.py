@@ -84,6 +84,7 @@ class NormalizedJob:
     requisition_id: str | None = None
     ats_job_key: str | None = None  # "<ats>:<posting id>" when known
     application_url: str | None = None  # the provider's own apply-form URL field; never constructed
+    department: str | None = None  # the provider's own department / team field, as given (Stage 1 role eligibility)
     # Not stored on the job: identity evidence used to resolve the employer.
     company_domain: str | None = None  # provider-reported employer website domain
     company_alias: tuple[str, str] | None = None  # (provider, provider's own company id)
@@ -95,7 +96,7 @@ JOB_COLUMNS = (
     "provider", "source_posting_id", "company", "title", "location", "workplace_type", "description",
     "posting_url", "canonical_url", "salary_min", "salary_max", "salary_currency", "salary_interval",
     "source_updated_at", "seniority", "requisition_id", "ats_job_key", "employment_type", "posted_at",
-    "application_url",
+    "application_url", "department",
 )
 EMPLOYMENT_TYPES = ("Full-time", "Part-time", "Contract", "Contract-to-hire", "Temporary", "Internship")
 _C2H = re.compile(r"contract[\s-]*(?:to|2)[\s-]*(?:hire|perm(?:anent)?)|\bc2h\b|temp[\s-]*to[\s-]*(?:hire|perm)", re.IGNORECASE)
@@ -341,6 +342,12 @@ def _int(value: Any) -> int | None:
 # --- Providers ----------------------------------------------------------------------------------
 
 
+def _department(*names: Any) -> str | None:
+    """The provider's department/team names joined as given ("Engineering · Platform"); None when there are none."""
+    parts = list(dict.fromkeys(n.strip() for n in names if isinstance(n, str) and n.strip()))
+    return _str(" · ".join(parts), 300) if parts else None
+
+
 def parse_greenhouse(payload: Any, company: str) -> list[NormalizedJob]:
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
         raise SourceError("Unexpected Greenhouse response shape")
@@ -373,6 +380,7 @@ def parse_greenhouse(payload: Any, company: str) -> list[NormalizedJob]:
                 # The list API has no employment-type field; only explicit contract wording in the title counts.
                 employment_type=employment_type(None, item.get("title")),
                 ats_job_key=f"greenhouse:{item['id']}",
+                department=_department(*(d.get("name") for d in item.get("departments") or [] if isinstance(d, dict))),
             )
         )
     return jobs
@@ -424,6 +432,7 @@ def parse_lever(payload: Any, company: str, provider: str = "lever") -> list[Nor
                 employment_type=employment_type(categories.get("commitment"), item.get("text")),
                 application_url=_http_url(item.get("applyUrl")),  # Lever's documented apply-form URL
                 ats_job_key=f"lever:{item['id']}",  # Lever posting ids are global across regions
+                department=_department(categories.get("department"), categories.get("team")),
             )
         )
     return jobs
@@ -476,6 +485,7 @@ def parse_ashby(payload: Any, company: str, board: str) -> list[NormalizedJob]:
                 employment_type=employment_type(item.get("employmentType"), item.get("title")),
                 application_url=_http_url(item.get("applyUrl")),  # Ashby's documented apply-form URL
                 ats_job_key=f"ashby:{ref.posting_id}",
+                department=_department(item.get("department"), item.get("team")),
             )
         )
     return jobs

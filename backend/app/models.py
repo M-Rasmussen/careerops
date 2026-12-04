@@ -429,6 +429,14 @@ class DiscoveredJob(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when the posting explicitly isn't a specific opening (interest form, talent pool); hidden from Discovery.
     non_vacancy_reason: Mapped[str | None] = mapped_column(Text)
+    # The provider's department/team field, as given (None for sources without one or rows not re-synced yet).
+    department: Mapped[str | None] = mapped_column(String(300))
+    # Career-role eligibility (Stage 1, `role_eligibility.classify`): is this an occupation the user pursues? Separate
+    # from preference fit; never affected by location, workplace, seniority or salary. NULL = not classified yet.
+    role_eligibility: Mapped[str | None] = mapped_column(String(10))
+    role_family: Mapped[str | None] = mapped_column(String(20))  # a role-family key, "keyword", or NULL
+    role_reasons: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    role_version: Mapped[str | None] = mapped_column(String(20))
     # Latest discovery generation this posting was retrieved in; Job Discovery shows only the active one.
     generation: Mapped[int | None] = mapped_column(ForeignKey("discovery_generations.id", ondelete="RESTRICT"))
     # Append-only: one entry per generation it appeared in ({"generation", "via", "provider", "source_id", ...}).
@@ -440,6 +448,8 @@ class DiscoveredJob(Base):
     __table_args__ = (
         CheckConstraint(JOB_PROVIDER_CHECK, name="ck_discovered_jobs_provider"),
         CheckConstraint("filter_result IN ('match', 'unknown', 'rejected')", name="ck_discovered_jobs_filter_result"),
+        CheckConstraint("role_eligibility IS NULL OR role_eligibility IN ('eligible', 'excluded', 'unclear')",
+                        name="ck_discovered_jobs_role_eligibility"),
         CheckConstraint(
             "review_status IN ('new', 'saved', 'skipped', 'later')", name="ck_discovered_jobs_review_status"
         ),
@@ -459,6 +469,7 @@ class DiscoveredJob(Base):
         Index("ix_discovered_jobs_ats_job_key", "ats_job_key"),
         Index("ix_discovered_jobs_posted_at", "posted_at"),
         Index("ix_discovered_jobs_generation", "generation"),
+        Index("ix_discovered_jobs_role_eligibility", "role_eligibility"),
     )
 
     company_ref: Mapped["Company | None"] = relationship(lazy="joined")
