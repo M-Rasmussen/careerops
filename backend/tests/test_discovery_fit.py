@@ -101,3 +101,23 @@ def test_filter_and_best_experience_fit_sort(client: TestClient, db_session: Ses
     assert get(client, "/api/discovery/jobs/summary", experience_fit="strong_match")["matching"] == 1
     assert client.get("/api/discovery/jobs", params={"experience_fit": "excellent"}).status_code == 422
     assert thin.id and nothing.id
+
+
+def test_a_different_model_or_instructions_make_results_stale_and_requeueable(client: TestClient, db_session: Session,
+                                                                               monkeypatch: Any) -> None:
+    from tests.test_match_queue import ENV, LOCAL
+
+    fill_my_profile(client)
+    job = lead(db_session, description=POSTING)
+    m = assess(db_session, job, "good_match")
+    monkeypatch.setattr("app.services.matching.configured_model", lambda settings=None: ("openai", "m"))
+    assert fit(client, job)["status"] == "current"
+    assert mq.enqueue(db_session, "reassess", ENV, settings=LOCAL)["current"] == 1  # reused: nothing queued
+    monkeypatch.setattr("app.services.matching.configured_model", lambda settings=None: ("openai", "a-bigger-model"))
+    em = fit(client, job)
+    assert (em["status"], em["stale_reasons"]) == ("stale", ["A different matching model is configured now."])
+    assert mq.enqueue(db_session, "reassess", ENV, settings=LOCAL)["queued"] == 1
+    db_session.execute(JobMatch.__table__.update().where(JobMatch.id == m.id).values(prompt_version="job-match-v3"))
+    db_session.commit()
+    assert "The matching instructions changed since this assessment." in fit(client, job)["stale_reasons"]
+    assert db_session.get_one(JobMatch, m.id).classification == "good_match"  # kept as it was

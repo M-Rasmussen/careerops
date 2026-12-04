@@ -239,3 +239,14 @@ def test_queue_api(setup: None, client: TestClient, db_session: Session) -> None
     assert client.post(f"/api/matching/queue/jobs/{job.id}").json()["already_queued"] == 1
     assert client.post(f"/api/matching/queue/jobs/{uuid.uuid4()}").status_code == 404
     assert client.post("/api/matching/queue/cancel").json() == {"cancelled": 1}
+
+
+def test_queued_work_never_goes_to_a_cloud_endpoint(setup: None, factory: Callable[[], Session], db_session: Session) -> None:
+    posting(db_session)
+    mq.enqueue(db_session, "reassess", ENV, settings=LOCAL)
+    db_session.commit()
+    cloud = replace(LOCAL, base_url="https://openrouter.ai/api/v1")  # configuration changed after queueing
+    provider = ScriptedProvider([])
+    assert mq.run_next(factory, provider, cloud, ENV) is None and provider.calls == []
+    assert mq.idle_reason(db_session, ENV, cloud) == "not_local"
+    assert count(db_session, MatchTask, MatchTask.status == "queued") == 1  # kept until a local model is configured

@@ -90,6 +90,60 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
 - **2D.8A — long-form evidence:** "Add my experience" now saves **detailed experience** instead of one 300-character bullet (the 2D.7A bullet insertion into `description` is gone). Migration 0025 `applicant_evidence_entries` (additive: one row per entry; `experience_id` XOR `project_id`, CASCADE with its record; optional `group_heading` (a heading line of that job's description, as written; jobs only); `body` 1-20,000 chars kept as written (line breaks), `technologies`, `result`, `context` (≤5,000), `requirement` (metadata only, never evidence), `provenance` 'user_provided', unique `idempotency_key`). API `GET /api/applicant-profile/evidence` (list), `GET …/evidence/targets`, `POST …/evidence/preview` (statements, issues, `new_skills`, `base_sha256` = fingerprint of the record's description + its entry ids), `POST …/evidence` (`base_sha256`, `idempotency_key`, `confirmed: true`; 201 / 200 same key / 409 stale / 422 blocking). Checks: exact duplicate of an entry or a description line, copy of the requirement, >30 entries per record (blocking); near duplicate, another client named, year outside the record's dates, close to the requirement (warnings). Evidence: `resume_facts.build_evidence(snapshot, entries)` appends each entry's statements (`split_statements`: lines, then sentences; only separating whitespace dropped) to its record's facts as accomplishments (`Fact.source` = "entry:<id>:<n>", stable; stored as an optional key), under the heading whose text matches (no match = ungrouped, never another client); entry technologies join the record's list (reads ambiguous names only, never support a claim). `profile_evidence.current_evidence(session)` (shared profile lock, then profile + entries) is the one source for generation (and matching, 2D.8C). v5's prompt and checks are unchanged (statements are ordinary facts); stored drafts read as before. No My Profile management UI for entries yet (read-only list via the API). The preview shows the whole text (pre-wrap) and how it splits into statements; CSS keeps Requirements to Verify within its container (min-width 0, wrapping).
 - **2D.8B/C — AI matching reads My Profile** (audit: `docs/design/2D8-matching-audit.md`; before this, matching read only the pasted `candidate_profiles.resume_text` and discovery only displayed existing assessments). `agent/matching_profile.py` builds the applicant side from `profile_evidence.current_evidence` (the same evidence as resume generation, captured once per run under the shared profile lock): professional_experience (newest first, statements with `client_or_context`, headings not statements), projects (not employment), listed_skills (familiarity only), education; no contact details. Prompt `job-match-v3` (orchestrator): verbatim quotes from one statement/record line/skill/education entry (`matching_profile.locate`, enforced by `save_match_assessment`), professional vs project said in notes, list-only skills at most partial, no years from dates, "not shown" never "lacks". Migration 0026 adds nullable `job_matches.profile_source` ('my_profile'; NULL = old pasted profile), `profile_fingerprint`, `job_fingerprint`, `profile_snapshot`, `prompt_version` (CHECK all set for 'my_profile'). `matching.freshness` (read-only): historical (pasted profile) / stale (My Profile fingerprint, saved job + description, prompt version, or configured model differ; reasons listed) / current; `evidence_sources` maps each quote to its source (kind, record, client). `JobMatchRead` adds `profile_source`, `freshness`, `stale_reasons`, `evidence_sources`. One assessment per job at a time (409 while a `running` job_match run younger than `max_steps × timeout + 60 s` exists; older ones are crash leftovers); reuse by `input_hash` and the daily limit unchanged. `PUT /api/profile` is retired (410); `GET /api/profile` stays (history; the demo's recorded traces quote it). `GET /api/ai/matching-profile`: counts of what matching reads. Discovery's `experience_match` (experience fit) statuses: not_evaluated / running / current / stale / historical / failed (+ `stale_reasons`); listing never assesses; job details offer "Assess experience fit" (saved jobs, the posting's description, same service) on an explicit click. UI: AI matching shows "Your experience comes from My Profile" (no pasted-profile form), freshness notices, evidence sources, "Not shown in your profile" with a link to My Profile; discovery says "Preference fit" vs "Experience fit (AI)".
 - **2D.8D — integrated check:** `tests/test_integrated_evidence_matching.py` runs the whole loop on one fictional profile (requirement → detailed entry → unchanged earlier draft → new draft and matching use it → earlier assessment stale → preference fit untouched → nothing approved/selected/submitted). Assessments set `created_at` explicitly (now() ties within one transaction made "latest" ambiguous). Migrations 0025/0026 were checked on a restored copy of the development database (data fingerprint identical; copy dropped).
+- **2D.9 — automatic AI matching of discovered jobs** (audit: `docs/design/2D9-discovery-matching-audit.md`):
+  - **Durable queue** (migration 0027):
+    - `match_tasks`: one row per requested assessment of a posting *identity* (`coalesce(duplicate_of_id, id)`).
+      Statuses queued/running/done/failed/cancelled; at most one queued and one running per identity (partial unique
+      indexes; enqueue is `ON CONFLICT DO NOTHING`).
+    - `matching_queue_state`: one row with the pause switch and the local model's outage backoff.
+    - `job_matches` and `agent_runs` gain `discovered_job_id`; `job_matches.job_id` is nullable, with exactly one of
+      the two set.
+  - **`services/match_queue.py`:**
+    - Eligible = visible in Job Discovery (active generation, a vacancy, not closed, first appearance of its
+      identity), saved or not, whatever its preference fit.
+    - Descriptions under 200 chars read as `insufficient`, with no model call.
+    - `enqueue` queues only jobs with no current assessment and no waiting task: same My Profile fingerprint, same
+      posting fingerprint (SQL sha256 of the fields the model sees), same `PROMPT_VERSION`, same configured model.
+      Within one action, preference matches go first, then newest; across actions it's FIFO. At most
+      `MATCHING_MAX_ENQUEUE` per action.
+    - `run_next` claims under advisory lock 4_041_004:
+      - it first recovers tasks past the lease (`matching.running_window`);
+      - it refuses when paused, during an outage, at `AI_MAX_RUNS_PER_DAY`, when the endpoint isn't local
+        (`is_local`: localhost, a Docker service name, private IPs), or at `MATCHING_CONCURRENCY` (default 1);
+      - it then runs the same three phases as AI matching, with no transaction open during inference.
+    - A worker that lost its lease stores nothing (run recorded as `superseded`).
+    - Retries: model failures back off `MATCHING_RETRY_BASE_SECONDS`×2ⁿ up to `MATCHING_MAX_ATTEMPTS`. Unreachable
+      model: no attempt used; the whole queue waits (5 min doubling, ≤1 h). Daily limit: requeued in 15 min, no
+      attempt used.
+  - **`MatchWorker`** (`services/worker.py`): threads in the API process. It processes queued work after a restart
+    but never enqueues; `MATCHING_WORKER_ENABLED=false` in tests.
+  - **Run discovery (manual)** queues the backlog when it starts and new jobs when the run finishes
+    (`sync.finish_if_done`). Scheduled syncs, page loads and startup never queue AI work. Discovery never fails
+    because of matching (`enqueue_quietly`; the reason goes in the run warnings).
+  - **API `/api/matching/queue`:** GET (real counts), `/reassess` (Reassess with My Profile: missing/stale only; no
+    job source contacted), `/jobs/{id}` (one job, priority 10), `/pause`, `/resume`, `/cancel` (queued only),
+    `/retry-failed`.
+  - **Classification** (`job-match-v4`, migration 0028): `FitAssessment` = classification
+    (strong_match / good_match / stretch / unlikely / insufficient_information), recommendation,
+    `strongest_evidence` (≤3 verbatim quotes), supported/partial/missing, uncertainties.
+    - `tools.fit_problems` refuses a category the model's own lists contradict (e.g. strong with an essential
+      requirement missing). It never chooses one.
+    - `job_matches.classification` is set for v4; older rows keep `overall_match` (never converted; they read as
+      stale). Exactly one of the two is set.
+  - **Job Discovery:**
+    - Run discovery and Reassess with My Profile sit side by side, with a progress line (polled every 5 s only while
+      work is queued).
+    - Cards show "Preference fit" and "Experience fit" with the stored reason.
+    - `experience_fit` filter (classifications, not_evaluated, pending, stale, failed); sort `experience` (the latest
+      result's class, then insufficient, then unassessed).
+    - Details offer "Assess this job next".
+    - `ExperienceMatch` adds queued/insufficient, `error_type`, `retry_at`. It now comes only from automatic
+      (discovered) assessments; saved-job assessments from the AI Matching page show on that page.
+  - **AI Matching:** an Automatic matching panel (model, availability, daily use, counts, failures by cause,
+    pause/resume, cancel, retry failed), classified views with strongest evidence and profile revision, and
+    `?match=<id>` links.
+  - **Demo:** automatic matching isn't simulated.
+  - **Tests** run with `AI_PROVIDER=""` unless they configure AI.
 
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 
