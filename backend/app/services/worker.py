@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from sqlalchemy.orm import Session
 
-from app.config import DiscoverySettingsEnv
+from app.config import DiscoverySettingsEnv, MatchingQueueEnv
 from app.services.career_discovery import SiteFetcher, run_tasks
 from app.services.job_sources import HostLimiter, HttpClient
 from app.services.sync import scheduler_tick
@@ -65,4 +65,51 @@ class SyncWorker:
                 worked = []
             if not worked:
                 self._wake.wait(POLL_SECONDS)
+                self._wake.clear()
+
+
+class MatchWorker:
+    """AI matching queue worker (Stage 2D.9B): `concurrency` threads, each processing one task at a time; the claim
+    enforces the global limit, so extra threads or processes never run more model calls than configured. Idle while
+    paused, during a model outage, at the daily limit, or with nothing queued. Disable with MATCHING_WORKER_ENABLED=false."""
+
+    def __init__(self, factory: Callable[[], Session], env: MatchingQueueEnv) -> None:
+        self._factory, self._env = factory, env
+        self._wake, self._stop = threading.Event(), threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    def start(self) -> None:
+        if not self._env.worker_enabled or self._threads:
+            return
+        for i in range(self._env.concurrency):
+            t = threading.Thread(target=self._loop, name=f"match-worker-{i}", daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def notify(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        for t in self._threads:
+            t.join(timeout=5)  # a model call in progress is abandoned; its task is recovered after the lease
+        self._threads.clear()
+
+    def _loop(self) -> None:
+        from app.agent.provider import build_provider
+        from app.config import get_ai_settings
+        from app.services.match_queue import run_next
+
+        while not self._stop.is_set():
+            worked = None
+            try:
+                settings = get_ai_settings()
+                provider = build_provider(settings)
+                if provider is not None:
+                    worked = run_next(self._factory, provider, settings, self._env)
+            except Exception:  # never let the thread die; the task is recovered from the queue
+                log.exception("Matching worker iteration failed")
+            if worked is None:
+                self._wake.wait(self._env.poll_seconds)
                 self._wake.clear()

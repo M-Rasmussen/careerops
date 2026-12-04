@@ -200,12 +200,14 @@ class JobMatchRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    job_id: uuid.UUID
+    job_id: uuid.UUID | None  # a saved job (AI Matching page) ...
+    discovered_job_id: uuid.UUID | None = None  # ... or a discovered job (automatic matching, Stage 2D.9B)
     overall_match: OverallMatch
     assessment: Assessment
     job_description: str
     created_at: datetime
-    job: JobRead
+    job: JobRead | None
+    posting: dict[str, Any] | None = None  # a discovered job's company/title/location as assessed
     run: AgentRunRead
     reused: bool = False
     # Stage 2D.8C (computed on read, never stored): "historical" = made from the old pasted profile; "stale" = My
@@ -226,6 +228,37 @@ class MatchingProfileSummary(BaseModel):
     education: int
     detailed_entries: int
     empty: bool
+
+
+class EnqueueResult(BaseModel):
+    """What one matching action queued (Stage 2D.9B). eligible = visible postings considered."""
+
+    eligible: int
+    queued: int
+    already_queued: int
+    current: int
+    insufficient: int
+    deferred: int  # over MATCHING_MAX_ENQUEUE: queued by the next action
+
+
+class MatchingQueueStatus(BaseModel):
+    """Counts from actual tasks and assessments of the postings visible in Job Discovery; nothing estimated."""
+
+    eligible: int
+    by_state: dict[str, int]  # not_evaluated, queued, running, current, stale, failed, insufficient
+    by_result: dict[str, int]  # current assessments by result
+    retry_scheduled: int
+    failures: dict[str, int]  # failed tasks by error category
+    paused: bool
+    provider_unavailable_until: datetime | None
+    provider_error_type: str | None
+    idle_reason: str | None  # not_local | paused | provider_unavailable | daily_limit
+    runs_today: int
+    max_runs_per_day: int
+    concurrency: int
+    local_problem: str | None
+    provider: str | None = None
+    model: str | None = None
 
 
 class AIStatus(BaseModel):

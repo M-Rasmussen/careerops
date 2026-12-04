@@ -136,6 +136,8 @@ class AgentRun(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     kind: Mapped[str] = mapped_column(String(40))
     job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
+    # Stage 2D.9B: an assessment of a discovered (not necessarily saved) job, by its identity row.
+    discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="RESTRICT"))
     status: Mapped[str] = mapped_column(String(20), default="running")
     provider: Mapped[str] = mapped_column(String(50))
     model: Mapped[str] = mapped_column(String(200))
@@ -170,12 +172,14 @@ class AgentRun(Base):
         CheckConstraint("cost_status <> 'reported' OR reported_cost_usd IS NOT NULL", name="ck_agent_runs_reported"),
         Index("ix_agent_runs_started_at", "started_at"),
         Index("ix_agent_runs_job_id", "job_id"),
+        Index("ix_agent_runs_discovered_job_id", "discovered_job_id"),
         Index("ix_agent_runs_operation_id", "operation_id"),
     )
 
 
 class JobMatch(Base):
-    """A validated AI match assessment for a saved job, produced by exactly one agent run."""
+    """A validated AI match assessment, produced by exactly one agent run, of a saved job (`job_id`, AI Matching page)
+    or of a discovered job (`discovered_job_id` = the posting's identity row, Stage 2D.9B automatic matching)."""
 
     __tablename__ = "job_matches"
 
@@ -183,7 +187,8 @@ class JobMatch(Base):
     run_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("agent_runs.id", ondelete="RESTRICT"), unique=True
     )
-    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
+    discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="RESTRICT"))
     overall_match: Mapped[str] = mapped_column(String(30))
     assessment: Mapped[dict[str, Any]] = mapped_column(JSONB)
     job_description: Mapped[str] = mapped_column(Text)
@@ -202,7 +207,8 @@ class JobMatch(Base):
     prompt_version: Mapped[str | None] = mapped_column(String(40))
 
     run: Mapped[AgentRun] = relationship(lazy="joined")
-    job: Mapped[Job] = relationship(lazy="joined")
+    job: Mapped[Job | None] = relationship(lazy="joined")
+    discovered_job: Mapped["DiscoveredJob | None"] = relationship(lazy="joined")
 
     __table_args__ = (
         CheckConstraint(
@@ -214,7 +220,10 @@ class JobMatch(Base):
             "AND job_fingerprint IS NOT NULL AND profile_snapshot IS NOT NULL AND prompt_version IS NOT NULL)",
             name="ck_job_matches_profile_source",
         ),
+        CheckConstraint("(job_id IS NULL) <> (discovered_job_id IS NULL)", name="ck_job_matches_subject"),
+        CheckConstraint("discovered_job_id IS NULL OR profile_source = 'my_profile'", name="ck_job_matches_discovered_profile"),
         Index("ix_job_matches_job_id", "job_id"),
+        Index("ix_job_matches_discovered_job_id", "discovered_job_id", "created_at"),
         Index("ix_job_matches_input_hash", "input_hash"),
         Index("ix_job_matches_created_at", "created_at"),
     )
@@ -532,6 +541,59 @@ class DiscoveryRun(Base):
         CheckConstraint("trigger IN ('manual', 'scheduled')", name="ck_discovery_runs_trigger"),
         Index("ix_discovery_runs_started_at", "started_at"),
     )
+
+
+MATCH_TASK_STATUSES = ("queued", "running", "done", "failed", "cancelled")
+
+
+class MatchTask(Base):
+    """Durable AI matching queue (Stage 2D.9B): one row per requested assessment of a discovered job identity.
+
+    At most one queued and one running task per identity (partial unique indexes); a worker claims under an advisory
+    lock (global concurrency) with `locked_at` as lease and ownership token. A task records the attempt, never the
+    result's freshness: the assessment (`match_id`) is judged current or stale on read. Never deleted by the app."""
+
+    __tablename__ = "match_tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    discovered_job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(10), default="queued")
+    origin: Mapped[str] = mapped_column(String(10))  # discovery | reassess | job | retry
+    priority: Mapped[int] = mapped_column(Integer, default=0)  # higher first (a single job asked for by the user)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_type: Mapped[str | None] = mapped_column(String(40))  # a category only: no prompts, output or error bodies
+    outcome: Mapped[str | None] = mapped_column(String(40))  # assessed | reused | skipped:<reason> | superseded
+    match_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("job_matches.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(f"status IN {MATCH_TASK_STATUSES}", name="ck_match_tasks_status"),
+        CheckConstraint("origin IN ('discovery', 'reassess', 'job', 'retry')", name="ck_match_tasks_origin"),
+        CheckConstraint("attempts >= 0", name="ck_match_tasks_attempts"),
+        CheckConstraint("status <> 'running' OR locked_at IS NOT NULL", name="ck_match_tasks_lease"),
+        Index("uq_match_tasks_queued", "discovered_job_id", unique=True, postgresql_where=text("status = 'queued'")),
+        Index("uq_match_tasks_running", "discovered_job_id", unique=True, postgresql_where=text("status = 'running'")),
+        Index("ix_match_tasks_claim", "status", "priority", "run_after"),
+        Index("ix_match_tasks_job_created", "discovered_job_id", "created_at"),
+    )
+
+
+class MatchingQueueState(Base):
+    """Single row: the queue's pause switch and the local model's last outage (the worker waits it out)."""
+
+    __tablename__ = "matching_queue_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    paused: Mapped[bool] = mapped_column(default=False)
+    provider_unavailable_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provider_error_type: Mapped[str | None] = mapped_column(String(40))
+    outages: Mapped[int] = mapped_column(Integer, default=0)  # consecutive; sets the backoff
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (CheckConstraint("id = 1", name="ck_matching_queue_state_singleton"),)
 
 
 class DiscoverySettings(Base):

@@ -235,6 +235,30 @@ def get_discovery_env() -> DiscoverySettingsEnv:
     )
 
 
+@dataclass(frozen=True)
+class MatchingQueueEnv:
+    """Automatic AI matching queue (Stage 2D.9B). The model, its timeout and the daily limit are the AI_* settings."""
+
+    worker_enabled: bool = True  # off = queued assessments wait (tests)
+    concurrency: int = 1  # model calls at the same time, across every API process (enforced at claim)
+    max_attempts: int = 3  # per task; provider outages don't count (they pause the whole queue instead)
+    max_enqueue: int = 5000  # jobs queued by one action; the rest are queued by the next one
+    retry_base_seconds: int = 60  # backoff after a failed attempt: base, 2x base, ...
+    outage_backoff_seconds: int = 300  # first pause after the local model is unreachable (doubles, at most 1 h)
+    poll_seconds: float = 5.0
+
+
+def get_matching_queue_env() -> MatchingQueueEnv:
+    return MatchingQueueEnv(
+        worker_enabled=_bool_env("MATCHING_WORKER_ENABLED", True),
+        concurrency=min(_int_env("MATCHING_CONCURRENCY", 1), 4),
+        max_attempts=_int_env("MATCHING_MAX_ATTEMPTS", 3),
+        max_enqueue=_int_env("MATCHING_MAX_ENQUEUE", 5000),
+        retry_base_seconds=_int_env("MATCHING_RETRY_BASE_SECONDS", 60),
+        outage_backoff_seconds=_int_env("MATCHING_OUTAGE_BACKOFF_SECONDS", 300),
+    )
+
+
 def get_resume_max_bytes() -> int:
     """Largest resume upload accepted for import (RESUME_MAX_BYTES, default 5 MiB)."""
     return _int_env("RESUME_MAX_BYTES", 5 * 1024 * 1024)

@@ -11,6 +11,7 @@ from app.db import get_db, get_session_factory
 from app.agent.matching_profile import fingerprint, is_empty
 from app.models import ApplicantEvidenceEntry, JobMatch
 from app.schemas import AIStatus, JobMatchRead, MatchingProfileSummary, MatchRequest, ProfileRead
+from app.services import match_queue
 from app.services import matching as service
 
 router = APIRouter(prefix="/api", tags=["ai-matching"])
@@ -60,12 +61,14 @@ def matching_profile_summary(session: Session = Depends(get_db)) -> MatchingProf
 
 def _read(session: Session, matches: list[JobMatch], provider: ModelProvider | None, reused: bool = False) -> list[JobMatchRead]:
     current = fingerprint(service.current_profile(session)) if matches else ""
+    postings = match_queue.posting_fingerprints(session, {m.discovered_job_id for m in matches if m.discovered_job_id})
     out = []
     for m in matches:
-        state, reasons = service.freshness(m, current, (provider.name, provider.model) if provider else None)
+        state, reasons = service.freshness(m, current, (provider.name, provider.model) if provider else None, postings)
         out.append(JobMatchRead.model_validate(m).model_copy(update={
             "reused": reused, "profile_source": m.profile_source, "freshness": state, "stale_reasons": reasons,
-            "evidence_sources": service.evidence_sources(m)}))
+            "evidence_sources": service.evidence_sources(m),
+            "posting": {"company": d.company, "title": d.title, "location": d.location} if (d := m.discovered_job) else None}))
     return out
 
 

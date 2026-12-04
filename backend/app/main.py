@@ -8,18 +8,21 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, discovery, document_drafts, documents, health, jobs, matching, resume_import
-from app.config import get_discovery_env
+from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import
+from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
-from app.services.worker import SyncWorker
+from app.services.worker import MatchWorker, SyncWorker
 
 worker = SyncWorker(SessionLocal, get_discovery_env())
+match_worker = MatchWorker(SessionLocal, get_matching_queue_env())
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     worker.start()  # no-op when DISCOVERY_WORKER_ENABLED=false (tests)
+    match_worker.start()  # processes queued assessments only; enqueues nothing (MATCHING_WORKER_ENABLED=false in tests)
     yield
+    match_worker.stop()
     worker.stop()
 
 
@@ -88,6 +91,7 @@ app.add_middleware(TrustedHostMiddleware)  # added last = runs first: Host is tr
 app.include_router(health.router)
 app.include_router(jobs.router)
 app.include_router(applications.router)
+app.include_router(match_queue.router)
 app.include_router(matching.router)
 app.include_router(ai_generation.router)
 app.include_router(discovery.router)
