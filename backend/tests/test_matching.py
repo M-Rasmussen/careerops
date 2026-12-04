@@ -44,8 +44,9 @@ JD = "Required: Python, PostgreSQL. Preferred: Kubernetes. 3+ years experience."
 SETTINGS = AISettings(provider="openai", model="test-model", base_url="http://llm.invalid/v1", api_key="sk-secret-test")
 
 GOOD_ASSESSMENT = {
-    "overall_match": "moderate",
+    "classification": "good_match",
     "recommendation": "Strong Python/PostgreSQL evidence; Kubernetes is not shown.",
+    "strongest_evidence": ["5 years of Python and FastAPI"],
     "supported": [
         {"requirement": "Python", "category": "required_skill", "evidence": ["5 years of Python and FastAPI"], "note": ""},
         {"requirement": "PostgreSQL", "category": "required_skill", "evidence": ["built postgresql   data pipelines"]},
@@ -153,7 +154,7 @@ def test_match_runs_tools_and_persists_assessment_and_run(
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["reused"] is False
-    assert body["overall_match"] == "moderate"
+    assert (body["classification"], body["overall_match"]) == ("good_match", None)
     assert body["assessment"]["supported"][0]["evidence"] == ["5 years of Python and FastAPI"]
     assert body["job"]["company"] == "Acme" and body["job_description"] == JD
     run = body["run"]
@@ -177,7 +178,7 @@ def test_match_runs_tools_and_persists_assessment_and_run(
                                                        "Built PostgreSQL data pipelines for a logistics startup."]
     assert profile["education"][0]["institution"] == "Example State University"
     assert "sam.example@example.com" not in tool_msgs[1]["content"] and "Sam" not in tool_msgs[1]["content"]  # no contact
-    assert row.profile_source == "my_profile" and row.profile_snapshot == profile and row.prompt_version == "job-match-v3"
+    assert row.profile_source == "my_profile" and row.profile_snapshot == profile and row.prompt_version == "job-match-v4"
     assert body["freshness"] == "current" and body["evidence_sources"][0] == {
         "quote": "5 years of Python and FastAPI", "kind": "professional", "ref": "X1", "record_name": "Example Logistics",
         "statement_id": "X1.1", "client_or_context": None}
@@ -268,7 +269,14 @@ def test_invalid_tool_calls_are_rejected_and_reported_back_to_model(
                                             "evidence": ["10 years of Kubernetes"]}]}, "not a verbatim quote"),
         ({**GOOD_ASSESSMENT, "partial": [{"requirement": "Go", "category": "preferred_skill", "evidence": []}]},
          "needs at least one profile quote"),
-        ({**GOOD_ASSESSMENT, "overall_match": "perfect"}, "overall_match"),
+        ({**GOOD_ASSESSMENT, "classification": "perfect"}, "classification"),
+        ({**GOOD_ASSESSMENT, "overall_match": "moderate"}, "overall_match"),  # the pre-v4 field is refused
+        ({**GOOD_ASSESSMENT, "strongest_evidence": ["Led a team of 40 engineers"]}, "strongest_evidence[0] is not a verbatim"),
+        ({**GOOD_ASSESSMENT, "classification": "strong_match", "missing": [{"requirement": "Go", "category": "required_skill"}]},
+         "strong_match needs"),
+        ({**GOOD_ASSESSMENT, "classification": "insufficient_information", "uncertainties": []}, "insufficient_information needs"),
+        ({**GOOD_ASSESSMENT, "classification": "stretch", "missing": []}, "stretch needs"),
+        ({**GOOD_ASSESSMENT, "strongest_evidence": []}, "strongest_evidence needs"),
         ({**GOOD_ASSESSMENT, "supported": [{"requirement": "x", "category": "vibes", "evidence": ["Python"]}]}, "category"),
     ],
 )

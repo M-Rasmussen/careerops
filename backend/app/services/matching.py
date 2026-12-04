@@ -142,7 +142,8 @@ def record(session: Session, run_id: uuid.UUID, outcome: Outcome, ctx: RunContex
         return None
     match = JobMatch(
         run_id=run_id, job_id=subject.job_id, discovered_job_id=subject.discovered_job_id,
-        overall_match=outcome.assessment.overall_match,
+        overall_match=getattr(outcome.assessment, "overall_match", None),
+        classification=getattr(outcome.assessment, "classification", None),
         assessment=outcome.assessment.model_dump(mode="json"),
         job_description=ctx.job_description,
         input_hash=digest,
@@ -253,11 +254,12 @@ def evidence_sources(match: JobMatch) -> list[dict[str, Any]]:
         return []
     candidates = sources(match.profile_snapshot)
     seen: dict[str, dict[str, Any]] = {}
-    for section in ("supported", "partial", "missing"):
-        for q in (match.assessment or {}).get(section, []):
-            for quote in q.get("evidence", []):
-                if quote not in seen and (src := locate(quote, candidates)) is not None:
-                    seen[quote] = {"quote": quote, **_source(src)}
+    body = match.assessment or {}
+    quotes = [*body.get("strongest_evidence", []),
+              *(quote for section in ("supported", "partial", "missing") for q in body.get(section, []) for quote in q.get("evidence", []))]
+    for quote in quotes:
+        if quote not in seen and (src := locate(quote, candidates)) is not None:
+            seen[quote] = {"quote": quote, **_source(src)}
     return list(seen.values())
 
 

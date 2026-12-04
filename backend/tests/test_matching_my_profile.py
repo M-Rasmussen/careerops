@@ -21,7 +21,8 @@ CONSULTING = "- Fixed batch report failures\nClient: Northwind\n- Built order st
 
 def assessment(*supported: tuple[str, str], partial: list[tuple[str, str]] = (), missing: list[str] = ()) -> dict[str, Any]:
     q = lambda req, quote: {"requirement": req, "category": "required_skill", "evidence": [quote], "note": ""}  # noqa: E731
-    return {"overall_match": "moderate", "recommendation": "Fictional.", "supported": [q(*s) for s in supported],
+    return {"classification": "good_match", "recommendation": "Fictional.", "strongest_evidence": [s[1] for s in supported[:1]],
+            "supported": [q(*s) for s in supported],
             "partial": [q(*p) for p in partial], "uncertainties": [],
             "missing": [{"requirement": m, "category": "required_skill"} for m in missing]}
 
@@ -110,7 +111,7 @@ def test_a_different_model_marks_it_stale() -> None:
         provider, model = "openai", "model-a"
 
     class Match:
-        profile_source, profile_fingerprint, prompt_version = "my_profile", "fp", "job-match-v3"
+        profile_source, profile_fingerprint, prompt_version = "my_profile", "fp", "job-match-v4"
         run = Run()
         job = Job(id=uuid.uuid4(), company="Example Co", title="Dev")
         job_description = "d"
@@ -152,3 +153,21 @@ def test_sources_prefer_statements_over_lists() -> None:
         "experience": [{"employer": "Example Co", "title": "Engineer", "description": "- Built Python services"}],
         "skills": [{"name": "Python", "category": "Languages"}]})))
     assert [s.kind for s in sources(profile)] == ["professional", "record", "listed_skill"]
+
+
+def test_assessments_before_v4_keep_their_own_result(client: TestClient, use_ai: Any, db_session: Session) -> None:  # noqa: F811
+    """Stage 2D.9E: a job-match-v3 result (overall_match) is never converted to a v4 classification; it reads as stale."""
+    from app.models import JobMatch
+
+    ids = setup(client)
+    _, r = run(client, use_ai, ids["job"], assessment(("Python", "5 years of Python and FastAPI")))
+    match = db_session.get_one(JobMatch, uuid.UUID(r.json()["id"]))
+    assert (match.classification, match.overall_match) == ("good_match", None)
+    old = {**match.assessment, "overall_match": "moderate"}
+    del old["classification"], old["strongest_evidence"]
+    match.classification, match.overall_match, match.prompt_version, match.assessment = None, "moderate", "job-match-v3", old
+    db_session.commit()
+    read = client.get(f"/api/matches/{match.id}").json()
+    assert (read["overall_match"], read["classification"], read["freshness"]) == ("moderate", None, "stale")
+    assert read["stale_reasons"] == ["The matching instructions changed since this assessment."]
+    assert read["assessment"]["overall_match"] == "moderate"

@@ -169,7 +169,7 @@ def test_card_links_technologies_and_company_website(client: TestClient, db_sess
     assert f["company_info"]["website"] is None  # identity not verified: no website shown
     h = cards[str(hima.id)]
     assert h["posting_link"]["kind"] == "aggregator" and h["posting_link"]["url"].startswith("https://himalayas.app/")
-    assert h["experience_match"] == {"status": "not_evaluated", "match_id": None, "overall_match": None,
+    assert h["experience_match"] == {"status": "not_evaluated", "match_id": None, "overall_match": None, "classification": None,
                                      "evaluated_at": None, "recommendation": None, "stale_reasons": []}
 
 
@@ -200,17 +200,17 @@ def test_experience_fit_follows_my_profile_and_never_runs_by_itself(client: Test
     use_ai(happy_script(saved["saved_job_id"]))
     assert client.post("/api/matches", json={"job_id": saved["saved_job_id"], "job_description": JD}).status_code == 201
     em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["overall_match"], em["stale_reasons"]) == ("current", "moderate", [])
+    assert (em["status"], em["classification"], em["stale_reasons"]) == ("current", "good_match", [])
     assert client.post("/api/applicant-profile/projects", json={"name": "Sample CLI", "description": "- Wrote a CLI"}).status_code == 201
     em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
     assert (em["status"], em["stale_reasons"]) == ("stale", ["My Profile changed since this assessment."])
-    assert em["overall_match"] == "moderate"  # the earlier result is kept and labelled, never rewritten
+    assert em["classification"] == "good_match"  # the earlier result is kept and labelled, never rewritten
     # The latest attempt failed: still shows the earlier assessment, labelled failed.
     db_session.add(AgentRun(kind="job_match", job_id=uuid.UUID(saved["saved_job_id"]), status="failed", provider="fake",
                             model="scripted", steps=1, tool_calls=[], started_at=datetime.now(timezone.utc) + timedelta(seconds=5)))
     db_session.commit()
     em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["overall_match"]) == ("failed", "moderate")
+    assert (em["status"], em["classification"]) == ("failed", "good_match")
 
 
 def test_assessments_from_the_pasted_profile_are_historical(client: TestClient, db_session: Session) -> None:

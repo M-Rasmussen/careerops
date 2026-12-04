@@ -45,9 +45,19 @@ def posting(db: Session, **kw: Any) -> DiscoveredJob:
     return lead(db, description=POSTING, **kw)
 
 
-def run(factory: Callable[[], Session], job: DiscoveredJob, script: list | None = None, env: MatchingQueueEnv = ENV,
-        settings: Any = LOCAL) -> tuple[dict[str, Any] | None, ScriptedProvider]:
-    provider = ScriptedProvider(happy_script(str(job.id)) if script is None else script)
+class AnyJob(ScriptedProvider):
+    """A scripted model that assesses whichever job the queue claimed (the job id is in the first user message)."""
+
+    def complete(self, messages: list[dict[str, Any]], *a: Any, **kw: Any) -> Any:
+        if not self.calls:
+            self._replies = happy_script(messages[1]["content"].rsplit(" ", 1)[-1].rstrip("."))
+        return super().complete(messages, *a, **kw)
+
+
+def run(factory: Callable[[], Session], job: DiscoveredJob | None = None, script: list | None = None,
+        env: MatchingQueueEnv = ENV, settings: Any = LOCAL) -> tuple[dict[str, Any] | None, ScriptedProvider]:
+    """Processes the next task; the default script assesses whatever job was claimed."""
+    provider = AnyJob([]) if script is None else ScriptedProvider(script)
     return mq.run_next(factory, provider, settings, env), provider
 
 

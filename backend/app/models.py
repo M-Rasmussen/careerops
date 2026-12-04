@@ -189,7 +189,10 @@ class JobMatch(Base):
     )
     job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
     discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="RESTRICT"))
-    overall_match: Mapped[str] = mapped_column(String(30))
+    # The result: overall_match (before job-match-v4: strong/moderate/weak/insufficient_information) or classification
+    # (job-match-v4, Stage 2D.9E), exactly one. Old values are never converted to the new categories.
+    overall_match: Mapped[str | None] = mapped_column(String(30))
+    classification: Mapped[str | None] = mapped_column(String(30))
     assessment: Mapped[dict[str, Any]] = mapped_column(JSONB)
     job_description: Mapped[str] = mapped_column(Text)
     # sha256 of everything that determines the result; equal hash => reuse instead of a new LLM call.
@@ -215,6 +218,9 @@ class JobMatch(Base):
             "overall_match IN ('strong', 'moderate', 'weak', 'insufficient_information')",
             name="ck_job_matches_overall_match",
         ),
+        CheckConstraint("classification IN ('strong_match', 'good_match', 'stretch', 'unlikely', 'insufficient_information')",
+                        name="ck_job_matches_classification"),
+        CheckConstraint("(overall_match IS NULL) <> (classification IS NULL)", name="ck_job_matches_result"),
         CheckConstraint(
             "profile_source IS NULL OR (profile_source = 'my_profile' AND profile_fingerprint IS NOT NULL "
             "AND job_fingerprint IS NOT NULL AND profile_snapshot IS NOT NULL AND prompt_version IS NOT NULL)",

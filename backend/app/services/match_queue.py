@@ -126,7 +126,8 @@ class Inputs:
 
 def latest_match() -> Any:
     m = JobMatch
-    return (select(m.id.label("match_id"), m.overall_match, m.assessment["recommendation"].astext.label("recommendation"),
+    return (select(m.id.label("match_id"), m.classification, m.overall_match,
+                   m.assessment["recommendation"].astext.label("recommendation"),
                    m.profile_fingerprint, m.job_fingerprint, m.prompt_version, AgentRun.provider, AgentRun.model,
                    m.created_at.label("assessed_at"))
             .join(AgentRun, AgentRun.id == m.run_id).where(m.discovered_job_id == identity())
@@ -440,8 +441,8 @@ def progress(session: Session, env: MatchingQueueEnv, settings: AISettings | Non
     inputs = Inputs.now(session, settings)
     stmt, lm, _, st = with_state(select(func.count()).select_from(D), inputs)
     by_state = {s: n for n, s in session.execute(stmt.add_columns(st).where(*visible()).group_by(st)).all()}
-    by_result = {k: n for n, k in session.execute(stmt.add_columns(lm.c.overall_match)
-                                                 .where(*visible(), st == "current").group_by(lm.c.overall_match)).all()}
+    result = func.coalesce(lm.c.classification, lm.c.overall_match)
+    by_result = {k: n for n, k in session.execute(stmt.add_columns(result).where(*visible(), st == "current").group_by(result)).all()}
     failures = dict(session.execute(select(MatchTask.error_type, func.count()).where(MatchTask.status == "failed")
                                     .group_by(MatchTask.error_type)).all())
     retrying = session.scalar(select(func.count()).select_from(MatchTask).where(

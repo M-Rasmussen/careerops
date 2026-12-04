@@ -559,7 +559,7 @@ def _experience(session: Session, saved_job_ids: set[uuid.UUID]) -> dict[uuid.UU
         if m.job_id not in out:
             state, reasons = matching.freshness(m, current_fp, model)
             out[m.job_id] = ExperienceMatch(
-                status=state, match_id=m.id, overall_match=m.overall_match, evaluated_at=m.created_at,
+                status=state, match_id=m.id, overall_match=m.overall_match, classification=m.classification, evaluated_at=m.created_at,
                 recommendation=(m.assessment or {}).get("recommendation"), stale_reasons=reasons)
     # The latest attempt per job (newer than its latest assessment): in progress, or failed.
     since = datetime.now(timezone.utc) - matching.running_window(settings)

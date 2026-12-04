@@ -147,7 +147,7 @@ class Qualification(BaseModel):
 
 
 class Assessment(BaseModel):
-    """Arguments of the save_match_assessment tool, and the stored assessment body."""
+    """The stored body of assessments made before job-match-v4 (history; read only, never reinterpreted)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -167,6 +167,40 @@ class Assessment(BaseModel):
     uncertainties: Annotated[list[Annotated[RequiredStr, Field(max_length=1000)]], Field(max_length=15)] = Field(
         default_factory=list, description="Insufficient or ambiguous information."
     )
+
+
+# Stage 2D.9E: experience-fit classification (job-match-v4). The order is the ranking order; "insufficient_information"
+# is not a rank: the posting or the evidence can't support a judgement, which is not a poor match.
+Classification = Literal["strong_match", "good_match", "stretch", "unlikely", "insufficient_information"]
+CLASSIFICATION_RANK = ("strong_match", "good_match", "stretch", "unlikely")
+
+
+class FitAssessment(BaseModel):
+    """Arguments of the save_match_assessment tool since job-match-v4, and the stored assessment body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    classification: Classification = Field(description=(
+        "strong_match: documented experience directly supports nearly all essential requirements, including the core "
+        "technical responsibilities (minor preferred items may be missing). good_match: most core requirements met, "
+        "some only partly shown. stretch: transferable experience and a reasonable foundation, but one or more "
+        "substantial requirements not shown. unlikely: several important or essential qualifications not shown; "
+        "substantially outside the documented background. insufficient_information: the posting or the profile "
+        "can't support a reliable evaluation (not a synonym for unlikely)."))
+    recommendation: Annotated[RequiredStr, Field(max_length=1500)] = Field(
+        description="Concise explanation of the classification: the strongest relevant experience and the most "
+                    "significant gaps.")
+    strongest_evidence: Annotated[list[ShortText], Field(max_length=3)] = Field(
+        default_factory=list, description="Up to 3 verbatim quotes from the profile: the most relevant experience "
+                                          "for this job. Required unless unlikely or insufficient_information.")
+    supported: Annotated[list[Qualification], Field(max_length=30)] = Field(
+        description="Requirements clearly supported by profile evidence (evidence required).")
+    partial: Annotated[list[Qualification], Field(max_length=30)] = Field(
+        description="Requirements only partly supported (evidence required).")
+    missing: Annotated[list[Qualification], Field(max_length=30)] = Field(
+        description="Significant requirements not shown in the profile.")
+    uncertainties: Annotated[list[Annotated[RequiredStr, Field(max_length=1000)]], Field(max_length=15)] = Field(
+        default_factory=list, description="Insufficient or ambiguous information.")
 
 
 class MatchRequest(BaseModel):
@@ -202,8 +236,9 @@ class JobMatchRead(BaseModel):
     id: uuid.UUID
     job_id: uuid.UUID | None  # a saved job (AI Matching page) ...
     discovered_job_id: uuid.UUID | None = None  # ... or a discovered job (automatic matching, Stage 2D.9B)
-    overall_match: OverallMatch
-    assessment: Assessment
+    overall_match: OverallMatch | None  # before job-match-v4
+    classification: Classification | None = None  # job-match-v4 and later
+    assessment: FitAssessment | Assessment
     job_description: str
     created_at: datetime
     job: JobRead | None
@@ -390,7 +425,8 @@ class ExperienceMatch(BaseModel):
 
     status: Literal["not_evaluated", "running", "current", "stale", "historical", "failed"]
     match_id: uuid.UUID | None = None
-    overall_match: str | None = None
+    overall_match: str | None = None  # before job-match-v4
+    classification: str | None = None  # job-match-v4
     evaluated_at: datetime | None = None
     recommendation: str | None = None
     stale_reasons: list[str] = Field(default_factory=list)

@@ -31,7 +31,7 @@ def count(session: Session, model_: type) -> int:
 
 
 def match_body(quote: str) -> dict[str, Any]:
-    return {"overall_match": "moderate", "recommendation": "Fictional.", "partial": [], "uncertainties": [],
+    return {"classification": "good_match", "recommendation": "Fictional.", "strongest_evidence": [quote], "partial": [], "uncertainties": [],
             "supported": [{"requirement": "Code review", "category": "required_skill", "evidence": [quote], "note": ""}],
             "missing": [{"requirement": "Kubernetes", "category": "preferred_skill"}]}
 
