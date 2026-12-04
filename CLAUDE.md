@@ -220,7 +220,7 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
   - **`resume-draft-v6` is the generation default:**
     - Same schema, checks, assembly and renderer as v5 (`resume_draft_v5.FAMILY`); only the instructions differ
       (`SYSTEM_PROMPT_V6`, built from v5's with every hard limit kept).
-    - One page (about 380–430 words): 2-sentence summary; current job 2–3 bullets; a major earlier employer 4–7
+    - One page (about 340–380 words, calibrated on renderer v2): 2-sentence summary; current job 2–3 bullets; a major earlier employer 4–7
       bullets across relevant client groups; at most 2 relevant projects with 2–3 bullets each; 12–18 skills.
     - Tailor by selection and ordering and keep strong wording and metrics; the posting's terms only where the facts
       support them; no generic phrases or keyword stuffing.

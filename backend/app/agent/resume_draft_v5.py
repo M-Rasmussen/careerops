@@ -172,7 +172,7 @@ makes a line clearer, shorter or closer to the posting's terms. Never claim more
 longer than one page): the current job about 2-3 bullets; a major earlier employer a selection across its relevant
 client groups, about 2-3 strong bullets per group when there is enough relevant evidence; projects usually the 1-2
 most relevant, 2-4 bullets each; the summary one short paragraph.""",
-         """One page (about 380-430 words in total, like a compact single-column resume). Budget:
+         """One page (about 340-380 words in total, like a compact single-column resume). Budget:
 - summary: 2 sentences, about 40 words;
 - the current or most recent job: 2-3 bullets;
 - a major earlier employer: 4-7 bullets in total across its most relevant client groups (leave out groups that

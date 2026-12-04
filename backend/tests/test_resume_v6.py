@@ -55,7 +55,7 @@ def test_v6_messages_and_instructions() -> None:
     system, user = versions.build_messages(E, "Example Freight", "Backend Engineer", "Python APIs", "resume-draft-v6")
     assert system["content"] == v5.SYSTEM_PROMPT_V6
     prompt = v5.SYSTEM_PROMPT_V6
-    assert "One page (about 380-430 words" in prompt and "at most 2, with 2-3 bullets each" in prompt
+    assert "One page (about 340-380 words" in prompt and "at most 2, with 2-3 bullets each" in prompt
     assert "keep important relevant evidence even if the resume runs" not in prompt  # v5's "longer than one page" is gone
     assert "Keep a fact that already reads well as it is" in prompt and "never list keywords" in prompt
     assert "results-driven" in prompt and "professional_experience_years_at_least" in prompt
