@@ -21,7 +21,7 @@ describe("Job discovery cards", () => {
     expect(within(c).getByText("Needs review")).toBeInTheDocument();
     expect(within(c).getByText("Jersey City, NJ · Hybrid")).toBeInTheDocument();
     expect(within(c).getByText("Full-time", { selector: ".badge-employment" })).toBeInTheDocument();
-    expect(within(c).getByText("3+ years of Python backend development", { selector: "p.job-experience *, p.job-experience" })).toBeInTheDocument();
+    expect(within(c).getByText("3+ years of Python backend development", { selector: ".job-experience li" })).toBeInTheDocument();
     expect(within(c).getByText("125,000–150,000 USD per year")).toBeInTheDocument();
     expect(within(c).getByText(/^Posted /)).toBeInTheDocument();
     expect(within(c).getByText(/^First discovered /)).toBeInTheDocument();
@@ -346,10 +346,10 @@ describe("required experience and employment type", () => {
   it("shows stated experience or 'Not specified', separately from the AI experience match", async () => {
     renderAt("/discovery", spiedAdapter());
     await screen.findByRole("heading", { name: "Senior Platform Engineer", level: 3 });
-    const stated = within(card("Senior Platform Engineer")).getByText(/Experience required:/).closest("p")!;
-    expect(stated).toHaveTextContent("Experience required: 5+ years building platform or infrastructure tooling");
+    const stated = within(card("Senior Platform Engineer")).getByText(/Experience required:/).closest(".job-experience")!;
+    expect(stated).toHaveTextContent("Experience required:5+ years building platform or infrastructure tooling");
     // "Senior" in a title never becomes a years requirement.
-    const quill = within(card("Full Stack Engineer")).getByText(/Experience required:/).closest("p")!;
+    const quill = within(card("Full Stack Engineer")).getByText(/Experience required:/).closest(".job-experience")!;
     expect(quill).toHaveTextContent("Experience required: Not specified");
     expect(card("Full Stack Engineer")).not.toHaveTextContent(/Experience fit/);
     expect(within(card("Data Engineer II")).getByText("Employment type not stated", { selector: ".badge-employment" })).toBeInTheDocument();
@@ -493,6 +493,24 @@ describe("discovery inbox", () => {
     await waitFor(() => expect(adapter.listDiscoveredJobs).toHaveBeenLastCalledWith(
       expect.objectContaining({ occupations: "excluded" }), expect.any(Number), 0));
     expect(screen.getByLabelText("Occupations")).toHaveValue("excluded");
+  });
+
+  it("shows up to 3 experience requirements as whole sentences, with Show more", async () => {
+    const base = spiedAdapter();
+    const reqs = ["5+ years of professional software engineering experience building and operating distributed services in production",
+      "3+ years with Python", "Experience with PostgreSQL and Kafka", "Experience with Terraform", "2+ years of Kubernetes experience"];
+    const adapter = spiedAdapter({
+      listDiscoveredJobs: async (...a) => (await base.listDiscoveredJobs(...a)).map((j) => ({ ...j, experience_requirements: reqs })),
+    });
+    renderAt("/discovery", adapter);
+    const c = await waitFor(() => card("Backend Developer (Python)"));
+    const section = c.querySelector(".job-experience")!;
+    expect(within(section as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual(reqs.slice(0, 3));
+    expect(section).toHaveTextContent(reqs[0]); // complete, not truncated
+    await userEvent.click(within(section as HTMLElement).getByRole("button", { name: /^Show more \(2\)/ }));
+    expect(within(section as HTMLElement).getAllByRole("listitem")).toHaveLength(5);
+    await userEvent.click(within(section as HTMLElement).getByRole("button", { name: /^Show less/ }));
+    expect(within(section as HTMLElement).getAllByRole("listitem")).toHaveLength(3);
   });
 
   it("keeps less used filters in a collapsible section", async () => {

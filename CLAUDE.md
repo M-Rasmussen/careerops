@@ -193,6 +193,10 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
     - Common filters visible: search, review, role family, location, work arrangement, occupations, sort. The rest sit
       under "More filters".
     - A "Career role" line in details; no experience-fit display, queue progress or AI controls.
+    - "Experience required" shows up to 3 whole sentences, with Show more for the rest: `experience_requirements`
+      (`job_insights.experience_requirements`, up to 8, in the employer's words). Order: years under requirements,
+      years elsewhere, required items naming a technology, years under "preferred". `experience_required` (short
+      phrases) is unchanged for the Preparation page.
 
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 

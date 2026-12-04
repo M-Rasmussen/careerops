@@ -327,6 +327,26 @@ def test_required_experience_prefers_requirement_section_and_stays_short() -> No
     assert got[1] == "3+ years with Python" and "1+ year of Rust experience" in got
 
 
+def test_experience_requirements_are_whole_sentences_most_important_first() -> None:
+    from app.services.job_insights import experience_requirements
+
+    long = ("7+ years of professional software engineering experience building distributed systems at large scale, "
+            "including on-call ownership of customer-facing services")
+    text = ("About us: we have 20 years of history in freight. Founded 2006.\n"
+            "Nice to have:\n- 2+ years of Kubernetes experience\n- Experience with Terraform\n"
+            "Requirements:\n- Experience with Python and PostgreSQL\n- " + long + "\n- Strong communication skills\n"
+            "Responsibilities:\nYou will build APIs. Ideally you bring 3-5 years working on payment systems. You enjoy mentoring.")
+    got = experience_requirements(text)
+    assert got[0] == long  # required years first, complete and in the employer's words (no "…")
+    assert got[1] == "Ideally you bring 3-5 years working on payment systems."  # stated years elsewhere, whole sentence
+    assert got[2] == "Experience with Python and PostgreSQL"  # a required item naming technologies
+    assert got[3] == "2+ years of Kubernetes experience"  # preferred years last
+    assert "Strong communication skills" not in got and "Experience with Terraform" not in got
+    assert not any("20 years of history" in x for x in got)  # company history isn't a requirement
+    assert experience_requirements("Build APIs in Python.") == [] and experience_requirements(None) == []
+    assert len(experience_requirements("Requirements:\n" + "\n".join(f"- {n}+ years of Go experience" for n in range(1, 12)))) == 8
+
+
 @pytest.mark.parametrize(
     ("raw", "title", "expected"),
     [
@@ -383,5 +403,7 @@ def test_card_shows_required_experience_or_nothing(client: TestClient, db_sessio
     silent = lead(db_session, title="Senior Backend Engineer II", description="Build APIs in Python.")
     cards = {j["id"]: j for j in get(client, "/api/discovery/jobs")}
     assert cards[str(stated.id)]["experience_required"] == ["5+ years in backend development"]
+    assert cards[str(stated.id)]["experience_requirements"] == ["5+ years in backend development"]
+    assert cards[str(silent.id)]["experience_requirements"] == []
     assert cards[str(silent.id)]["experience_required"] == []  # never inferred from "Senior" or "II"
     assert cards[str(silent.id)]["experience_match"]["status"] == "insufficient"  # a separate concept (and too short to assess)

@@ -482,6 +482,8 @@ class DiscoveredJobRead(BaseModel):
     technologies: list[str] = Field(default_factory=list)
     # Years of experience the posting explicitly asks for (empty = not specified). Not the AI experience match.
     experience_required: list[str] = Field(default_factory=list)
+    # Up to 8 experience requirements in the employer's words, most important first (job_insights.experience_requirements).
+    experience_requirements: list[str] = Field(default_factory=list)
     posting_link: PostingLink | None = None
     experience_match: ExperienceMatch = ExperienceMatch(status="not_evaluated")
 

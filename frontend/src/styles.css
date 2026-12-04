@@ -196,7 +196,10 @@ label.inline-check { flex-direction: row; align-items: center; gap: 0.5rem; font
 .job-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .badge-employment { color: var(--primary); }
 .badge-employment.muted { color: var(--muted); }
-.job-experience { overflow-wrap: anywhere; }
+.job-experience { overflow-wrap: anywhere; min-width: 0; }
+.job-experience .experience-list { margin: 0.15rem 0 0; padding-left: 1.1rem; }
+.job-experience .experience-list li { margin: 0.1rem 0; }
+.job-experience .btn-ghost { padding: 0.1rem 0; }
 .job-dates { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; color: var(--muted); }
 .chips { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .chips li { font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 999px; background: var(--primary-soft); color: var(--primary); }

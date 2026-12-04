@@ -13,6 +13,7 @@ import type {
 } from "../types";
 
 const PAGE_SIZE = 20;
+const EXPERIENCE_SHOWN = 3; // experience requirements shown on a card before "Show more"
 const RESULT_LABELS: Record<FilterResult, string> = { match: "Matches preferences", unknown: "Unknown / not enough info", rejected: "Doesn't match preferences" };
 const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later: "Review later", saved: "Saved", skipped: "Ignored" };
 const OCCUPATION_LABELS: Record<Occupations, string> = { relevant: "Technical roles (hide excluded)", excluded: "Excluded occupations only", all: "All occupations" };
@@ -339,7 +340,9 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
     j.workplace_type ? WORKPLACE_LABELS[j.workplace_type] ?? j.workplace_type : "Work arrangement not stated",
     j.seniority && `${j.seniority[0].toUpperCase()}${j.seniority.slice(1)} level`,
   ].filter(Boolean);
-  const experience = j.experience_required.slice(0, 2);
+  // Whole sentences in the employer's words, most important first; older data has only the short phrases.
+  const experience = j.experience_requirements?.length ? j.experience_requirements : j.experience_required;
+  const [showAllExperience, setShowAllExperience] = useState(false);
   const unsaved = j.unsaved_at && j.review_status !== "saved";
   const label = `${j.title} at ${j.company}`;
 
@@ -367,11 +370,23 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
 
       <p className="job-facts">{facts.join(" · ")}</p>
       <p className="job-salary">{salary ?? <span className="muted">Salary not stated</span>}</p>
-      <p className="job-experience small">
-        <span className="muted">Experience required: </span>
-        {experience.length ? experience.join(" · ") : <span className="muted">Not specified</span>}
-        {j.experience_required.length > 2 && <span className="muted"> (+{j.experience_required.length - 2} more in details)</span>}
-      </p>
+      <div className="job-experience small">
+        <span className="muted">Experience required:</span>
+        {experience.length ? (
+          <>
+            <ul className="experience-list">
+              {(showAllExperience ? experience : experience.slice(0, EXPERIENCE_SHOWN)).map((x) => <li key={x}>{x}</li>)}
+            </ul>
+            {experience.length > EXPERIENCE_SHOWN && (
+              <button type="button" className="btn btn-small btn-ghost" aria-expanded={showAllExperience}
+                onClick={() => setShowAllExperience(!showAllExperience)}>
+                {showAllExperience ? "Show less" : `Show more (${experience.length - EXPERIENCE_SHOWN})`}
+                <span className="sr-only"> experience requirements for {label}</span>
+              </button>
+            )}
+          </>
+        ) : <span className="muted"> Not specified</span>}
+      </div>
       <p className="job-dates small">
         <span>{j.posted_at ? `Posted ${formatTimestamp(j.posted_at)}` : "Posting date not provided"}</span>
         <span>First discovered {formatTimestamp(j.first_seen_at)}</span>

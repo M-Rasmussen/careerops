@@ -46,7 +46,13 @@ from app.services import matching, role_eligibility
 from app.services.aggregators import BudgetExceeded, fetch_himalayas, fetch_jsearch, jsearch_queries, query_key
 from app.services.companies import ConflictError, NotFoundError, Resolver, known_board, needs_verification, record_verification, touch_companies
 from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate
-from app.services.job_insights import non_vacancy_reason, required_experience, requirements, technologies
+from app.services.job_insights import (
+    experience_requirements,
+    non_vacancy_reason,
+    required_experience,
+    requirements,
+    technologies,
+)
 from app.services.job_sources import (
     JOB_COLUMNS,
     PROVIDERS,
@@ -689,6 +695,7 @@ def _enrich(session: Session, jobs: list[DiscoveredJob], read: type[DiscoveredJo
         item = read.model_validate(j).model_copy(update={
             "technologies": technologies(j.description),
             "experience_required": required_experience(j.description),
+            "experience_requirements": experience_requirements(j.description),
             "posting_link": link,
             "experience_match": experience.get(j.id, ExperienceMatch(status="not_evaluated")),
         })

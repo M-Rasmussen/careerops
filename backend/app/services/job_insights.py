@@ -125,6 +125,45 @@ def required_experience(text: str | None, limit: int = 3) -> list[str]:
     return seen[:limit]
 
 
+MAX_SENTENCE = 400  # a run-on paragraph without sentence ends is cut at a word boundary (marked with "…")
+
+
+def _sentences(lines: list[str]) -> list[str]:
+    """Whole sentences of these lines, as written (only whitespace normalized)."""
+    out = []
+    for line in lines:
+        for sentence in _SENTENCE.split(line):
+            sentence = " ".join(sentence.split()).strip(" \t•·*-–")
+            if len(sentence) > MAX_SENTENCE:
+                sentence = sentence[:MAX_SENTENCE].rsplit(" ", 1)[0] + "…"
+            if sentence:
+                out.append(sentence)
+    return out
+
+
+def experience_requirements(text: str | None, limit: int = 8) -> list[str]:
+    """Experience requirements for a job card, in the employer's own words: whole sentences (a bullet as written), most
+    important first. 1. stated years of experience under a requirements heading; 2. stated years elsewhere (not under
+    "preferred"); 3. required items naming a technology; 4. stated years under "preferred". Nothing inferred or
+    reworded."""
+    reqs = requirements(text)
+    required, preferred = list(reqs["required"]), list(reqs["preferred"])  # type: ignore[call-overload]
+    lines = [ln.strip(" \t•·*-–") for ln in (text or "").splitlines()]
+    preferred_set = {" ".join(p.split()) for p in _sentences(preferred)}
+    has_years = lambda s: bool(experience_phrases(s))  # noqa: E731
+    ordered = [
+        *(s for s in _sentences(required) if has_years(s)),
+        *(s for s in _sentences([ln for ln in lines if ln]) if has_years(s) and s not in preferred_set),
+        *(s for s in _sentences(required) if technologies(s)),
+        *(s for s in _sentences(preferred) if has_years(s)),
+    ]
+    seen: list[str] = []
+    for sentence in ordered:
+        if sentence.lower() not in (x.lower() for x in seen):
+            seen.append(sentence)
+    return seen[:limit]
+
+
 # --- Non-vacancy postings -----------------------------------------------------------------------
 # Conservative: a posting is excluded only on explicit evidence that it is not a specific opening. Single words such
 # as "talent", "prospect", "general", "pool" or "evergreen" never decide it (real jobs use them, e.g. recruiters).

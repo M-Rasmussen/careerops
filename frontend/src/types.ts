@@ -352,6 +352,8 @@ export interface DiscoveredJob {
   technologies: string[];
   /** Years of experience the posting explicitly asks for; empty = not specified. Not the AI experience match. */
   experience_required: string[];
+  /** Experience requirements as whole sentences in the employer's words, most important first (up to 8). */
+  experience_requirements?: string[];
   posting_link: PostingLink | null;
   experience_match: ExperienceMatch;
   /** Career-role eligibility (no AI): eligible / unclear / excluded; null = not classified yet. */
