@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -224,6 +224,25 @@ def _flag_duplicates(session: Session, inserted_ids: list[uuid.UUID]) -> int:
     return sum(1 for (dup,) in flagged if dup is not None)
 
 
+def _inherit_review(session: Session, inserted_ids: list[uuid.UUID]) -> None:
+    """A new posting that is a possible duplicate of one already saved, ignored or put off takes that decision, so the
+    same job never comes back to Needs Review through another source or a re-posting. Logged in its review history."""
+    if not inserted_ids:
+        return
+    d, original = DiscoveredJob, aliased(DiscoveredJob)
+    rows = session.execute(
+        select(d, original.review_status, original.saved_job_id).join(original, original.id == d.duplicate_of_id)
+        .where(d.id.in_(inserted_ids), d.review_status == "new", original.review_status.in_(("saved", "skipped", "later")))
+    ).all()
+    for job, status, saved_job_id in rows:
+        job.review_status = status
+        if status == "saved":
+            job.saved_job_id = saved_job_id  # the same saved job (a saved posting always has one)
+        job.review_history = [*(job.review_history or []), {"action": status, "at": datetime.now(timezone.utc).isoformat(),
+                                                            "via": "duplicate"}]
+    session.flush()
+
+
 def persist_jobs(
     session: Session, jobs: list[NormalizedJob], criteria: dict[str, Any],
     source_id: uuid.UUID | None, board_company_id: uuid.UUID | None, generation: int, via: str,
@@ -286,6 +305,7 @@ def persist_jobs(
     stats["inserted"] = len(inserted_ids)
     stats["updated"] = len(unique) - len(inserted_ids)
     stats["duplicates"] += _flag_duplicates(session, inserted_ids)
+    _inherit_review(session, inserted_ids)
     stats["companies_created"] = resolver.created
     touch_companies(session, seen_companies)
     return stats, list(candidates.values())
@@ -465,6 +485,7 @@ class JobQuery:
     employment_types: tuple[str, ...] = ()  # any of EMPLOYMENT_TYPES and/or "unknown"; empty = no filter
     sort: str = "discovered"  # or "experience" (best experience fit)
     experience_fit: str | None = None  # one of FIT_FILTERS
+    occupations: str = "relevant"  # relevant (excluded occupations hidden) | excluded | all
 
 
 def _words_regex(words: tuple[str, ...]) -> str:
@@ -527,6 +548,11 @@ def _conditions(q: JobQuery, include_result: bool = True) -> list[Any]:
         if "unknown" in q.employment_types:
             either.append(d.employment_type.is_(None))  # missing type is shown only when "Unknown" is selected
         out.append(or_(*either))
+    # Career-role eligibility: excluded occupations are hidden by default; unclear and not yet classified jobs stay.
+    if q.occupations == "relevant":
+        out.append(or_(d.role_eligibility.is_(None), d.role_eligibility != "excluded"))
+    elif q.occupations == "excluded":
+        out.append(d.role_eligibility == "excluded")
     if q.saved_state == "saved":
         out.append(d.review_status == "saved")
     elif q.saved_state == "unsaved":
@@ -570,7 +596,10 @@ def summary(session: Session, q: JobQuery) -> dict[str, Any]:
     non_vacancies = session.scalar(select(func.count()).select_from(d).where(
         d.generation == ACTIVE_GENERATION, d.non_vacancy_reason.is_not(None), d.closed_at.is_(None))) or 0
     closed = session.scalar(select(func.count()).select_from(d).where(d.generation == ACTIVE_GENERATION, d.closed_at.is_not(None))) or 0
-    return {"total": total, "matching": matching, "by_source": by_source, "archived": archived, "non_vacancies": non_vacancies,
+    # Excluded occupations among the jobs the other filters select (so "Show excluded occupations" can say how many).
+    excluded_q = replace(q, occupations="excluded")
+    excluded = session.scalar(_with_fit(select(func.count()).select_from(d).where(*_conditions(excluded_q)), excluded_q, session)[0]) or 0
+    return {"total": total, "matching": matching, "excluded_occupations": excluded, "by_source": by_source, "archived": archived, "non_vacancies": non_vacancies,
             "closed": closed,
             "by_result": {k: by_result.get(k, 0) for k in ("match", "unknown", "rejected")}}
 

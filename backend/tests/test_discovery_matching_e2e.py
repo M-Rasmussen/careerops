@@ -1,6 +1,6 @@
 """Stage 2D.9I: automatic matching end to end on one fictional profile, fake job boards and a scripted local model.
 
-Run discovery (backlog + new jobs queued, none saved) -> the worker assesses them one at a time -> Job Discovery shows
+Run discovery (nothing queued) -> Reassess with My Profile queues the backlog and new jobs (none saved) -> the worker assesses them one at a time -> Job Discovery shows
 classifications, filters and sorts by them -> a saved job shows the same result -> AI Matching lists them -> detailed
 experience is added to My Profile -> Reassess with My Profile (no job source contacted) requeues exactly the stale ones
 -> the new evidence reaches the model -> earlier assessments are kept -> nothing is saved, applied for or selected."""
@@ -60,8 +60,10 @@ def test_discovery_to_classified_jobs_and_profile_reassessment(local_ai: None, c
                    filter_reasons=["Role family"])  # same company, different job; doesn't match preferences
     thin = lead(db_session, description="Apply now.", title="Thin posting")
 
-    run = discover(client, postings(1, 2))
-    assert run["matching"]["queued"] == 1 and run["matching"]["insufficient"] == 1
+    discover(client, postings(1, 2))
+    assert db_session.scalar(select(func.count()).select_from(MatchTask)) == 0  # discovery never queues AI work
+    queued = client.post("/api/matching/queue/reassess").json()  # the explicit action does
+    assert (queued["queued"], queued["insufficient"]) == (3, 1)
     jobs = {j.source_posting_id: j for j in db_session.scalars(select(DiscoveredJob).where(DiscoveredJob.provider == "greenhouse",
                                                                                         DiscoveredJob.source_posting_id.in_(["1", "2"])))}
     by_job = {jobs["1"].id: CLASSES["1"], jobs["2"].id: CLASSES["2"], backlog.id: CLASSES["backlog"]}

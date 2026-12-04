@@ -5,18 +5,19 @@ import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, ExternalLink, Loading, safeExternalUrl } from "../components/ui";
 import { formatTimestamp } from "../dates";
 import {
-  DISCOVERY_SORTS, EMPLOYMENT_TYPES, EXPERIENCE_FITS, GEOGRAPHIES, JOB_PROVIDERS, PROVIDER_LABELS, ROLE_FAMILIES, SENIORITY_LEVELS,
-  WORKPLACE_TYPES,
+  DISCOVERY_SORTS, EMPLOYMENT_TYPES, GEOGRAPHIES, JOB_PROVIDERS, PROVIDER_LABELS, ROLE_FAMILIES, SENIORITY_LEVELS, WORKPLACE_TYPES,
 } from "../types";
 import type {
-  DiscoveredJob, DiscoveredJobQuery, DiscoveryFilters, DiscoveryRun, DiscoverySort, EmploymentTypeFilter, ExperienceFitFilter,
-  FilterResult, JobProvider, ReviewStatus,
+  DiscoveredJob, DiscoveredJobQuery, DiscoveryFilters, DiscoveryRun, DiscoverySort, EmploymentTypeFilter, FilterResult, JobProvider,
+  Occupations, ReviewStatus,
 } from "../types";
-import { QueueProgress, fitLabel, useMatchingQueue } from "./MatchingQueue";
 
 const PAGE_SIZE = 20;
 const RESULT_LABELS: Record<FilterResult, string> = { match: "Matches preferences", unknown: "Unknown / not enough info", rejected: "Doesn't match preferences" };
-const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later: "Review later", saved: "Saved", skipped: "Passed" };
+const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later: "Review later", saved: "Saved", skipped: "Ignored" };
+const OCCUPATION_LABELS: Record<Occupations, string> = { relevant: "Technical roles (hide excluded)", excluded: "Excluded occupations only", all: "All occupations" };
+const ROLE_TEXT: Record<string, string> = { eligible: "Technical role", unclear: "Unclear", excluded: "Excluded occupation" };
+const ROLE_BADGES: Record<string, string> = { unclear: "Role unclear", excluded: "Excluded occupation" };
 export const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
 const providerLabel = (p: string) => PROVIDER_LABELS[p as JobProvider] ?? p;
 const ATS_PROVIDERS: string[] = ["greenhouse", "lever", "lever_eu", "ashby"];
@@ -39,7 +40,7 @@ function readQuery(p: URLSearchParams): DiscoveredJobQuery {
     review_status: p.has("review_status") ? (get("review_status") === "all" ? "" : (get("review_status") as ReviewStatus)) : "new",
     hide_duplicates: get("show_duplicates") !== "1",
     sort: (get("sort") || "discovered") as DiscoverySort,
-    experience_fit: get("experience_fit") as ExperienceFitFilter | "",
+    occupations: (get("occupations") || "relevant") as Occupations,
     company_id: get("company") || undefined,
   };
 }
@@ -55,6 +56,9 @@ export function salaryText(j: Pick<DiscoveredJob, "salary_min" | "salary_max" | 
   return `${range} ${j.salary_currency ?? "(currency not stated)"} ${period}`;
 }
 
+// Less used filters, in the collapsible "More filters" (opened when one of them is set).
+const MORE_FILTERS = ["seniority", "min_salary", "posted_within_days", "filter_result", "provider", "saved_state", "employment_type", "show_duplicates"];
+
 export function DiscoveryPage() {
   const data = useData();
   const [params, setParams] = useSearchParams();
@@ -64,7 +68,6 @@ export function DiscoveryPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<DiscoveryRun | null>(null);
   const [tick, setTick] = useState(0); // bumps after review actions so counts refresh with the list
   const { data: rows, error, loading, reload } = useAsync(
@@ -78,8 +81,6 @@ export function DiscoveryPage() {
   const jobs = rows?.slice(0, PAGE_SIZE) ?? [];
   const run = lastRun ?? runs.data?.[0] ?? null;
   const running = run?.status === "running";
-  const [queueKey, setQueueKey] = useState(0);
-  const queue = useMatchingQueue(queueKey, () => setTick((t) => t + 1)); // cards refresh as results arrive
 
   // A run is processed in the background: poll its progress, and refresh counts and cards as boards finish.
   useEffect(() => {
@@ -120,14 +121,13 @@ export function DiscoveryPage() {
   const reset = () => setParams({}, { replace: true });
   const refresh = () => { setTick((t) => t + 1); reload(); };
 
-  async function act(id: string, fn: () => Promise<unknown>, done?: string | true) {
+  async function act(id: string, fn: () => Promise<unknown>, done?: string) {
     setBusy(id);
     setActionError(null);
     setNotice(null);
     try {
-      const out = await fn();
-      if (done === true) setMatchNotice(out as string);
-      else if (done) setNotice(done);
+      await fn();
+      if (done) setNotice(done);
       refresh();
     } catch (e) {
       setActionError((e as Error).message);
@@ -163,30 +163,11 @@ export function DiscoveryPage() {
             </p>
           )}
         </div>
-        <div className="actions head-actions">
-          <button type="button" className="btn btn-primary" disabled={busy !== null || running}
-            onClick={() => act("run", async () => {
-              const started = await data.startDiscoveryRun();
-              setLastRun(started);
-              setQueueKey((k) => k + 1);
-              return started.matching_note ? `Discovery started. Experience matching wasn't queued: ${started.matching_note}`
-                : started.matching ? `Discovery started. ${queuedText(started.matching)}` : "Discovery started.";
-            }, true)}>
-            {busy === "run" ? "Starting…" : running ? "Discovery running…" : "Run discovery"}
-          </button>
-          <button type="button" className="btn" disabled={busy !== null}
-            title="Assess jobs whose AI result is missing or out of date, using your latest My Profile. Doesn't search for new jobs."
-            onClick={() => act("reassess", async () => {
-              const r = await data.reassessWithProfile();
-              setQueueKey((k) => k + 1);
-              return r.queued === 0 && r.already_queued === 0 ? `Every assessment is current for your latest My Profile (${r.current} jobs). Nothing to do.`
-                : queuedText(r);
-            }, true)}>
-            {busy === "reassess" ? "Queueing…" : "Reassess with My Profile"}
-          </button>
-        </div>
+        <button type="button" className="btn btn-primary" disabled={busy !== null || running}
+          onClick={() => act("run", async () => setLastRun(await data.startDiscoveryRun()))}>
+          {busy === "run" ? "Starting…" : running ? "Discovery running…" : "Run discovery"}
+        </button>
       </div>
-      {queue.status && <QueueProgress status={queue.status} />}
 
       {data.mode === "demo" && (
         <p className="notice">Demo: employers, boards, and postings are fictional and runs are simulated. No job board, provider, or AI is contacted; filter results and technologies are prerecorded.</p>
@@ -209,7 +190,12 @@ export function DiscoveryPage() {
       {run && <RunSummary run={run} />}
       {actionError && <ErrorBox message={actionError} />}
       {notice && <p className="notice" role="status">{notice} <Link to="/jobs">View saved jobs</Link></p>}
-      {matchNotice && <p className="notice" role="status">{matchNotice}</p>}
+      {s && (s.excluded_occupations ?? 0) > 0 && query.occupations === "relevant" && (
+        <p className="small muted excluded-note">
+          {s.excluded_occupations} jobs in excluded occupations (sales, recruiting, management…) are hidden.{" "}
+          <button type="button" className="btn btn-small btn-ghost" onClick={() => update({ occupations: "excluded" })}>Show them</button>
+        </p>
+      )}
       {query.company_id && (
         <p className="notice">
           Showing jobs for <strong>{company.data?.name ?? "one employer"}</strong>.{" "}
@@ -219,6 +205,12 @@ export function DiscoveryPage() {
 
       <form className="toolbar filters" role="search" aria-label="Filter discovered jobs" onSubmit={(e) => e.preventDefault()}>
         <label>Search<input type="search" value={query.q} onChange={(e) => update({ q: e.target.value })} placeholder="Title, company, or location" /></label>
+        <label>Review
+          <select value={params.get("review_status") ?? "new"} onChange={(e) => update({ review_status: e.target.value === "new" ? undefined : e.target.value })}>
+            {Object.entries(REVIEW_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            <option value="all">All</option>
+          </select>
+        </label>
         <label>Role family
           <select value={query.role_family} onChange={(e) => update({ role_family: e.target.value })}>
             <option value="">Any</option>
@@ -231,47 +223,9 @@ export function DiscoveryPage() {
             <option value="">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option><option value="unknown">Not stated</option>
           </select>
         </label>
-        <label>Seniority
-          <select value={query.seniority} onChange={(e) => update({ seniority: e.target.value })}>
-            <option value="">Any</option>
-            {SENIORITY_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
-          </select>
-        </label>
-        <label>Min annual salary (USD)
-          <input type="number" min={0} step={5000} value={query.min_salary} onChange={(e) => update({ min_salary: e.target.value })} />
-        </label>
-        <label>Posted within
-          <select value={query.posted_within_days} onChange={(e) => update({ posted_within_days: e.target.value })}>
-            <option value="">Any time</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option>
-          </select>
-        </label>
-        <label>Preference match
-          <select value={query.filter_result} onChange={(e) => update({ filter_result: e.target.value })}>
-            <option value="">Any</option>
-            {Object.entries(RESULT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select>
-        </label>
-        <label>Review
-          <select value={params.get("review_status") ?? "new"} onChange={(e) => update({ review_status: e.target.value === "new" ? undefined : e.target.value })}>
-            {Object.entries(REVIEW_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            <option value="all">All</option>
-          </select>
-        </label>
-        <label>Source
-          <select value={query.provider} onChange={(e) => update({ provider: e.target.value })}>
-            <option value="">Any</option>
-            {JOB_PROVIDERS.map((p) => <option key={p} value={p}>{PROVIDER_LABELS[p]}</option>)}
-          </select>
-        </label>
-        <label>Saved history
-          <select value={query.saved_state} onChange={(e) => update({ saved_state: e.target.value })}>
-            <option value="">Any</option><option value="saved">Saved now</option><option value="unsaved">Previously saved, removed</option><option value="never">Never saved</option>
-          </select>
-        </label>
-        <label>Experience fit
-          <select value={query.experience_fit} onChange={(e) => update({ experience_fit: e.target.value })}>
-            <option value="">All</option>
-            {Object.entries(EXPERIENCE_FITS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        <label>Occupations
+          <select value={query.occupations} onChange={(e) => update({ occupations: e.target.value === "relevant" ? undefined : e.target.value })}>
+            {Object.entries(OCCUPATION_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
         <label>Sort
@@ -279,25 +233,61 @@ export function DiscoveryPage() {
             {Object.entries(DISCOVERY_SORTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
-        <fieldset className="checks employment-types">
-          <legend>Employment type</legend>
-          {[...EMPLOYMENT_TYPES, "unknown" as const].map((t) => (
-            <label key={t} className="inline-check">
-              <input type="checkbox" checked={query.employment_type!.includes(t)}
-                onChange={(e) => {
-                  const current = query.employment_type!;
-                  const next = e.target.checked ? [...current, t] : current.filter((x) => x !== t);
-                  update({ employment_type: next.join(",") });
-                }} />
-              {t === "unknown" ? "Not stated" : t}
-            </label>
-          ))}
-        </fieldset>
-        <label className="inline-check">
-          <input type="checkbox" checked={!query.hide_duplicates} onChange={(e) => update({ show_duplicates: e.target.checked ? "1" : undefined })} />
-          Show possible duplicates
-        </label>
         <button type="button" className="btn btn-small" onClick={reset} disabled={!filtersActive}>Reset filters</button>
+        <details className="more-filters" open={MORE_FILTERS.some((k) => params.has(k)) || undefined}>
+          <summary>More filters</summary>
+          <div className="toolbar">
+            <label>Seniority
+              <select value={query.seniority} onChange={(e) => update({ seniority: e.target.value })}>
+                <option value="">Any</option>
+                {SENIORITY_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+              </select>
+            </label>
+            <label>Min annual salary (USD)
+              <input type="number" min={0} step={5000} value={query.min_salary} onChange={(e) => update({ min_salary: e.target.value })} />
+            </label>
+            <label>Posted within
+              <select value={query.posted_within_days} onChange={(e) => update({ posted_within_days: e.target.value })}>
+                <option value="">Any time</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option>
+              </select>
+            </label>
+            <label>Preference match
+              <select value={query.filter_result} onChange={(e) => update({ filter_result: e.target.value })}>
+                <option value="">Any</option>
+                {Object.entries(RESULT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
+            <label>Source
+              <select value={query.provider} onChange={(e) => update({ provider: e.target.value })}>
+                <option value="">Any</option>
+                {JOB_PROVIDERS.map((p) => <option key={p} value={p}>{PROVIDER_LABELS[p]}</option>)}
+              </select>
+            </label>
+            <label>Saved history
+              <select value={query.saved_state} onChange={(e) => update({ saved_state: e.target.value })}>
+                <option value="">Any</option><option value="saved">Saved now</option><option value="unsaved">Previously saved, removed</option><option value="never">Never saved</option>
+              </select>
+            </label>
+            <fieldset className="checks employment-types">
+              <legend>Employment type</legend>
+              {[...EMPLOYMENT_TYPES, "unknown" as const].map((t) => (
+                <label key={t} className="inline-check">
+                  <input type="checkbox" checked={query.employment_type!.includes(t)}
+                    onChange={(e) => {
+                      const current = query.employment_type!;
+                      const next = e.target.checked ? [...current, t] : current.filter((x) => x !== t);
+                      update({ employment_type: next.join(",") });
+                    }} />
+                  {t === "unknown" ? "Not stated" : t}
+                </label>
+              ))}
+            </fieldset>
+            <label className="inline-check">
+              <input type="checkbox" checked={!query.hide_duplicates} onChange={(e) => update({ show_duplicates: e.target.checked ? "1" : undefined })} />
+              Show possible duplicates
+            </label>
+          </div>
+        </details>
       </form>
       <p className="muted small filter-note">Jobs missing a salary, posting date, or seniority aren't hidden by those filters, and jobs without a stated employment type stay unless you pick specific types without "Not stated". Salaries are only compared when they're annual USD.</p>
 
@@ -334,7 +324,7 @@ export function DiscoveryPage() {
   );
 }
 
-type Act = (id: string, fn: () => Promise<unknown>, done?: string | true) => void;
+type Act = (id: string, fn: () => Promise<unknown>, done?: string) => void;
 
 function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act: Act }) {
   const data = useData();
@@ -367,6 +357,10 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
           </div>
         </div>
         <div className="job-badges">
+          <span className={`badge badge-${j.filter_result}`}>{RESULT_LABELS[j.filter_result]}</span>
+          {j.role_eligibility && ROLE_BADGES[j.role_eligibility] && (
+            <span className="badge badge-withdrawn" title={j.role_reasons?.[0]}>{ROLE_BADGES[j.role_eligibility]}</span>
+          )}
           <span className="badge badge-review">{unsaved ? "Removed from saved" : REVIEW_LABELS[j.review_status]}</span>
         </div>
       </div>
@@ -393,13 +387,6 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
           {j.technologies.length > 8 && <li className="muted">+{j.technologies.length - 8}</li>}
         </ul>
       )}
-      <p className={`job-fit small fit-${j.experience_match.classification ?? j.experience_match.status}`}>
-        <span className="muted">Preference fit: </span><span className={`badge badge-${j.filter_result}`}>{RESULT_LABELS[j.filter_result]}</span>
-        <br /><span className="muted">Experience fit: </span><strong>{fitLabel(j.experience_match)}</strong>
-        {j.experience_match.recommendation && j.experience_match.classification && (
-          <span className="fit-reason"><span className="muted">Reason: </span>{j.experience_match.recommendation}</span>
-        )}
-      </p>
       <p className="job-meta small muted">
         Source: {providerLabel(j.provider)}{employerSource ? " (employer job board)" : " (job feed)"}
         {j.duplicate_of_id && <span className="warn-text"> · Possible duplicate of a posting seen earlier</span>}
@@ -415,15 +402,15 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
                 onClick={() => act(j.id, () => data.saveDiscoveredJob(j.id), `Saved “${j.title}” to your saved jobs.`)}>
                 {unsaved ? "Save again" : "Save"}<span className="sr-only"> {label}</span>
               </button>
+              {j.review_status !== "skipped" && (
+                <button type="button" className="btn btn-small btn-pass" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "skipped"))}>
+                  Ignore<span className="sr-only"> {label}</span>
+                </button>
+              )}
               {j.review_status === "new" && (
-                <>
-                  <button type="button" className="btn btn-small" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "later"))}>
-                    Review later<span className="sr-only"> {label}</span>
-                  </button>
-                  <button type="button" className="btn btn-small btn-pass" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "skipped"))}>
-                    Pass<span className="sr-only"> on {label}</span>
-                  </button>
-                </>
+                <button type="button" className="btn btn-small btn-ghost" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "later"))}>
+                  Review later<span className="sr-only"> {label}</span>
+                </button>
               )}
               {(j.review_status === "skipped" || j.review_status === "later") && (
                 <button type="button" className="btn btn-small" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "new"))}>
@@ -463,7 +450,6 @@ function JobDetails({ id }: { id: string }) {
   if (loading) return <div id={`details-${id}`}><Loading what="details" /></div>;
   if (error || !d) return <div id={`details-${id}`}><ErrorBox message={error ?? "Details unavailable"} onRetry={reload} /></div>;
   const r = d.requirements;
-  const em = d.experience_match;
   const salary = salaryText(d);
   const posting = safeExternalUrl(d.posting_url);
   const website = safeExternalUrl(d.company_info?.website);
@@ -483,6 +469,7 @@ function JobDetails({ id }: { id: string }) {
           <dt>Last seen</dt><dd>{formatTimestamp(d.last_seen_at)} <span className="muted">(not proof it's still open)</span></dd>
           <dt>Source</dt><dd>{providerLabel(d.provider)}</dd>
           <dt>Original posting</dt><dd>{posting ? <ExternalLink href={posting}>{posting}</ExternalLink> : "No link"}</dd>
+          <dt>Career role</dt><dd>{d.role_eligibility ? ROLE_TEXT[d.role_eligibility] : "Not classified yet"}{d.role_reasons?.[0] && <span className="muted"> · {d.role_reasons[0]}</span>}</dd>
           <dt>Preference fit</dt><dd>{RESULT_LABELS[d.filter_result]}<ul className="reasons">{d.filter_reasons.map((x) => <li key={x}>{x}</li>)}</ul></dd>
         </dl>
         <h5>Job description</h5>
@@ -503,49 +490,6 @@ function JobDetails({ id }: { id: string }) {
         {r && r.technologies.length > 0 ? <ul className="chips">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul> : <p className="muted">None recognized in the description.</p>}
         <p className="muted small">Read directly from the posting text, without AI. Nothing is inferred.</p>
       </section>
-      <section aria-label="Experience fit">
-        <h4>Experience fit (AI)</h4>
-        <p><strong>{fitLabel(em)}</strong>{em.evaluated_at && <span className="muted"> · assessed {formatTimestamp(em.evaluated_at)}</span>}</p>
-        {em.recommendation && <p className="small">{em.recommendation}</p>}
-        {(em.stale_reasons ?? []).length > 0 && <ul className="reasons">{em.stale_reasons!.map((x) => <li key={x}>{x}</li>)}</ul>}
-        {em.error_type && <p className="small warn-text">Last attempt: {em.error_type}{em.retry_at && em.status === "queued" ? `; retrying after ${formatTimestamp(em.retry_at)}` : ""}</p>}
-        {["not_evaluated", "stale", "failed", "historical"].includes(em.status) && <AssessNow id={d.id} onDone={reload} />}
-        {em.match_id && <p className="small"><Link to={`/matching?match=${encodeURIComponent(em.match_id)}`}>See the evidence in AI matching</Link></p>}
-        <p className="muted small">Preference fit uses only your search preferences. Experience fit compares the posting with your
-          latest My Profile using your local AI model; it's a judgement from documented evidence, not a precise score. Neither uses company prestige.</p>
-      </section>
-    </div>
-  );
-}
-
-function queuedText(r: { queued: number; already_queued: number; current: number; insufficient: number; deferred: number }): string {
-  return `Experience matching: ${r.queued} jobs queued, ${r.already_queued} already queued, ${r.current} current`
-    + `${r.insufficient ? `, ${r.insufficient} with too little description` : ""}`
-    + `${r.deferred ? `; ${r.deferred} more will be queued next time` : ""}.`;
-}
-
-/** Queues this one job ahead of the rest; the background worker assesses it with the local model. */
-function AssessNow({ id, onDone }: { id: string; onDone: () => void }) {
-  const data = useData();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function assess() {
-    setBusy(true);
-    setError(null);
-    try {
-      await data.assessDiscoveredJob(id);
-      onDone();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="actions">
-      {error && <p className="error small" role="alert">{error}</p>}
-      <button type="button" className="btn btn-small" disabled={busy} onClick={() => void assess()}>
-        {busy ? "Queueing…" : "Assess this job next"}</button>
     </div>
   );
 }

@@ -81,7 +81,7 @@ def test_saved_and_applied_non_vacancy_stays_in_saved_jobs(client: TestClient, d
     gen = active_generation(db_session)
     persist_jobs(db_session, [nj("greenhouse", "x1", title="Engineering Manager")], {}, None, None, gen, "employer_ats")
     db_session.commit()
-    [card] = client.get("/api/discovery/jobs").json()
+    [card] = client.get("/api/discovery/jobs", params={"occupations": "all"}).json()
     saved = client.post(f"/api/discovery/jobs/{card['id']}/save").json()
     db_session.add(Application(job_id=saved["saved_job_id"], status="applied", applied_date=datetime(2026, 11, 2).date()))
     db_session.commit()

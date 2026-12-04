@@ -292,13 +292,6 @@ export interface ExperienceMatch {
   retry_at?: string | null;
 }
 
-export const EXPERIENCE_FITS = {
-  strong_match: "Strong match", good_match: "Good match", stretch: "Stretch opportunity", unlikely: "Unlikely match",
-  insufficient_information: "Insufficient information", not_evaluated: "Not assessed", pending: "Queued / assessing",
-  stale: "Stale", failed: "Failed",
-} as const;
-export type ExperienceFitFilter = keyof typeof EXPERIENCE_FITS;
-
 /** What one matching action queued. */
 export interface EnqueueResult {
   eligible: number; queued: number; already_queued: number; current: number; insufficient: number; deferred: number;
@@ -361,6 +354,11 @@ export interface DiscoveredJob {
   experience_required: string[];
   posting_link: PostingLink | null;
   experience_match: ExperienceMatch;
+  /** Career-role eligibility (no AI): eligible / unclear / excluded; null = not classified yet. */
+  role_eligibility?: "eligible" | "excluded" | "unclear" | null;
+  role_family?: string | null;
+  role_reasons?: string[];
+  department?: string | null;
 }
 
 export interface DiscoveredJobDetail extends DiscoveredJob {
@@ -383,12 +381,14 @@ export interface DiscoverySummary {
   non_vacancies: number;
   /** Postings their employer stopped listing (confirmed by two complete syncs); kept, hidden. */
   closed: number;
+  /** Jobs the other filters select whose occupation is excluded (hidden unless asked for). */
+  excluded_occupations?: number;
 }
 
 export const EMPLOYMENT_TYPES = ["Full-time", "Contract", "Contract-to-hire", "Part-time", "Temporary", "Internship"] as const;
 export type EmploymentTypeFilter = (typeof EMPLOYMENT_TYPES)[number] | "unknown";
 
-export const DISCOVERY_SORTS = { discovered: "Newest discovered", posted: "Newest posted", salary: "Highest salary", title: "Job title", company: "Company name", experience: "Best experience fit" } as const;
+export const DISCOVERY_SORTS = { discovered: "Newest discovered", posted: "Newest posted", salary: "Highest salary", title: "Job title", company: "Company name" } as const;
 export type DiscoverySort = keyof typeof DISCOVERY_SORTS;
 
 export interface DiscoveredJobQuery {
@@ -408,8 +408,11 @@ export interface DiscoveredJobQuery {
   /** Any of EMPLOYMENT_TYPES and/or "unknown"; empty = no filter. */
   employment_type?: EmploymentTypeFilter[];
   sort?: DiscoverySort;
-  experience_fit?: ExperienceFitFilter | "";
+  /** Career-role eligibility: relevant (default) hides excluded occupations; excluded = only them; all. */
+  occupations?: Occupations;
 }
+
+export type Occupations = "relevant" | "excluded" | "all";
 
 export interface DiscoverySourceOutcome {
   kind: "aggregator" | "board";
@@ -461,9 +464,6 @@ export interface DiscoveryRun {
   tasks_done: number;
   tasks_failed: number;
   tasks_remaining: number;
-  /** Run discovery also queues experience matching (start response only). */
-  matching?: EnqueueResult | null;
-  matching_note?: string | null;
 }
 
 export interface Company {

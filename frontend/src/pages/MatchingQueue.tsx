@@ -1,41 +1,13 @@
-// Automatic AI matching (Stage 2D.9): experience-fit labels, the compact queue progress shown in Job Discovery, and the
-// queue controls on the AI Matching page. Every count comes from the API (actual tasks and assessments).
+// The AI matching queue (Stage 2D.9) controls on the AI Matching page. Job Discovery no longer shows or starts AI
+// matching. Every count comes from the API (actual tasks and assessments).
 import { useEffect, useState } from "react";
 import { useData } from "../api/context";
 import { ErrorBox } from "../components/ui";
 import { formatTimestamp } from "../dates";
 import { CLASSIFICATION_LABELS } from "../types";
-import type { ExperienceMatch, MatchingQueueStatus } from "../types";
+import type { MatchingQueueStatus } from "../types";
 
-const LEGACY: Record<string, string> = { strong: "strong", moderate: "moderate", weak: "weak", insufficient_information: "not enough information" };
 const POLL_MS = 5000;
-
-function result(em: Pick<ExperienceMatch, "classification" | "overall_match">): string | null {
-  if (em.classification) return CLASSIFICATION_LABELS[em.classification];
-  return em.overall_match ? `Older assessment: ${LEGACY[em.overall_match] ?? em.overall_match}` : null;
-}
-
-/** The experience-fit label for a job: its queue state, or its stored result. Never invents a result. */
-export function fitLabel(em: ExperienceMatch): string {
-  const r = result(em);
-  switch (em.status) {
-    case "queued": return r ? `Queued (previous: ${r})` : "Queued";
-    case "running": return r ? `Assessing… (previous: ${r})` : "Assessing…";
-    case "current": return r ?? "Assessed";
-    case "stale": return r ? `${r} (stale)` : "Stale";
-    case "failed": return r ? `Assessment failed (previous: ${r})` : "Assessment failed";
-    case "insufficient": return "Insufficient information (posting too short to assess)";
-    case "historical": return r ? `${r} (old pasted profile)` : "Assessed (old pasted profile)";
-    default: return "Not assessed";
-  }
-}
-
-const IDLE: Record<string, string> = {
-  paused: "Paused.",
-  provider_unavailable: "The local model isn't reachable; retrying later.",
-  daily_limit: "Daily limit reached; the rest stay queued.",
-  not_local: "Automatic matching needs a local model.",
-};
 
 /** Polls the queue while work is waiting or running (and once otherwise); calls onChange when results move. */
 export function useMatchingQueue(refreshKey: unknown, onChange?: () => void): { status: MatchingQueueStatus | null; error: string | null; reload: () => void } {
@@ -65,21 +37,6 @@ export function useMatchingQueue(refreshKey: unknown, onChange?: () => void): { 
     return () => { cancelled = true; if (timer) window.clearInterval(timer); };
   }, [data, refreshKey, tick, active]);  // eslint-disable-line react-hooks/exhaustive-deps
   return { status, error, reload: () => setTick((t) => t + 1) };
-}
-
-/** One line of real counts for Job Discovery. */
-export function QueueProgress({ status }: { status: MatchingQueueStatus }) {
-  const b = status.by_state;
-  const insufficient = b.insufficient + (status.by_result.insufficient_information ?? 0);
-  const why = status.local_problem ?? (status.idle_reason && (b.queued > 0 || status.idle_reason === "paused") ? IDLE[status.idle_reason] : null);
-  return (
-    <p className="queue-progress small" role="status" aria-label="Experience matching progress">
-      <strong>Experience matching:</strong>{" "}
-      {status.eligible} eligible · {b.queued} queued · {b.running} assessing · {b.current} completed · {b.failed} failed · {b.stale} stale
-      · {insufficient} insufficient information
-      {why && <span className="warn-text"> · {why}</span>}
-    </p>
-  );
 }
 
 /** AI Matching page: provider, availability, counts, failures, and the queue controls. */
@@ -140,8 +97,8 @@ export function QueueManager({ refreshKey, onChange }: { refreshKey: unknown; on
       </div>
       {message && <p className="notice small" role="status">{message}</p>}
       {actionError && <p className="error small" role="alert">{actionError}</p>}
-      <p className="muted small">Run discovery and Reassess with My Profile (in Job Discovery) queue jobs automatically. Assessments run
-        one at a time in the background with your local model, never a cloud model.</p>
+      <p className="muted small">Job Discovery doesn't queue assessments. Queued assessments run one at a time in the background with
+        your local model, never a cloud model; use Analyze match above to assess a saved job now.</p>
     </section>
   );
 }

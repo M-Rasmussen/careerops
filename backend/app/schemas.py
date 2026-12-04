@@ -511,6 +511,7 @@ class DiscoverySummary(BaseModel):
     archived: int = 0  # rows kept from earlier generations (history and deduplication only)
     non_vacancies: int = 0  # active postings hidden because they aren't a specific opening (interest forms etc.)
     closed: int = 0  # postings their employer stopped listing (confirmed by 2 complete syncs); kept, hidden
+    excluded_occupations: int = 0  # jobs the other filters select whose occupation is excluded (hidden unless asked for)
 
 
 DiscoverySort = Literal["discovered", "posted", "salary", "title", "company", "experience"]
@@ -552,9 +553,6 @@ class DiscoveryRunRead(BaseModel):
     tasks_done: int = 0
     tasks_failed: int = 0
     tasks_remaining: int = 0
-    # Run discovery also queues AI experience matching (Stage 2D.9C); set on the start response only.
-    matching: dict[str, int] | None = None
-    matching_note: str | None = None
 
 
 # --- Company registry ---

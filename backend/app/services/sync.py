@@ -281,12 +281,6 @@ def finish_if_done(session: Session, run_id: uuid.UUID) -> None:
     if not active:
         session.refresh(run)
         _finish(session, run)
-        if run.trigger == "manual":  # Run discovery also assesses what it found (scheduled syncs never queue AI work)
-            from app.services import match_queue
-
-            _, why = match_queue.enqueue_quietly(session, "discovery")
-            if why:
-                run.warnings = [*run.warnings, f"Experience matching wasn't queued: {why}"]
 
 
 def progress(session: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, int]]:

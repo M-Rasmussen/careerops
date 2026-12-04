@@ -177,6 +177,22 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
     `--apply`, idempotent; touches only the role columns).
   - **API:** returned on discovered-job reads. No UI and no change to AI matching yet.
   - **Unclear jobs** stay visible; nothing is deleted.
+- **Discovery inbox simplification** (same branch):
+  - **Excluded occupations:** Job Discovery hides them by default (`occupations=relevant`; eligible, unclear and
+    unclassified jobs stay). The filter is applied in `discovery._conditions`, so it's before paging and identical in
+    the summary, which adds `excluded_occupations`. `occupations=excluded|all` shows them.
+  - **No automatic AI matching from discovery:** the 2D.9C `enqueue_quietly` calls in `api/discovery.start_run` and
+    `sync.finish_if_done` are removed. Reassess, "Assess" on AI Matching and the queue itself are unchanged, but
+    Discovery no longer shows them.
+  - **A re-posted job keeps your decision:** a new posting flagged as a duplicate of a saved, ignored or "later" job
+    takes that review status (`discovery._inherit_review`, logged with `via: duplicate`). Existing rows already keep
+    theirs on every sync.
+  - **UI (`DiscoveryPage.tsx`):**
+    - Save (primary) and Ignore (= the existing `skipped` status; recover with Review → Ignored → Restore); Review
+      later stays as a secondary action.
+    - Common filters visible: search, review, role family, location, work arrangement, occupations, sort. The rest sit
+      under "More filters".
+    - A "Career role" line in details; no experience-fit display, queue progress or AI controls.
 
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 

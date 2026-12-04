@@ -49,7 +49,7 @@ def test_counts_cover_the_whole_table_and_exclude_duplicates(client: TestClient,
     originals = [lead(db_session, title=f"Backend Engineer {i}", filter_result="match" if i < 3 else "unknown") for i in range(5)]
     lead(db_session, title="Backend Engineer 0 (via feed)", provider="himalayas", duplicate_of_id=originals[0].id)
     summary = get(client, "/api/discovery/jobs/summary", hide_duplicates=True)
-    assert summary == {"total": 5, "matching": 5, "by_result": {"match": 3, "unknown": 2, "rejected": 0},
+    assert summary == {"total": 5, "matching": 5, "excluded_occupations": 0, "by_result": {"match": 3, "unknown": 2, "rejected": 0},
                        "by_source": {"greenhouse": 5}, "archived": 0, "non_vacancies": 0, "closed": 0}
     filtered = get(client, "/api/discovery/jobs/summary", hide_duplicates=True, filter_result="match")
     assert (filtered["total"], filtered["matching"]) == (5, 3)
@@ -66,7 +66,7 @@ def test_counts_cover_the_whole_table_and_exclude_duplicates(client: TestClient,
 
 
 def test_empty_summary(client: TestClient) -> None:
-    assert get(client, "/api/discovery/jobs/summary") == {"total": 0, "matching": 0, "by_result": {"match": 0, "unknown": 0, "rejected": 0},
+    assert get(client, "/api/discovery/jobs/summary") == {"total": 0, "matching": 0, "excluded_occupations": 0, "by_result": {"match": 0, "unknown": 0, "rejected": 0},
                                                           "by_source": {}, "archived": 0, "non_vacancies": 0, "closed": 0}
 
 

@@ -1,5 +1,5 @@
-"""Stage 2D.9C/D: Run discovery queues AI experience matching (backlog at the start, new jobs when the run finishes);
-Reassess with My Profile queues missing or stale assessments without contacting any source. Fictional data, fake HTTP,
+"""AI matching is never queued by discovery (it was in 2D.9C; removed to keep discovery a plain inbox). Reassess with
+My Profile queues missing or stale assessments without contacting any source. Fictional data, fake HTTP,
 scripted model; nothing runs a model inside a request."""
 
 from collections.abc import Callable
@@ -62,24 +62,18 @@ def discover(client: TestClient, payload: dict[str, Any]) -> dict[str, Any]:
     return r.json()
 
 
-def test_run_discovery_queues_the_backlog_and_the_new_jobs(local_ai: None, client: TestClient, db_session: Session) -> None:
+def test_run_discovery_never_queues_ai_matching(local_ai: None, client: TestClient, db_session: Session) -> None:
+    """Discovery only finds and stores jobs; AI matching runs only when asked for (Reassess, Assess this job next, AI
+    Matching), even with a local model and a filled My Profile."""
     fill_my_profile(client)
     board(db_session)
-    backlog = lead(db_session, description=POSTING, filter_result="rejected", filter_reasons=["location"])  # never saved
+    lead(db_session, description=POSTING)
     run = discover(client, postings(1, 2))
-    assert run["matching"]["queued"] == 1 and run["matching_note"] is None  # the backlog, at once
-    found = set(db_session.scalars(select(DiscoveredJob.id).where(DiscoveredJob.provider == "greenhouse",
-                                                                  DiscoveredJob.source_posting_id.in_(["1", "2"]))))
-    assert len(found) == 2
-    assert queued(db_session) == {backlog.id, *found}  # the new jobs, when the run finished
-    assert db_session.scalar(select(func.count()).select_from(AgentRun)) == 0  # no model call in the request
-    # Run again: nothing is queued twice; listing never queues anything.
-    again = discover(client, postings(1, 2))
-    assert again["matching"] == {"eligible": 3, "queued": 0, "already_queued": 3, "current": 0, "insufficient": 0, "deferred": 0}
-    client.get("/api/discovery/jobs")
-    assert db_session.scalar(select(func.count()).select_from(MatchTask)) == 3
-    assert db_session.scalar(select(func.count()).select_from(Application)) == 0
-    assert db_session.get_one(DiscoveredJob, backlog.id).review_status == "new"  # never saved or passed
+    assert client.get(f"/api/discovery/runs/{run['id']}").json()["status"] == "succeeded"
+    assert db_session.scalar(select(func.count()).select_from(DiscoveredJob).where(DiscoveredJob.source_posting_id.in_(["1", "2"]))) == 2
+    assert db_session.scalar(select(func.count()).select_from(MatchTask)) == 0
+    assert db_session.scalar(select(func.count()).select_from(AgentRun)) == 0
+    assert "matching" not in run
 
 
 def test_scheduled_syncs_never_queue_matching(local_ai: None, client: TestClient, db_session: Session,
@@ -93,19 +87,6 @@ def test_scheduled_syncs_never_queue_matching(local_ai: None, client: TestClient
 
     drain_runs(factory, fake_client({f"{GH_API}examplefreight/jobs": [postings(7)]})[0], DENV)
     assert queued(db_session) == set()
-
-
-def test_discovery_still_runs_when_matching_cannot(client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
-    board(db_session)
-    lead(db_session, description=POSTING)
-    monkeypatch.setenv("AI_PROVIDER", "openai")
-    monkeypatch.setenv("AI_MODEL", "m")
-    monkeypatch.setenv("AI_BASE_URL", "https://api.example-cloud.test/v1")  # not local
-    run = discover(client, postings(3))
-    assert run["matching"] is None and "local model" in run["matching_note"]
-    assert queued(db_session) == set()
-    done = client.get(f"/api/discovery/runs/{run['id']}").json()
-    assert done["status"] == "succeeded" and any("Experience matching wasn't queued" in w for w in done["warnings"])
 
 
 def test_reassess_with_my_profile_requeues_only_missing_or_stale(
