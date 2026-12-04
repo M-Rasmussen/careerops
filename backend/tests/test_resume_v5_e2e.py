@@ -51,8 +51,8 @@ def save(client: TestClient, app_id: str, draft: dict, content: dict) -> dict:
 
 def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
-    # The real default (no override): new drafts are v5.
-    assert draft["prompt_version"] == "resume-draft-v5" and draft["status"] == "ready" and draft["report"] == {"issues": []}
+    # The real default (no override): new drafts are v6 (v5's schema, checks and layout; one-page instructions).
+    assert draft["prompt_version"] == "resume-draft-v6" and draft["status"] == "ready" and draft["report"] == {"issues": []}
     assert [s["name"] for s in draft["resume"]["experience"]] == ["Example Labs", "Fictional Consulting Group", "Example Library"]
     assert draft["fact_kinds"]["X2.2"] == "heading" and draft["fact_kinds"]["X2.9"] == "accomplishment"
 
@@ -84,15 +84,23 @@ def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tupl
         ("Client: Juniper Cosmetics", [["X2.12"]])]
     assert [x for x in draft["resume"]["experience"][1]["bullets"] if x["facts"] == ["X2.8"]][0]["edited"] is True
 
-    approval = ok(client.post(url(app_id, f"/{draft['id']}/approve"), json={"version": 3}), 201)  # 11. exact revision
-    assert approval["draft_version"] == 3 and approval["content"] == draft["content"]
+    preview = client.get(url(app_id, f"/{draft['id']}/preview"))  # 11. preview: in memory, nothing stored
+    assert preview.status_code == 200 and preview.headers["content-type"] == "application/pdf"
+    assert preview.headers["x-resume-pages"] == "1" and "inline" in preview.headers["content-disposition"]
+    assert db_session.scalar(select(func.count()).select_from(DocumentDraftApproval)) == 0
     files = {}
-    for fmt in ("pdf", "docx"):  # 12. render
-        made = ok(client.post(url(app_id, f"/{draft['id']}/approvals/{approval['id']}/documents"), json={"format": fmt}), 201)
+    for fmt in ("pdf", "docx"):  # 12. download straight from the draft (no separate approval step)
+        made = ok(client.post(url(app_id, f"/{draft['id']}/download"), json={"version": 3, "format": fmt}), 201)
         assert made["renderer_version"] == "resume-render-v2"
-        got = client.get(f"/api/documents/versions/{made['version_id']}/content")  # 13. download
+        got = client.get(f"/api/documents/versions/{made['version_id']}/content")  # 13. the file
         assert got.status_code == 200
         files[fmt] = got.content
+    again = ok(client.post(url(app_id, f"/{draft['id']}/download"), json={"version": 3, "format": "pdf"}))  # idempotent
+    assert again["created"] is False
+    [approval] = ok(client.get(url(app_id, f"/{draft['id']}")))["approvals"]  # made automatically, once
+    approval = ok(client.get(url(app_id, f"/{draft['id']}/approvals/{approval['id']}")))
+    assert approval["draft_version"] == 3 and approval["content"] == draft["content"]
+    assert files["pdf"] == preview.content  # the preview is exactly what was downloaded
     text = " ".join(" ".join(p.extract_text().replace("•", " ").split()) for p in PdfReader(io.BytesIO(files["pdf"])).pages)
     order = ["SUMMARY", "TECHNICAL SKILLS", "Platforms & Tools: Express", "PROFESSIONAL EXPERIENCE", "Example Labs — AI Trainer",
              "Fictional Consulting Group", "Client: Northwind Telecom", "Built Spring Boot REST APIs",
@@ -108,32 +116,36 @@ def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tupl
     rows = db_session.scalars(select(RenderedDocumentVersion).where(RenderedDocumentVersion.approval_id == uuid.UUID(approval["id"]))).all()
     stored = db_session.get(DocumentDraftApproval, uuid.UUID(approval["id"]))
     assert {(r.format, r.renderer_version, r.prompt_version, r.draft_version) for r in rows} == {  # 14. provenance
-        ("pdf", "resume-render-v2", "resume-draft-v5", 3), ("docx", "resume-render-v2", "resume-draft-v5", 3)}
+        ("pdf", "resume-render-v2", "resume-draft-v6", 3), ("docx", "resume-render-v2", "resume-draft-v6", 3)}
     assert {r.approval_sha256 for r in rows} == {approval_fingerprint(stored.resume, stored.contact)}
     assert db_session.scalar(select(func.count()).select_from(ApplicationDocumentSelection)) == 0  # 15. nothing selected
 
 
-# --- What editing can't do (each refusal last) ---
+# --- What editing can't do (each refusal last); findings are reported, never a barrier to downloading ---
 
 
-def test_cross_client_bullets_are_blocked_and_cannot_be_approved(client: TestClient, e_draft: tuple[str, dict]) -> None:
+def downloads(client: TestClient, app_id: str, draft: dict) -> bool:
+    return client.post(url(app_id, f"/{draft['id']}/download"), json={"version": draft["version"], "format": "pdf"}).status_code == 201
+
+
+def test_cross_client_bullets_are_reported(client: TestClient, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
     c = copy.deepcopy(draft["content"])
     next(s for s in c["experience"] if s["ref"] == "X2")["bullets"].append(
         b("Built Spring Boot APIs and React forms", "X2.3", "X2.7"))
     draft = save(client, app_id, draft, c)
     assert ("blocking", "mixed_groups") in {(i["severity"], i["code"]) for i in draft["report"]["issues"]}
-    assert client.post(url(app_id, f"/{draft['id']}/approve"), json={"version": draft["version"]}).status_code == 422
+    assert downloads(client, app_id, draft)  # advisory: the applicant decides
 
 
-def test_unsupported_skills_are_blocked(client: TestClient, e_draft: tuple[str, dict]) -> None:
+def test_unsupported_skills_are_reported(client: TestClient, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
     c = copy.deepcopy(draft["content"])
     c["skill_groups"].append({"category": "Data & AI", "skills": ["Kafka", "Node.js"]})  # job-only / list-only
     draft = save(client, app_id, draft, c)
     codes = [(i["code"], i["location"]) for i in draft["report"]["issues"] if i["severity"] == "blocking"]
     assert codes == [("unsupported_skill", "skill_groups[4].skills[0]"), ("unsupported_skill", "skill_groups[4].skills[1]")]
-    assert client.post(url(app_id, f"/{draft['id']}/approve"), json={"version": draft["version"]}).status_code == 422
+    assert downloads(client, app_id, draft)
 
 
 def test_a_job_cannot_be_emptied(client: TestClient, e_draft: tuple[str, dict]) -> None:
@@ -143,13 +155,13 @@ def test_a_job_cannot_be_emptied(client: TestClient, e_draft: tuple[str, dict]) 
     assert client.patch(url(app_id, f"/{draft['id']}"), json={"version": draft["version"], "content": c}).status_code == 422
 
 
-def test_leaving_a_job_out_needs_an_acknowledged_warning(client: TestClient, e_draft: tuple[str, dict]) -> None:
+def test_leaving_a_job_out_is_a_warning(client: TestClient, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
     c = copy.deepcopy(draft["content"])
     c["experience"] = [s for s in c["experience"] if s["ref"] != "X3"]
     draft = save(client, app_id, draft, c)
     assert [(i["severity"], i["code"]) for i in draft["report"]["issues"]] == [("warning", "experience_omitted")]
-    assert client.post(url(app_id, f"/{draft['id']}/approve"), json={"version": draft["version"]}).status_code == 422
+    assert downloads(client, app_id, draft)
 
 
 def test_a_stale_version_is_refused(client: TestClient, e_draft: tuple[str, dict]) -> None:

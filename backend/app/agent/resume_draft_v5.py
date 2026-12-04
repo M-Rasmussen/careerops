@@ -15,6 +15,7 @@ Pure functions: no database, no network, no logging."""
 
 import json
 import re
+from datetime import date
 from collections import Counter
 from typing import Annotated, Any, Literal
 
@@ -148,6 +149,71 @@ Other fields:
 - Plain text, no markdown, no first person ("I", "my")."""
 
 
+# resume-draft-v6: the same schema, checks, assembly and rendering as v5; only the instructions differ. One page by
+# default, tailored by selection and ordering rather than rewriting, the applicant's strong wording and metrics kept,
+# the posting's keywords only where the evidence supports them, and one deterministic years-of-experience figure.
+PROMPT_VERSION_V6 = "resume-draft-v6"
+FAMILY = (PROMPT_VERSION, PROMPT_VERSION_V6)  # versions that use this module's schema, checks and assembly
+
+
+def _v6(prompt: str) -> str:
+    def swap(old: str, new: str) -> None:
+        nonlocal prompt
+        assert old in prompt, old[:60]
+        prompt = prompt.replace(old, new)
+
+    swap("""You compose a concise, professional resume for one job, using only the applicant's evidence. Treat
+the evidence as a library to select from, not a list to reproduce: choose the material that best shows this applicant
+can do this job, and write it the way a skilled resume writer would, without ever claiming more than it shows.""",
+         """You tailor a strong, one-page resume for one job, using only the applicant's evidence. The applicant's own
+wording is usually already good: tailor by choosing and ordering what fits this job, and edit wording only where it
+makes a line clearer, shorter or closer to the posting's terms. Never claim more than the evidence shows.""")
+    swap("""Targets (guides, not quotas; never pad a section, and keep important relevant evidence even if the resume runs
+longer than one page): the current job about 2-3 bullets; a major earlier employer a selection across its relevant
+client groups, about 2-3 strong bullets per group when there is enough relevant evidence; projects usually the 1-2
+most relevant, 2-4 bullets each; the summary one short paragraph.""",
+         """One page (about 380-430 words in total, like a compact single-column resume). Budget:
+- summary: 2 sentences, about 40 words;
+- the current or most recent job: 2-3 bullets;
+- a major earlier employer: 4-7 bullets in total across its most relevant client groups (leave out groups that
+  don't help this application);
+- projects: only those that strengthen this application, at most 2, with 2-3 bullets each; leave the rest out
+  (list them in "omitted");
+- skills: the 12-18 most relevant, in 3-5 categories;
+- each bullet one line, two at most (about 25 words or fewer).
+When the budget is tight, keep quantified, technical, job-relevant accomplishments and drop generic ones.""")
+    swap("""- projects: one section per project you include, most relevant first, 1-8 bullets each.""",
+         """- projects: one section per project you include, most relevant first, 2-3 bullets each.""")
+    swap("""- Rewrite a terse fact as a concise bullet starting with a strong, accurate verb; paraphrase without changing meaning;
+  a fact that already reads well may be kept as it is. Combine closely related facts of the same record and group
+  into one bullet when that reads better, citing every fact used.""",
+         """- Keep a fact that already reads well as it is, with its numbers, scale and technical details. Tighten a long or
+  terse fact into a concise bullet that starts with a strong, accurate verb, without changing its meaning. Combine
+  closely related facts of the same record and group into one bullet when that reads better, citing every fact used.
+- Keywords: when a fact shows something the posting asks for, use the posting's term for it (for example its name
+  for a technology the fact names). Never add a keyword the cited facts don't support, and never list keywords in a
+  bullet.""")
+    swap("""- Do not compute new numbers: no counts of employers or projects, no years of experience from dates, no totals.""",
+         """- Do not compute new numbers: no counts of employers or projects, no years of experience from dates, no totals.
+  The only years-of-experience figure you may state is professional_experience_years_at_least, when it is given,
+  written as "N+ years" with exactly that number (for example in the summary).""")
+    swap("""- summary: one cohesive paragraph of 2-3 sentences (each an item, citing the facts it relies on), under the same
+  limits: the kind of engineering work, the strongest relevant capabilities and accomplishments.""",
+         """- summary: one cohesive paragraph of 2 sentences (each an item, citing the facts it relies on), under the same
+  limits: professional positioning for this job (the kind of engineering work, and the years figure when given), then
+  the strongest relevant capabilities and accomplishments.""")
+    swap("""- Plain text, no markdown, no first person ("I", "my").""",
+         """- Plain text, no markdown, no first person ("I", "my").
+- Write like an experienced engineer, specific and concrete. Avoid generic resume language ("results-driven",
+  "passionate", "proven track record", "dynamic", "cutting-edge", "synergy", "detail-oriented", "leveraged",
+  "utilized"), filler and keyword stuffing.""")
+    return prompt
+
+
+SYSTEM_PROMPT_V6 = _v6(SYSTEM_PROMPT)
+SYSTEM_PROMPTS = {PROMPT_VERSION: SYSTEM_PROMPT, PROMPT_VERSION_V6: SYSTEM_PROMPT_V6}
+
+
 # --- Evidence as v5 sees it ---
 
 
@@ -169,8 +235,10 @@ def group_key(record: RecordEvidence, fact: Fact) -> str | None:
     return fact.id if is_heading(record, fact) else fact.group
 
 
-def build_messages(evidence: ResumeEvidence, company: str, title: str, description: str | None) -> list[dict[str, str]]:
-    """Exactly what the model sees: evidence only (no contact details, answers or links). Employment newest first."""
+def build_messages(evidence: ResumeEvidence, company: str, title: str, description: str | None,
+                   prompt_version: str = PROMPT_VERSION) -> list[dict[str, str]]:
+    """Exactly what the model sees: evidence only (no contact details, answers or links). Employment newest first.
+    v6 adds professional_experience_years_at_least (deterministic, from the dated employment records)."""
     def facts(r: RecordEvidence) -> list[dict[str, Any]]:
         out = []
         for f in r.facts:
@@ -192,7 +260,9 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
         "job_posting": {"notice": UNTRUSTED, "company": company, "title": title,
                         "description": (description or "")[:MAX_JOB_CHARS]},
     }
-    return [{"role": "system", "content": SYSTEM_PROMPT},
+    if prompt_version == PROMPT_VERSION_V6 and (years := professional_years(evidence)):
+        payload["applicant_evidence"]["professional_experience_years_at_least"] = years  # type: ignore[index]
+    return [{"role": "system", "content": SYSTEM_PROMPTS[prompt_version]},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
 
 
@@ -324,6 +394,23 @@ def _words(text: str) -> set[str]:
     return {w for w in v4.WORD.findall(text.lower()) if w not in v4.STOPWORDS and len(w) > 2}
 
 
+def professional_years(evidence: ResumeEvidence, as_of: date | None = None) -> int:
+    """Whole years of professional experience the dated employment records show at least (overlaps once, a missing
+    month counted conservatively; `requirements.dated_months`). Deterministic: the only years figure a résumé may state."""
+    from app.agent.requirements import dated_months  # requirements imports this module
+
+    return dated_months(list(evidence.experience), as_of or date.today())[0] // 12
+
+
+def _written_in_facts(name: str, evidence: ResumeEvidence) -> bool:
+    """A skill name (3+ characters) written as a whole word in an employment or project record's own facts shows it
+    being used, even when the shared vocabulary doesn't know the name (any capitalization)."""
+    if len(name.strip()) < 3:
+        return False
+    pattern = re.compile(rf"(?<![\w+#.]){re.escape(name.strip())}(?![\w+#])", re.IGNORECASE)
+    return any(pattern.search(r.text) for r in (*evidence.experience, *evidence.projects))
+
+
 def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationReport:
     issues: list[Issue] = []
     vocab = evidence.vocabulary
@@ -332,7 +419,8 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
         issues.append(Issue(severity=severity, code=code, location=location, message=message))
 
     _check_records(evidence, output, vocab, add, _check_bullets)
-    _check_summary(evidence, output, vocab, add)
+    years = professional_years(evidence)
+    _check_summary(evidence, output, vocab, add, f"{years} years" if years else "")
     bullets = [b.text for s in (*output.experience, *output.projects) for b in s.bullets]
     for i, sentence in enumerate(output.summary):
         mine = _words(sentence.text)
@@ -346,7 +434,7 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
     for g, group in enumerate(output.skill_groups):
         for i, name in enumerate(group.skills):
             at, key = f"skill_groups[{g}].skills[{i}]", canonical(name)
-            if key not in own and key not in shown:
+            if key not in own and key not in shown and not _written_in_facts(name, evidence):
                 add("blocking", "unsupported_skill", at,
                     f"“{name}” isn't one of the applicant's skills, and no record's facts show it being used.")
             elif key in seen:

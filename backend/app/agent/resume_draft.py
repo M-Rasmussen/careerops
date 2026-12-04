@@ -522,7 +522,9 @@ def _check_bullets(evidence: ResumeEvidence, record: RecordEvidence, section: Se
             add("warning", "duplicate_bullet", at, "Repeats another bullet.")
 
 
-def _check_summary(evidence: ResumeEvidence, output: ResumeDraftOutput, vocab: tuple[str, ...], add: Any) -> None:
+def _check_summary(evidence: ResumeEvidence, output: ResumeDraftOutput, vocab: tuple[str, ...], add: Any,
+                   extra_sources: str = "") -> None:
+    """`extra_sources`: deterministic statements the summary may also rely on (v5/v6: the applicant's dated years)."""
     education = {e.ref: e for e in evidence.education}
     anywhere = {canonical(n) for n in vocab} | {t for r in (*evidence.experience, *evidence.projects)
                                                 for t in technologies_in(r.text, vocab)}
@@ -537,7 +539,7 @@ def _check_summary(evidence: ResumeEvidence, output: ResumeDraftOutput, vocab: t
         sources += [r.title for ref in cited_records if (r := evidence.record(ref)) is not None and r.title]
         sources += [f"{e.degree or ''} {e.field_of_study or ''} {e.dates}" for fid in sentence.facts
                     if (e := education.get(fid)) is not None]
-        _quantity_issues(sentence.text, "\n".join(sources), at, add)
+        _quantity_issues(sentence.text, "\n".join([*sources, extra_sources]), at, add)
         unsupported = technologies_in(sentence.text, vocab) - anywhere
         if unsupported:
             add("blocking", "unsupported_technology", at, f"Names {', '.join(sorted(unsupported))}, which the applicant's "

@@ -10,7 +10,7 @@ import { formatTimestamp } from "../dates";
 import { Checks, DraftLine, recordFor, recordHeading } from "./DraftParts";
 import { V5DraftContent, isV5 } from "./ResumeDraftV5";
 import type {
-  CitedText, DocumentDraft, DocumentDraftSummary, DraftApproval, GenerationStatus,
+  CitedText, DocumentDraft, DocumentDraftSummary, GenerationStatus,
   RenderFormat, AnyDraftContent, ResumeDraftContent, ResumeDraftV5Content,
 } from "../types";
 
@@ -168,7 +168,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
   const [draft, setDraft] = useState<DocumentDraft | null>(null);
   const [edits, setEdits] = useState<Edits>({}); // v4: edited text by location
   const [work, setWork] = useState<ResumeDraftV5Content | null>(null); // v5: the whole unsaved working copy
-  const [pages, setPages] = useState<{ busy?: boolean; text?: string; error?: string }>({});
   const [state, setState] = useState<{ kind: "idle" | "saving" | "saved" | "error" | "conflict"; message?: string }>({ kind: "idle" });
 
   useEffect(() => {
@@ -212,10 +211,8 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
       setDraft(saved);
       setEdits({});
       setWork(v5Content(saved));
-      setPages({});
       const issues = saved.report?.issues ?? [];
-      const blocking = issues.filter((i) => i.severity === "blocking").length;
-      setState({ kind: "saved", message: `Saved. Checks re-run: ${blocking} blocking, ${issues.length - blocking} warnings.` });
+      setState({ kind: "saved", message: `Saved. Checks re-run: ${issues.length ? `${issues.length} to review (advisory)` : "nothing to review"}.` });
       onChanged();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setState({ kind: "conflict", message: e.message });
@@ -234,17 +231,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
       onChanged();
     } catch (e) {
       setState({ kind: e instanceof ApiError && e.status === 409 ? "conflict" : "error", message: (e as Error).message });
-    }
-  };
-
-  const estimate = async () => {
-    setPages({ busy: true });
-    try {
-      const e = await data.estimateDraftPages(applicationId, draft.id);
-      setPages({ text: `About ${e.pages} ${e.pages === 1 ? "page" : "pages"} as a PDF (revision ${e.draft_version}, ${e.renderer_version}). ` +
-        "Nothing is removed to fit a page." });
-    } catch (e) {
-      setPages({ error: (e as Error).message });
     }
   };
 
@@ -270,6 +256,11 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
         </div>
       )}
       {draft.status === "discarded" && <p className="notice">This draft was discarded. It's shown read-only.</p>}
+
+      {draft.status === "ready" && draft.content && (
+        <DraftActions applicationId={applicationId} draft={draft} dirty={dirty} preparing={preparing}
+          onDownloaded={() => { loaded.reload(); onDocumentCreated?.(); }} />
+      )}
 
       {draft.content && (work ? (
         <V5DraftContent draft={draft} work={work} editable={draft.editable} dirty={dirty}
@@ -301,172 +292,74 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
         )}
         {canDiscard && <button type="button" className="btn btn-danger" onClick={() => void discard()}>Discard draft</button>}
       </div>
-      {draft.content && (
-        <div className="draft-pages">
-          <button type="button" className="btn btn-small" disabled={dirty || pages.busy} onClick={() => void estimate()}>
-            {pages.busy ? "Estimating…" : "Estimate pages"}
-          </button>
-          {dirty && <span className="muted small"> Save first: the estimate is for the saved revision.</span>}
-          {pages.text && <span className="small" role="status"> {pages.text}</span>}
-          {pages.error && <span className="error-text small" role="alert"> Couldn't estimate: {pages.error}</span>}
-        </div>
-      )}
-
-      {(draft.status === "ready" || draft.approvals.length > 0) && (
-        <ApprovalPanel applicationId={applicationId} draft={draft} dirty={dirty} preparing={preparing} onApproved={reloadLatest}
-          onDocumentCreated={() => { loaded.reload(); onDocumentCreated?.(); }} />
-      )}
     </div>
-  );
-}
-
-/** Approval freezes the exact saved revision the user reviewed (the server refuses if it changed since, if blocking
- * findings remain, or if warnings weren't acknowledged). It isn't a PDF/DOCX and doesn't select anything. */
-function ApprovalPanel({ applicationId, draft, dirty, preparing, onApproved, onDocumentCreated }: {
-  applicationId: string; draft: DocumentDraft; dirty: boolean; preparing: boolean; onApproved: () => void;
-  onDocumentCreated: () => void;
-}) {
-  const data = useData();
-  const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; conflict?: boolean; message: string } | null>(null);
-  const issues = draft.report?.issues ?? [];
-  const blocking = issues.filter((i) => i.severity === "blocking").length;
-  const warnings = issues.length - blocking;
-  const current = draft.approvals.find((a) => a.draft_version === draft.version);
-  const earlier = draft.approvals.filter((a) => a !== current);
-  const can = draft.editable && !current && !dirty && blocking === 0 && (warnings === 0 || ack);
-
-  const approve = async () => {
-    if (!window.confirm(`Approve revision ${draft.version}? This freezes exactly the saved text shown here, with its evidence ` +
-      "and checks. Later edits make a new revision and never change this approval. It doesn't create a PDF or DOCX and " +
-      "doesn't select anything for this application.")) return;
-    setBusy(true);
-    setResult(null);
-    try {
-      const approval = await data.approveDocumentDraft(applicationId, draft.id, draft.version, warnings > 0 && ack);
-      setResult({ ok: true, message: `Approved revision ${approval.draft_version}.` });
-      onApproved(); // reloads the draft, which now lists the approval
-    } catch (e) {
-      const conflict = e instanceof ApiError && e.status === 409;
-      setResult({ ok: false, conflict, message: (e as Error).message });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section className="draft-approval" aria-label="Approval">
-      <h3>Approval</h3>
-      {current ? (
-        <p className="notice" role="status">
-          <span className="badge badge-applied">Approved</span> Revision {current.draft_version} was approved on{" "}
-          {formatTimestamp(current.approved_at)}{current.warnings_acknowledged && ` (${current.warnings} acknowledged warning${current.warnings === 1 ? "" : "s"})`}.
-          It's frozen: later edits make a new revision.
-        </p>
-      ) : draft.editable ? (
-        <>
-          <p className="muted small">
-            Approving freezes revision {draft.version} exactly as saved, with its evidence and checks, for a later PDF or DOCX.
-            It doesn't create a document or select anything for this application.
-          </p>
-          {dirty && <p className="small" role="note">Save your changes before approving: only saved text can be approved.</p>}
-          {blocking > 0 && <p className="small error-text" role="note">Resolve the blocking findings (edit and save) before approving.</p>}
-          {warnings > 0 && blocking === 0 && (
-            <label className="check">
-              <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-              <span>I've reviewed the {warnings} {warnings === 1 ? "warning" : "warnings"} above</span>
-            </label>
-          )}
-          <button type="button" className="btn btn-primary" disabled={!can || busy} onClick={() => void approve()}>
-            {busy ? "Approving…" : `Approve revision ${draft.version}`}
-          </button>
-        </>
-      ) : null}
-      {result?.ok && <p className="saved small" role="status">{result.message}</p>}
-      {result && !result.ok && (
-        <div className="error" role="alert">
-          <span>Not approved: {result.message}</span>
-          {result.conflict && <button type="button" className="btn btn-small" onClick={onApproved}>Reload latest draft</button>}
-        </div>
-      )}
-      {current && <ApprovalDocuments applicationId={applicationId} draftId={draft.id} approval={current} preparing={preparing}
-        onCreated={onDocumentCreated} />}
-      {earlier.length > 0 && (
-        <details className="evidence">
-          <summary>Earlier approved revisions ({earlier.length})</summary>
-          {earlier.map((a) => (
-            <div key={a.id}>
-              <p className="small">Revision {a.draft_version}, approved {formatTimestamp(a.approved_at)}</p>
-              <ApprovalDocuments applicationId={applicationId} draftId={draft.id} approval={a} preparing={preparing}
-                onCreated={onDocumentCreated} />
-            </div>
-          ))}
-        </details>
-      )}
-    </section>
   );
 }
 
 const FORMAT_LABELS: Record<RenderFormat, string> = { pdf: "PDF", docx: "DOCX" };
 
-/** PDF/DOCX documents of one approval: created on request from the frozen approval only (no model call), stored as
- * this application's own document, never selected for it. */
-function ApprovalDocuments({ applicationId, draftId, approval, preparing, onCreated }: {
-  applicationId: string; draftId: string; approval: DraftApproval; preparing: boolean; onCreated: () => void;
+/** Generate -> Review/Edit -> Download. Preview renders the saved revision in memory (nothing stored). Download keeps
+ * the saved revision as this application's own document (the server records the revision and its advisory checks
+ * automatically) and saves the file; nothing is selected for the application. */
+function DraftActions({ applicationId, draft, dirty, preparing, onDownloaded }: {
+  applicationId: string; draft: DocumentDraft; dirty: boolean; preparing: boolean; onDownloaded: () => void;
 }) {
   const data = useData();
-  const [busy, setBusy] = useState<RenderFormat | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [busy, setBusy] = useState<"preview" | RenderFormat | null>(null);
+  const [pages, setPages] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const create = async (format: RenderFormat) => {
-    setBusy(format);
-    setResult(null);
+  const preview = async () => {
+    setBusy("preview");
+    setError(null);
+    const tab = window.open("", "_blank"); // opened during the click, so it isn't blocked as a pop-up
     try {
-      const made = await data.createDocumentFromApproval(applicationId, draftId, approval.id, format);
-      setResult({ ok: true, message: made.created
-        ? `Created “${made.document.title}”. It's listed under this application's documents below and isn't selected: choose it in the Resume picker when you want to use it.`
-        : `This revision already has a ${FORMAT_LABELS[format]}: “${made.document.title}”.` });
-      onCreated();
+      const { blob, pages: n } = await data.previewDocumentDraft(applicationId, draft.id);
+      setPages(n);
+      const href = URL.createObjectURL(blob);
+      if (tab) tab.location.href = href;
+      else window.open(href, "_blank");
+      window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
     } catch (e) {
-      setResult({ ok: false, message: (e as Error).message });
+      tab?.close();
+      setError((e as Error).message);
     } finally {
       setBusy(null);
     }
   };
 
-  const download = async (versionId: string) => {
+  const download = async (format: RenderFormat) => {
+    setBusy(format);
+    setError(null);
     try {
-      const { blob, filename } = await data.downloadDocumentVersion(versionId);
+      const { blob, filename } = await data.downloadDocumentDraft(applicationId, draft.id, draft.version, format);
       saveBlob(blob, filename);
+      onDownloaded();
     } catch (e) {
-      setResult({ ok: false, message: (e as Error).message });
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
     }
   };
 
   return (
-    <div className="draft-documents" role="group" aria-label={`Documents from revision ${approval.draft_version}`}>
-      {(["pdf", "docx"] as const).map((format) => {
-        const existing = approval.documents.find((d) => d.format === format);
-        return existing ? (
-          <span key={format} className="small">
-            <strong>{FORMAT_LABELS[format]}</strong> created {formatTimestamp(existing.created_at)}{" "}
-            <button type="button" className="btn btn-small" onClick={() => void download(existing.version_id)}>
-              Download {FORMAT_LABELS[format]}
-            </button>
-          </span>
-        ) : preparing ? (
-          <button key={format} type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void create(format)}>
-            {busy === format ? "Creating…" : `Create ${FORMAT_LABELS[format]}`}
-          </button>
-        ) : null;
-      })}
-      {approval.documents.length > 0 && <a className="small" href="#docs-h">See this application's documents</a>}
-      <p className="muted small">
-        A document is created from this approval exactly as approved and kept with this application. It isn't selected
-        for the application: choose it yourself in the Resume picker.
-      </p>
-      {result && (result.ok ? <p className="saved small" role="status">{result.message}</p> : <ErrorBox message={`Not created: ${result.message}`} />)}
+    <div className="draft-download" role="group" aria-label="Preview and download">
+      <button type="button" className="btn btn-small" disabled={busy !== null || dirty} onClick={() => void preview()}>
+        {busy === "preview" ? "Rendering…" : "Preview PDF"}
+      </button>
+      {preparing && (["pdf", "docx"] as const).map((format) => (
+        <button key={format} type="button" className={`btn btn-small${format === "pdf" ? " btn-primary" : ""}`}
+          disabled={busy !== null || dirty} onClick={() => void download(format)}>
+          {busy === format ? "Preparing…" : `Download ${FORMAT_LABELS[format]}`}
+        </button>
+      ))}
+      {dirty && <span className="muted small"> Save your changes first: preview and download use the saved text.</span>}
+      {pages !== null && !dirty && (
+        <span className={`small${pages > 1 ? " warn-text" : ""}`} role="status">
+          {" "}{pages === 1 ? "Fits on one page." : `Runs to ${pages} pages: remove a bullet, a project or some skills to fit one page.`}
+        </span>
+      )}
+      {error && <p className="error small" role="alert">{error}</p>}
     </div>
   );
 }

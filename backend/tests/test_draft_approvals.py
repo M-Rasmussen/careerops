@@ -111,12 +111,15 @@ def test_a_revision_that_does_not_exist_yet_is_refused(client: TestClient, db_se
     assert approve(client, app_id, draft, version=2).status_code == 409 and approval_rows(db_session) == 0
 
 
-def test_blocking_findings_refuse_approval(client: TestClient, db_session: Session, app_id: str, model: Any) -> None:  # noqa: F811
+def test_findings_are_advisory_and_recorded_with_the_approval(client: TestClient, db_session: Session, app_id: str,
+                                                              model: Any) -> None:  # noqa: F811
+    """The applicant is responsible for the résumé: an unsupported line is reported, never a barrier."""
     invented = copy.deepcopy(GOOD)
     invented["experience"][0]["bullets"][0]["text"] = "Maintained Python APIs for 40 teams"
     draft = generated(client, app_id, reply(invented), model=model)
-    refused = approve(client, app_id, draft, ack=True)  # acknowledging warnings never overrides a blocking finding
-    assert refused.status_code == 422 and "1 blocking finding" in refused.json()["detail"] and approval_rows(db_session) == 0
+    approval = ok(approve(client, app_id, draft), 201)
+    assert approval_rows(db_session) == 1 and approval["warnings_acknowledged"] is True
+    assert [i["code"] for i in approval["report"]["issues"] if i["severity"] == "blocking"] == ["unsupported_number"]
 
 
 def test_a_draft_fixed_by_editing_can_be_approved(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811
@@ -130,10 +133,10 @@ def test_a_draft_fixed_by_editing_can_be_approved(client: TestClient, app_id: st
 ONE_JOB = {**GOOD, "experience": GOOD["experience"][:1]}  # the second job left out: a warning
 
 
-def test_warnings_without_acknowledgement_are_refused(client: TestClient, db_session: Session, app_id: str, model: Any) -> None:  # noqa: F811
+def test_warnings_need_no_separate_acknowledgement(client: TestClient, db_session: Session, app_id: str, model: Any) -> None:  # noqa: F811
     draft = generated(client, app_id, reply(ONE_JOB), model=model)
-    refused = approve(client, app_id, draft)
-    assert refused.status_code == 422 and "1 warning" in refused.json()["detail"] and approval_rows(db_session) == 0
+    approval = ok(approve(client, app_id, draft), 201)
+    assert (approval["warnings"], approval["warnings_acknowledged"], approval_rows(db_session)) == (1, True, 1)
 
 
 def test_acknowledged_warnings_are_recorded_with_the_approval(client: TestClient, app_id: str, model: Any) -> None:  # noqa: F811

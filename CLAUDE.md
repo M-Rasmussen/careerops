@@ -197,6 +197,37 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
       (`job_insights.experience_requirements`, up to 8, in the employer's words). Order: years under requirements,
       years elsewhere, required items naming a technology, years under "preferred". `experience_required` (short
       phrases) is unchanged for the Preparation page.
+- **Résumé workflow simplification — Generate → Review/Edit → Download → Apply:**
+  - **Checks are advisory.** `document_drafts.approve` no longer refuses over findings or needs an acknowledgement
+    (the report is recorded; `warnings_acknowledged` = any findings). The draft view re-runs the deterministic checks
+    on read, so checker fixes reach existing drafts; the stored report stays as saved.
+  - **Download from the draft:**
+    - `POST …/document-drafts/{id}/download {version, format}` = `resume_documents.download`: an automatic approval
+      of that saved revision, then `create_from_approval`. Both are idempotent; storage, quota and provenance are as
+      before; nothing is selected.
+    - `GET …/{id}/preview` renders the saved revision in memory (inline PDF, `X-Resume-Pages`). It's byte-identical
+      to the downloaded PDF.
+    - The UI has Preview PDF / Download PDF / Download DOCX at the top of a ready draft (disabled while edits are
+      unsaved), and shows the page count from the preview.
+    - Removed from the UI: the Approval panel, "Create PDF/DOCX" and Estimate pages. The approve/render APIs remain.
+  - **Collapsed by default:** Checks ("to review", advisory) and "Not on the resume · Requirements to Verify".
+    Per-line evidence was already collapsed.
+  - **OpenShift false positive:**
+    - "OpenShift" (aliases "Red Hat OpenShift", "OpenShift Container Platform") was missing from the shared vocabulary,
+      so the applicant's own "OpenShift" in a job description was never recognized. It's now added.
+    - The v5/v6 skill check also accepts any skill name (3+ characters) written as a whole word in a record's facts
+      (`resume_draft_v5._written_in_facts`).
+  - **`resume-draft-v6` is the generation default:**
+    - Same schema, checks, assembly and renderer as v5 (`resume_draft_v5.FAMILY`); only the instructions differ
+      (`SYSTEM_PROMPT_V6`, built from v5's with every hard limit kept).
+    - One page (about 380–430 words): 2-sentence summary; current job 2–3 bullets; a major earlier employer 4–7
+      bullets across relevant client groups; at most 2 relevant projects with 2–3 bullets each; 12–18 skills.
+    - Tailor by selection and ordering and keep strong wording and metrics; the posting's terms only where the facts
+      support them; no generic phrases or keyword stuffing.
+    - One deterministic years figure: `professional_years(evidence)` = `requirements.dated_months` // 12, sent as
+      `professional_experience_years_at_least`. The summary check accepts "N years" for it (`_check_summary`
+      `extra_sources`).
+    - v5 drafts keep their own prompt and messages.
 
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 

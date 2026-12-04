@@ -103,8 +103,8 @@ def test_v5_schema_is_strict_and_v4_is_untouched() -> None:
         versions.output_model("resume-draft-v9")
 
 
-def test_new_generations_default_to_v5() -> None:
-    assert versions.PROMPT_VERSION == service.PROMPT_VERSION == V5  # what new drafts record (Stage 2D.5G)
+def test_new_generations_default_to_v6() -> None:
+    assert versions.PROMPT_VERSION == service.PROMPT_VERSION == "resume-draft-v6"  # v5's schema, one-page instructions
     assert PROMPT_VERSION == "resume-draft-v4"  # v4's module keeps its own version for its drafts
 
 

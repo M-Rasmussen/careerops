@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from pypdf import PdfReader
 
+from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY  # v5 and v6 share the structured layout (renderer v2)
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_versions import assemble, parse
 from app.models import Document, DocumentVersion, RenderedDocumentVersion
@@ -32,13 +33,12 @@ from app.services import resume_render, resume_render_v2
 from app.services.resume_render import FORMATS, RenderError
 
 FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
-V5 = "resume-draft-v5"
 
 
 def renderer_for(prompt_version: str) -> Any:
     """resume-draft-v5 approvals (groups, categorized skills, project links) render with resume-render-v2; every earlier
     approval keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
-    return resume_render_v2 if prompt_version == V5 else resume_render
+    return resume_render_v2 if prompt_version in V5_FAMILY else resume_render
 FINGERPRINT_VERSION = "approval-content-v1"
 
 
@@ -60,20 +60,45 @@ class PageEstimate:
     draft_version: int
 
 
-def estimate_pages(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> PageEstimate:
-    """Pages of the PDF the saved draft revision would become if approved now: the same assembly, header and renderer
-    an approval would use. Read-only: nothing is rendered to storage, approved or changed. Raises DraftNotFoundError,
-    DraftConflictError (no content yet) or RenderError (characters the PDF font lacks)."""
+@dataclass(frozen=True)
+class Preview:
+    data: bytes
+    pages: int
+    renderer_version: str
+    draft_version: int
+
+
+def preview(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, fmt: str = "pdf") -> Preview:
+    """The saved draft revision rendered in memory exactly as a download would render it now (the same assembly, header
+    and renderer). Read-only: nothing is stored, approved or changed. Raises DraftNotFoundError, DraftConflictError (no
+    content yet) or RenderError (characters the PDF font lacks)."""
     draft = document_drafts.get(session, application_id, draft_id)[0]
     if not draft.content:
-        raise document_drafts.DraftConflictError("This draft has no content to estimate yet.")
+        raise document_drafts.DraftConflictError("This draft has no content yet.")
     evidence = evidence_from_json(draft.evidence)
     content = parse(draft.prompt_version, draft.content)
     resume = assemble(evidence, content, None, draft.prompt_version).model_dump(mode="json")
-    contact = document_drafts.contact_header(document_drafts.profile_snapshot(session))  # as an approval now would
+    contact = document_drafts.contact_header(document_drafts.profile_snapshot(session))  # as a download now would
     renderer = renderer_for(draft.prompt_version)
-    pages = len(PdfReader(io.BytesIO(renderer.render("pdf", resume, contact))).pages)
-    return PageEstimate(pages, renderer.RENDERER_VERSION, draft.version)
+    data = renderer.render(fmt, resume, contact)
+    pages = len(PdfReader(io.BytesIO(data)).pages) if fmt == "pdf" else 0
+    return Preview(data, pages, renderer.RENDERER_VERSION, draft.version)
+
+
+def estimate_pages(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> PageEstimate:
+    """Pages of the PDF the saved draft revision would become (see `preview`). Read-only."""
+    p = preview(session, application_id, draft_id)
+    return PageEstimate(p.pages, p.renderer_version, p.draft_version)
+
+
+def download(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, version: int, fmt: str,
+             quota: int) -> "Created":
+    """Generate -> Review/Edit -> Download: freezes the saved revision the user is looking at (`version`; an approval
+    made automatically, its advisory findings recorded with it) and renders it into this Preparing application's own
+    document through the usual storage, validation, quota and provenance. Both steps are idempotent: downloading the
+    same revision again returns the same document. Never selected for the application or made master."""
+    approved = document_drafts.approve(session, application_id, draft_id, version, acknowledge_warnings=True)
+    return create_from_approval(session, application_id, draft_id, approved.approval.id, fmt, quota)
 
 
 @dataclass(frozen=True)

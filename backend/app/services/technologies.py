@@ -59,6 +59,7 @@ VOCABULARY: tuple[Tech, ...] = (
     T("Google Cloud", CLOUD, ("GCP", "Google Cloud Platform"), job=True),
     T("Docker", DEVOPS, job=True),
     T("Kubernetes", CLOUD, ("K8s",), job=True),
+    T("OpenShift", CLOUD, ("Red Hat OpenShift", "OpenShift Container Platform"), job=True),
     T("Terraform", CLOUD, job=True),
     T("Ansible", DEVOPS, job=True),
     T("Jenkins", DEVOPS, job=True),

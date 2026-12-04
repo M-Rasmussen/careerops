@@ -171,6 +171,51 @@ def page_estimate(application_id: uuid.UUID, draft_id: uuid.UUID, session: Sessi
     return PageEstimateRead(pages=done.pages, renderer_version=done.renderer_version, draft_version=done.draft_version)
 
 
+@router.get("/{draft_id}/preview", response_class=Response,
+            responses={200: {"content": {"application/pdf": {}}, "description": "The saved revision as a PDF"}})
+def preview_draft(application_id: uuid.UUID, draft_id: uuid.UUID, session: Session = Depends(get_db)) -> Response:
+    """Read-only: the saved revision rendered as a PDF in memory, shown inline. Nothing is stored, approved or selected.
+    X-Resume-Pages carries its page count."""
+    try:
+        p = _errors(lambda: resume_documents.preview(session, application_id, draft_id))
+    except RenderError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    return Response(p.data, media_type="application/pdf", headers={
+        "Content-Disposition": 'inline; filename="resume-preview.pdf"', "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff", "X-Resume-Pages": str(p.pages)})
+
+
+class DownloadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Annotated[int, Field(ge=1)]  # the saved revision the user is looking at
+    format: Literal["pdf", "docx"]
+
+
+@router.post("/{draft_id}/download", response_model=None, status_code=status.HTTP_201_CREATED)
+def download_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: DownloadRequest, response: Response,
+                   session: Session = Depends(get_db)) -> Any:
+    """Generate -> Review/Edit -> Download. Freezes the saved revision (an automatic approval; findings are advisory and
+    recorded with it) and renders it as this application's own PDF or DOCX document (201), or returns the document
+    already made from that revision (200). Fetch the file from GET /api/documents/versions/{version_id}/content. Never
+    selected for the application. 404 unknown, 409 changed since / not ready / submitted, 422 can't render, 507 quota."""
+    try:
+        done = _errors(lambda: resume_documents.download(session, application_id, draft_id, payload.version, payload.format,
+                                                         get_document_settings().library_max_bytes))
+    except ApplicationNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Draft or application not found") from None
+    except DocumentConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
+    except (RenderError, DocumentRejectedError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except LibraryQuotaExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_507_INSUFFICIENT_STORAGE, detail=str(exc)) from None
+    if not done.created:
+        response.status_code = status.HTTP_200_OK
+    return RenderedDocument(created=done.created, format=payload.format, renderer_version=done.renderer_version,
+                            version_id=done.version_id, document=done.document)
+
+
 @router.patch("/{draft_id}", response_model=DocumentDraftRead)
 def edit_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: DocumentDraftUpdate,
                session: Session = Depends(get_db)) -> DocumentDraftRead:
@@ -187,8 +232,8 @@ def discard_draft(application_id: uuid.UUID, draft_id: uuid.UUID, session: Sessi
 def approve_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: DocumentDraftApprove, response: Response,
                   session: Session = Depends(get_db)) -> ApprovalRead:
     """201: the reviewed revision is now approved (frozen). 200: that exact revision was already approved (the same
-    approval). 409: not ready, not the current revision, or the application is submitted. 422: blocking findings, or
-    warnings not acknowledged. No model call; documents and selections are never touched."""
+    approval). 409: not ready, not the current revision, or the application is submitted. Findings are advisory and
+    never refuse it. No model call; documents and selections are never touched. (The UI downloads via /download.)"""
     done = _errors(lambda: service.approve(session, application_id, draft_id, payload.version, payload.acknowledge_warnings))
     if not done.created:
         response.status_code = status.HTTP_200_OK

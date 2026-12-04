@@ -1,4 +1,4 @@
-import type { ApplicationFilters, CompanyQuery, DataAdapter, DiscoveredJobQuery } from "../types";
+import type { ApplicationFilters, CompanyQuery, DataAdapter, DiscoveredJobQuery, RenderedDocument } from "../types";
 import { ApiError } from "./errors";
 
 /** FastAPI errors: `detail` is a string, or a list of {loc, msg} for 422 validation errors. */
@@ -165,6 +165,16 @@ export const liveAdapter: DataAdapter = {
       send("PATCH", { version, content })),
   estimateDraftPages: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/page-estimate`),
+  previewDocumentDraft: async (id, draftId) => {
+    const res = await request(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/preview`);
+    return { blob: await res.blob(), pages: Number(res.headers.get("X-Resume-Pages") ?? 0) };
+  },
+  downloadDocumentDraft: async (id, draftId, version, format) => {
+    const made = await json<RenderedDocument>(
+      `/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/download`,
+      send("POST", { version, format }));
+    return download(`/api/documents/versions/${encodeURIComponent(made.version_id)}/content`, `resume.${format}`);
+  },
   approveDocumentDraft: (id, draftId, version, acknowledgeWarnings) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/approve`,
       send("POST", { version, acknowledge_warnings: acknowledgeWarnings })),

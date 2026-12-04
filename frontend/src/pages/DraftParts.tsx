@@ -32,31 +32,23 @@ export function locationLabel(draft: DocumentDraft, at: string): string {
   return `${part[0].toUpperCase()}${part.slice(1)} ${+i + 1}`;
 }
 
+/** The server's checks, advisory: you're responsible for the résumé, so nothing here blocks preview or download.
+ * Collapsed by default; "needs a look" = a line the draft's evidence doesn't support as written. */
 export function Checks({ draft }: { draft: DocumentDraft }) {
   const issues = draft.report?.issues ?? [];
-  const blocking = issues.filter((i) => i.severity === "blocking");
-  const warnings = issues.filter((i) => i.severity === "warning");
+  const attention = issues.filter((i) => i.severity === "blocking");
+  const notes = issues.filter((i) => i.severity === "warning");
   const item = (i: DraftIssue, n: number) => <li key={n}><strong>{locationLabel(draft, i.location)}:</strong> {i.message}</li>;
   return (
-    <div className="draft-checks" role="group" aria-label="Checks">
-      {blocking.length > 0 ? (
-        <div className="notice notice-warn" role="alert">
-          <strong>{blocking.length} blocking {blocking.length === 1 ? "finding" : "findings"}</strong> (unsupported by this draft's evidence): fix or remove these before using the draft.
-          <ul className="reasons">{blocking.map(item)}</ul>
-        </div>
-      ) : (
-        <p className="notice">
-          The checks found no unsupported numbers, technologies or citations. That isn't proof the draft is accurate:
-          compare every line with its evidence.
-        </p>
-      )}
-      {warnings.length > 0 && (
-        <details className="evidence" open={blocking.length === 0}>
-          <summary>{warnings.length} {warnings.length === 1 ? "warning" : "warnings"} to review</summary>
-          <ul className="reasons">{warnings.map(item)}</ul>
-        </details>
-      )}
-    </div>
+    <details className="draft-checks evidence" aria-label="Checks">
+      <summary>
+        {issues.length === 0 ? "Checks: nothing to review" : `Checks: ${issues.length} to review`}
+        {attention.length > 0 && <span className="muted"> ({attention.length} not supported by your evidence as written)</span>}
+      </summary>
+      <p className="muted small">Advisory only: they never block preview or download. Passing them isn't proof the résumé is accurate.</p>
+      {attention.length > 0 && <><h5>Not supported by your evidence as written</h5><ul className="reasons">{attention.map(item)}</ul></>}
+      {notes.length > 0 && <><h5>Notes</h5><ul className="reasons">{notes.map(item)}</ul></>}
+    </details>
   );
 }
 
@@ -83,7 +75,7 @@ export function DraftLine({ at, item, evidence, edited, original, issues, editab
       <div className="small">
         {issues.map((x, n) => (
           <span key={n} className={x.severity === "blocking" ? "badge badge-blocking" : "badge badge-review"} title={x.message}>
-            {x.severity === "blocking" ? "Blocking" : "Warning"}: {x.message}
+            {x.severity === "blocking" ? "Check" : "Note"}: {x.message}
           </span>
         ))}
         {changedFromGenerated && <span className="badge badge-review">Edited</span>}

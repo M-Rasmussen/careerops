@@ -31,7 +31,7 @@ from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import ValidationReport
 from app.agent.requirements import CLASSIFIER_VERSION, classify_gaps
-from app.agent.resume_draft_v5 import PROMPT_VERSION as V5, review_aids
+from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, review_aids
 from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse
 from app.agent.resume_facts import ResumeEvidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
@@ -308,9 +308,11 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
             acknowledge_warnings: bool) -> Approved:
     """Freezes the draft's current revision. Locks the application, then the draft (the same order as edits), so an
     edit and an approval are serialized and an approval only ever copies the exact revision the user reviewed
-    (`version`). The checks are re-run here; blocking findings refuse it, warnings need `acknowledge_warnings`. Writes
-    nothing but the approval: no model call, no document, selection or master change. Raises DraftNotFoundError,
-    DraftConflictError (state or version) or ApprovalRefusedError."""
+    (`version`). The checks are re-run and recorded with it; they're advisory (the applicant is responsible for the
+    résumé), so findings never refuse an approval and `acknowledge_warnings` is kept only for API compatibility. Writes
+    nothing but the approval: no model call, no document, selection or master change. Downloading a draft approves it
+    this way automatically (`resume_documents.download`). Raises DraftNotFoundError or DraftConflictError (state or
+    version)."""
     try:
         draft = _editable(session, application_id, draft_id)
         if draft.status != "ready":
@@ -327,12 +329,6 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
         content = parse(draft.prompt_version, draft.content)
         _check_sources(evidence, content)
         report = check(evidence, content)
-        if report.blocking:
-            raise ApprovalRefusedError(f"This draft has {len(report.blocking)} blocking finding(s). Fix or remove those "
-                                       "lines, save, and approve again.")
-        warnings = [i for i in report.issues if i.severity == "warning"]
-        if warnings and not acknowledge_warnings:
-            raise ApprovalRefusedError(f"This draft has {len(warnings)} warning(s): confirm you've reviewed them to approve.")
         contact = contact_header(profile_snapshot(session))  # the header as My Profile has it now
         generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
         approval = DocumentDraftApproval(
@@ -340,7 +336,7 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
             model_id=draft.model_id, prompt_version=draft.prompt_version, snapshot_version=draft.snapshot_version,
             applicant_info_version=FROM_PROFILE, content=content.model_dump(mode="json"), evidence=draft.evidence,
             resume=assemble(evidence, content, generated, draft.prompt_version).model_dump(mode="json"),
-            contact=contact, report=report.model_dump(mode="json"), warnings_acknowledged=bool(warnings),
+            contact=contact, report=report.model_dump(mode="json"), warnings_acknowledged=bool(report.issues),
         )
         session.add(approval)
         session.commit()
@@ -425,14 +421,17 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
     generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
     content = parse(draft.prompt_version, draft.content) if draft.content else None
     run = session.get(AgentRun, draft.run_id) if draft.run_id else None
-    report = ValidationReport.model_validate(draft.report) if draft.report else None
+    # The checks are deterministic and advisory: shown as today's checker reads the saved content (so a fixed false
+    # finding disappears from existing drafts too); the stored report stays as it was at save time.
+    report = check(evidence, content) if content and draft.status == "ready" else (
+        ValidationReport.model_validate(draft.report) if draft.report else None)
     return {
         **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,
         "snapshot_version": draft.snapshot_version, "evidence": draft.evidence, "generated": generated,
         "content": content,
         "resume": assemble(evidence, content, generated, draft.prompt_version) if content else None,
         "report": report,
-        **(review_aids(evidence) if draft.prompt_version == V5 else {"fact_kinds": None, "skill_options": None}),
+        **(review_aids(evidence) if draft.prompt_version in V5_FAMILY else {"fact_kinds": None, "skill_options": None}),
         # Requirements to Verify: the saved revision's gaps against this draft's own evidence (recomputed, never stored)
         "requirements": classify_gaps(content.gaps, evidence, draft.created_at.date()) if content else None,
         "requirements_version": CLASSIFIER_VERSION if content else None,

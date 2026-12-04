@@ -380,3 +380,8 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .more-filters > .toolbar { margin-top: 0.5rem; flex-wrap: wrap; }
 .excluded-note { margin: -0.5rem 0 1rem; }
 .queue-manager .facts dd { overflow-wrap: anywhere; }
+
+/* Resume draft: Generate -> Review/Edit -> Download. Actions sit above the résumé; checks and extras are collapsed. */
+.draft-download { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0 1rem; }
+.draft-download .error { flex-basis: 100%; margin: 0; }
+.draft-checks > summary, .draft-offpage > summary { cursor: pointer; font-weight: 500; }

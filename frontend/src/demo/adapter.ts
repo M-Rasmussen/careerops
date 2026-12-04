@@ -342,6 +342,8 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async saveEvidence() { throw new ApiError(404, "Not available in the demo"); },
     async discardDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async approveDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async previewDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async downloadDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async createDocumentFromApproval() { throw new ApiError(404, "Approval or application not found"); },
     ...documents.methods,
     async exportApplications() {

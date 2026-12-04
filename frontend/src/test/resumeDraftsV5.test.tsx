@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
 import { addSkill, availableProjects, grouped, moveBullet, moveSkill, restoreRecord, unusedFacts } from "../pages/ResumeDraftV5";
@@ -248,16 +248,19 @@ describe("v5 editing through the screen", () => {
     expect(draftArea().getByText("Unsaved changes")).toBeInTheDocument();
   });
 
-  it("estimates pages for the saved revision only", async () => {
-    const adapter = adapterWith(makeDraft());
+  it("previews the saved revision only", async () => {
+    const opened = { location: { href: "" }, close: vi.fn() };
+    vi.stubGlobal("open", vi.fn(() => opened));
+    URL.createObjectURL = vi.fn(() => "blob:preview");
+    URL.revokeObjectURL = vi.fn();
+    const adapter = adapterWith(makeDraft(), { previewDocumentDraft: vi.fn(async () => ({ blob: new Blob(["%PDF"]), pages: 1 })) });
     await open(adapter);
-    const button = draftArea().getByRole("button", { name: "Estimate pages" });
-    await userEvent.click(button);
-    expect(await draftArea().findByText(/About 1 page as a PDF \(revision 1, resume-render-v2\)/)).toBeInTheDocument();
+    await userEvent.click(draftArea().getByRole("button", { name: "Preview PDF" }));
+    expect(await draftArea().findByText("Fits on one page.")).toBeInTheDocument();
     await userEvent.click(draftArea().getByRole("button", { name: "Edit skills" }));
     await userEvent.click(draftArea().getByRole("button", { name: "Remove skill Java" }));
-    expect(draftArea().getByRole("button", { name: "Estimate pages" })).toBeDisabled();
-    await waitFor(() => expect(adapter.estimateDraftPages).toHaveBeenCalledTimes(1));
+    expect(draftArea().getByRole("button", { name: "Preview PDF" })).toBeDisabled();
+    expect(adapter.previewDocumentDraft).toHaveBeenCalledTimes(1);
   });
 });
 

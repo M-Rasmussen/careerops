@@ -19,8 +19,9 @@ type Part = "experience" | "projects";
 type Kinds = Record<string, "heading" | "context" | "accomplishment">;
 const LINK_LABELS: Record<string, string> = { repository: "GitHub", demo: "Live demo", link: "Link" };
 
+// resume-draft-v6 has v5's structure (only the generation instructions differ).
 export function isV5(draft: DocumentDraft): boolean {
-  return draft.prompt_version === V5;
+  return draft.prompt_version === V5 || draft.prompt_version === "resume-draft-v6";
 }
 
 const clone = (c: ResumeDraftV5Content): ResumeDraftV5Content => JSON.parse(JSON.stringify(c)) as ResumeDraftV5Content;
@@ -307,8 +308,9 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
           return <li key={ref}>{e ? [e.institution, [e.degree, e.field_of_study].filter(Boolean).join(", "), e.dates].filter(Boolean).join(" — ") : `${ref} (unknown record)`}</li>;
         })}</ul>
       </section>
-      <section aria-label="Not on the resume" className="draft-offpage">
-        <h3>Not on the resume</h3>
+      <details className="draft-offpage evidence">
+        <summary>Not on the resume · Requirements to Verify</summary>
+      <section aria-label="Not on the resume">
         <p className="muted small">These are for your review only: they never appear in the PDF or DOCX.</p>
         <h4>Left out</h4>
         {omitted.length ? (
@@ -329,6 +331,7 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
         )}
         <RequirementsToVerify requirements={draft.requirements} gaps={work.gaps} />
       </section>
+      </details>
     </>
   );
 }

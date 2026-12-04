@@ -1107,6 +1107,11 @@ export interface DataAdapter {
   updateDocumentDraft(applicationId: string, draftId: string, version: number, content: AnyDraftContent): Promise<DocumentDraft>;
   /** Pages of the PDF the saved revision would become if approved now. Read-only: nothing is stored or approved. */
   estimateDraftPages(applicationId: string, draftId: string): Promise<PageEstimate>;
+  /** The saved revision as a PDF rendered in memory (nothing stored), with its page count. */
+  previewDocumentDraft(applicationId: string, draftId: string): Promise<{ blob: Blob; pages: number }>;
+  /** Download the saved revision `version` as PDF or DOCX: kept as this application's own document (an automatic
+   * approval records the revision and its advisory checks); never selected for the application. */
+  downloadDocumentDraft(applicationId: string, draftId: string, version: number, format: RenderFormat): Promise<{ blob: Blob; filename: string }>;
   discardDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Freezes the reviewed revision `version` (409 if it changed since; 422 with blocking findings or unacknowledged
    * warnings). Never creates or selects a document and never calls a model. */
