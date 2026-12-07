@@ -32,6 +32,7 @@ class ModelPrice:
     completion: Decimal  # USD per output token (the higher of completion and internal_reasoning)
     request: Decimal  # USD per request
     structured_outputs: bool  # the model lists structured_outputs / response_format support
+    reasoning: bool = False  # the model accepts OpenRouter's `reasoning` parameter (a thinking-token budget)
 
 
 def _usd(value: object) -> Decimal:
@@ -59,6 +60,7 @@ def parse_models(raw: bytes) -> dict[str, ModelPrice]:
                 completion=max(_usd(p["completion"]), _usd(p.get("internal_reasoning", "0"))),
                 request=_usd(p.get("request", "0")),
                 structured_outputs=isinstance(params, list) and bool({"structured_outputs", "response_format"} & set(params)),
+                reasoning=isinstance(params, list) and "reasoning" in params,
             )
         except (KeyError, TypeError, ValueError, InvalidOperation, AttributeError):
             continue

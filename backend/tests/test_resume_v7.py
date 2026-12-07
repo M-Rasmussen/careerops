@@ -47,7 +47,7 @@ def test_v7_instructions() -> None:
     p = v5.SYSTEM_PROMPT_V7
     for phrase in ("maximize the applicant's chances", "Improve and tailor it rather than rewriting it from scratch".lower(),
                    "transferable experience", "Do not remove valuable accomplishments simply", "advocate for the applicant",
-                   "Before you answer, review your draft against the original resume", v5.PAGE_WORDS_V7,
+                   "Before you answer, plan briefly against the original resume", "write the resume once", v5.PAGE_WORDS_V7,
                    "There is no fixed number of bullets or"):
         assert phrase.lower() in p.lower(), phrase
     assert "at most 2, with 2-3 bullets" not in p and "1-8 bullets each" not in p  # no quotas

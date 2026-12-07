@@ -268,6 +268,8 @@ def metered_completion(
         if settings.require_zdr:
             routing["zdr"] = True
         extra = {"provider": routing}  # no `models` list: OpenRouter never switches to another model
+        if price.reasoning:  # unbounded thinking can use the whole output limit and leave no room for the answer
+            extra["reasoning"] = {"max_tokens": settings.max_output_tokens // 2}
     run_id = reserve(factory, settings, model, kind=kind, estimate=estimate, operation_id=operation_id, job_id=job_id,
                      now=now)
     client = provider or build_generation_provider(settings, model)

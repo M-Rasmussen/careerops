@@ -238,9 +238,12 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
       ones to save space).
     - Professional experience first; only the projects that help; a tailored summary; no generic AI phrasing.
     - A complete one page (`PAGE_WORDS_V7`, about 380–420 words) with no bullet or skill quotas.
-    - A final self-review against the original.
+    - A brief plan against the original before answering, the résumé written once (a full-draft self-review in the
+      model's reasoning used the whole 12,000-token output limit and truncated the answer).
     - v5's output-format section and its "Hard limits" (non-fabrication) block, reused verbatim, plus the
       deterministic years figure.
+  - **Reasoning cap:** `metered_completion` sends OpenRouter `reasoning: {max_tokens: max_output_tokens // 2}` to models
+    whose catalog lists `reasoning` (`ModelPrice.reasoning`), so half the output limit always remains for the answer.
   - **Context, in order:**
     1. `job_posting`: company, title and the complete description (up to 30,000 characters; v5/v6 cut it at 12,000).
     2. `original_resume`: `services/resume_baseline.original_resume`, the master résumé from the Document Library read

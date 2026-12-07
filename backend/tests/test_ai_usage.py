@@ -205,7 +205,7 @@ def test_invalid_or_missing_costs_are_not_reported(cost: object) -> None:
 def test_model_prices_are_parsed_conservatively() -> None:
     raw = {"data": [
         {"id": "a/ok", "pricing": {"prompt": "0.000001", "completion": "0.000002", "request": "0", "internal_reasoning": "0.000005"},
-         "supported_parameters": ["tools", "structured_outputs"]},
+         "supported_parameters": ["tools", "structured_outputs", "reasoning"]},
         {"id": "a/free", "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["response_format"]},
         {"id": "a/router", "pricing": {"prompt": "-1", "completion": "-1"}},
         {"id": "a/missing", "pricing": {"prompt": "0.000001"}},
@@ -216,6 +216,7 @@ def test_model_prices_are_parsed_conservatively() -> None:
     assert set(prices) == {"a/ok", "a/free", "a/plain"}
     assert prices["a/ok"].completion == Decimal("0.000005") and prices["a/ok"].structured_outputs  # reasoning price counts
     assert prices["a/free"].structured_outputs and not prices["a/plain"].structured_outputs
+    assert prices["a/ok"].reasoning and not prices["a/free"].reasoning
     assert pricing.max_price(prices["a/ok"]) == {"prompt": "1", "completion": "5"}  # USD per million tokens
     with pytest.raises(pricing.PricingUnavailableError):
         pricing.parse_models(b"<html>")
@@ -264,6 +265,15 @@ def test_reported_cost_replaces_the_reservation(factory: Callable[[], Session], 
     assert routing == {"data_collection": "deny", "require_parameters": True, "max_price": {"prompt": "1", "completion": "2"}}
     assert provider.requests[0]["response_format"] == SCHEMA and provider.requests[0]["tools"] == []
     assert ai_usage.totals(db_session).reported == Decimal("0.0012")
+
+
+def test_reasoning_is_capped_at_half_the_output_limit_for_reasoning_models(factory: Callable[[], Session]) -> None:
+    # Unbounded thinking once used all 12,000 output tokens and left nothing for the answer (truncated).
+    plain, _ = call(factory, [ok()])
+    assert "reasoning" not in plain.requests[0]["extra"]  # a model without the parameter: never sent (require_parameters)
+    thinking = FakeCatalog({CHEAP.model: replace(PRICES[CHEAP.model], reasoning=True)})
+    provider, _ = call(factory, [ok()], catalog=thinking)
+    assert provider.requests[0]["extra"]["reasoning"] == {"max_tokens": 500}  # max_output_tokens 1000
 
 
 def test_zdr_is_requested_when_required(factory: Callable[[], Session]) -> None:

@@ -310,9 +310,10 @@ Other fields:
   preparation and never appear on the resume.
 - Plain text, no markdown, no first person ("I", "my").
 
-Before you answer, review your draft against the original resume for this specific job: is every section stronger and
-more relevant than the original's? Is the page complete and well used, with nothing valuable dropped? Do the summary
-and the first bullets show what this employer values most? Improve any weak section, then return the final JSON."""
+Before you answer, plan briefly against the original resume for this specific job: what to keep, sharpen, reorder,
+add and leave out, so that every section is stronger and more relevant than the original's, the page is complete and
+well used with nothing valuable dropped, and the summary and the first bullets show what this employer values most.
+Do not write out a full draft while planning: write the resume once, as the final JSON."""
 
 SYSTEM_PROMPTS = {PROMPT_VERSION: SYSTEM_PROMPT, PROMPT_VERSION_V6: SYSTEM_PROMPT_V6, PROMPT_VERSION_V7: SYSTEM_PROMPT_V7}
 
