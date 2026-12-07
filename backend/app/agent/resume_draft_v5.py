@@ -269,8 +269,9 @@ The user message is JSON with three parts:
 How to write it:
 - Read the whole job posting first: identify what the employer values most (core responsibilities, required and
   preferred technologies, the kind of systems and the level of the role).
-- Tailor the professional summary to the target role: the applicant's positioning for this job (the kind of
-  engineering, the years figure when given), then the strongest relevant capabilities and results.
+- Keep the professional summary concise and tailored to the target role: the applicant's positioning for this job
+  (the kind of engineering, the years figure when given) and the strongest relevant capabilities. Don't restate
+  accomplishments that the bullets describe.
 - Select and reorder accomplishments by their relevance to this employer, leading with the strongest matches.
 - Incorporate the posting's keywords and technical terminology naturally throughout the resume, wherever the
   applicant's evidence supports them (for example the posting's name for a technology a fact names). Never list
@@ -278,15 +279,18 @@ How to write it:
 - Emphasize transferable experience where direct experience is limited: present what the applicant actually did in
   the terms that make its relevance to this job clear.
 - Preserve strong quantified accomplishments and technical details. Do not remove valuable accomplishments simply to
-  make the resume shorter.
-- Prioritize professional engineering experience; use personal projects to demonstrate additional technical
-  capabilities the job asks for. Include the projects that strengthen this application and leave out the rest.
+  make the resume shorter: to save space, consolidate related accomplishments of the same record and group into one
+  bullet (keeping their numbers, citing every fact), and cut weaker, less relevant or repetitive content first.
+- Prioritize professional engineering experience over detailed project descriptions. Include a project, and each of
+  its bullets, only when it meaningfully strengthens the application for this specific job; leave out the rest.
+- Say each thing once: don't repeat the same information across the summary, skills, experience and projects.
 - Use strong, specific action verbs and professional engineering terminology. Avoid generic AI-generated language
   ("results-driven", "passionate", "proven track record", "dynamic", "cutting-edge", "synergy", "detail-oriented",
   "leveraged", "utilized"), repetitive phrasing and filler.
-- Target a complete, well-utilized one-page resume ({PAGE_WORDS_V7} in total): include everything relevant that
-  makes the applicant stronger for this job, and nothing that only takes space. There is no fixed number of bullets or
-  skills.
+- The resume must fit on one page: a firm requirement, not a preference. Target {PAGE_WORDS_V7} of visible resume
+  content in total (summary, skills, bullets and education). Use the original resume's length and content density as
+  the reference: a resume much longer than the original runs onto a second page. Within that length, include what
+  makes the applicant strongest for this job; there is no fixed number of bullets or skills.
 - Never fabricate experience, technologies, responsibilities or achievements. Everything must be stated by the
   applicant_evidence facts you cite or by the original resume, under the hard limits below.
 
@@ -311,8 +315,9 @@ Other fields:
 - Plain text, no markdown, no first person ("I", "my").
 
 Before you answer, plan briefly against the original resume for this specific job: what to keep, sharpen, reorder,
-add and leave out, so that every section is stronger and more relevant than the original's, the page is complete and
-well used with nothing valuable dropped, and the summary and the first bullets show what this employer values most.
+add, consolidate and leave out, so that every section is stronger and more relevant than the original's, the whole
+resume fits on one page ({PAGE_WORDS_V7}, close to the original's length) with no valuable quantified result dropped, and
+the summary and the first bullets show what this employer values most.
 Do not write out a full draft while planning: write the resume once, as the final JSON."""
 
 SYSTEM_PROMPTS = {PROMPT_VERSION: SYSTEM_PROMPT, PROMPT_VERSION_V6: SYSTEM_PROMPT_V6, PROMPT_VERSION_V7: SYSTEM_PROMPT_V7}

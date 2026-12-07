@@ -48,7 +48,9 @@ def test_v7_instructions() -> None:
     for phrase in ("maximize the applicant's chances", "Improve and tailor it rather than rewriting it from scratch".lower(),
                    "transferable experience", "Do not remove valuable accomplishments simply", "advocate for the applicant",
                    "Before you answer, plan briefly against the original resume", "write the resume once", v5.PAGE_WORDS_V7,
-                   "There is no fixed number of bullets or"):
+                   "there is no fixed number of bullets or", "must fit on one page: a firm requirement",
+                   "consolidate related accomplishments", "original resume's length and content density",
+                   "Say each thing once", "Don't restate"):
         assert phrase.lower() in p.lower(), phrase
     assert "at most 2, with 2-3 bullets" not in p and "1-8 bullets each" not in p  # no quotas
     hard = v5.SYSTEM_PROMPT.split("Hard limits")[1].split("Other fields")[0]
