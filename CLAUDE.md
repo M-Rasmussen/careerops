@@ -338,7 +338,8 @@ not started):
 - **UI:** Applications → Preparing: per-row Prepare résumé / Queued / Preparing / ! Needs your attention / Résumé ready
   (links to `/applications/drafts/{id}#workspace`) / Failed + Retry, Prepare all, polls every 5 s while work runs; one
   cloud confirmation per browser session (`pages/resumePreparation.ts`). Preparation page: `ResumeWorkspace` (chat
-  left, PDF preview right, stacked under 1100 px; downloads, revision history with Restore; preview follows the current
+  full width, PDF preview full width below at one page's aspect ratio, viewer hints `#navpanes=0&view=FitH&zoom=page-width`,
+  Open full screen; downloads, page count and revision history with Restore above the preview; preview follows the current
   revision; manual editing stays in Resume draft below). Learned items under the applicant's message (Undo / Save / Not
   now). Demo: no preparation.
 

@@ -1,7 +1,6 @@
-// The résumé workspace (Stage 4): the conversation on the left, the current résumé on the right (responsive: stacked
-// on narrow screens). The preview follows the current revision automatically; revisions are listed newest first and
+// The résumé workspace (Stage 4): the conversation full width, the current résumé full width below it. The preview follows the current revision automatically; revisions are listed newest first and
 // any earlier one can be made current again. Downloads use the existing draft download (nothing is selected).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useData } from "../api/context";
 import { saveBlob } from "../components/ui";
 import { formatTimestamp } from "../dates";
@@ -37,6 +36,14 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
   const revisions = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, draftId, prep?.status]);
   const [preview, setPreview] = useState<{ url: string; pages: number } | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const frame = useRef<HTMLIFrameElement>(null);
+  // Browser PDF viewers: no thumbnail sidebar, page fitted to the width (ignored where unsupported).
+  const viewerUrl = preview ? `${preview.url}#navpanes=0&view=FitH&zoom=page-width` : "";
+  const fullScreen = () => {
+    const el = frame.current;
+    if (el?.requestFullscreen) void el.requestFullscreen().catch(() => window.open(viewerUrl, "_blank"));
+    else window.open(viewerUrl, "_blank");
+  };
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -113,6 +120,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
                 {busy === f ? "Preparing…" : `Download ${f.toUpperCase()}`}
               </button>
             ))}
+            <button type="button" className="btn btn-small" disabled={!preview} onClick={fullScreen}>Open full screen</button>
             <button type="button" className="btn btn-small btn-ghost" onClick={() => setRefresh((n) => n + 1)}>Refresh preview</button>
             {preview && (
               <span className={`small${preview.pages > 1 ? " warn-text" : ""}`}>
@@ -120,32 +128,32 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
               </span>
             )}
           </div>
-          {preview ? <iframe className="resume-preview" title="Résumé preview" src={preview.url} />
+          {ready.length > 1 && (
+            <details className="revisions">
+              <summary>Revision history ({ready.length})</summary>
+              <ol className="list">
+                {ready.map((d) => (
+                  <li key={d.id}>
+                    <span className="list-main">
+                      <span>{d.instruction ? `“${d.instruction}”` : "Generated"}</span>
+                      <span className="muted small">{formatTimestamp(d.created_at)}</span>
+                    </span>
+                    {d.id === draftId ? <span className="badge">Current</span> : (
+                      <button type="button" className="btn btn-small" disabled={busy !== null || isWorking(prep)}
+                        onClick={() => void restore(d)}>Restore</button>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+          {preview ? <iframe ref={frame} className="resume-preview" title="Résumé preview" src={viewerUrl} allowFullScreen />
             : <p className="muted">Rendering the preview…</p>}
           <p className="muted small">
             Ask for changes in the conversation; each change is saved as a new revision. To edit text yourself, use{" "}
             <a href="#draft-h">Resume draft</a> below.
           </p>
         </>
-      )}
-      {ready.length > 1 && (
-        <details className="revisions">
-          <summary>Revision history ({ready.length})</summary>
-          <ol className="list">
-            {ready.map((d) => (
-              <li key={d.id}>
-                <span className="list-main">
-                  <span>{d.instruction ? `“${d.instruction}”` : "Generated"}</span>
-                  <span className="muted small">{formatTimestamp(d.created_at)}</span>
-                </span>
-                {d.id === draftId ? <span className="badge">Current</span> : (
-                  <button type="button" className="btn btn-small" disabled={busy !== null || isWorking(prep)}
-                    onClick={() => void restore(d)}>Restore</button>
-                )}
-              </li>
-            ))}
-          </ol>
-        </details>
       )}
     </section>
   );

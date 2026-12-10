@@ -152,7 +152,8 @@ describe("Résumé assistant", () => {
     }, { preparation: prep("ready", "d2") });
     const { id } = await open(adapter);
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findByTitle("Résumé preview")).toHaveAttribute("src", "blob:preview");
+    expect(await within(workspace).findByTitle("Résumé preview")).toHaveAttribute("src", "blob:preview#navpanes=0&view=FitH&zoom=page-width");
+    expect(within(workspace).getByRole("button", { name: "Open full screen" })).toBeEnabled();
     expect(within(workspace).getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
     expect(within(workspace).getByText("One page.")).toBeInTheDocument();
     expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d2");
