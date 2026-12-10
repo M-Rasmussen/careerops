@@ -20,8 +20,9 @@ class ProviderError(Exception):
     response bodies, prompts or credentials."""
 
     def __init__(self, kind: str, message: str, *, status: int | None = None, reason: str | None = None,
-                 reply: "ModelReply | None" = None) -> None:
+                 reply: "ModelReply | None" = None, diagnostics: dict[str, Any] | None = None) -> None:
         super().__init__(message)
+        self.diagnostics = diagnostics or {}  # safe structure only (field paths, error types, limits): never content
         self.kind = kind
         self.status = status
         self.reason = reason or kind
@@ -45,6 +46,8 @@ class ModelReply:
     finish_reason: str | None = None  # "stop", "length" (output truncated), "error", "content_filter", ...
     response_id: str | None = None  # provider's id for the request (for reconciliation; never shown to the model)
     served_by: str | None = None  # OpenRouter: the upstream provider that answered (e.g. "Anthropic"), if reported
+    reasoning_tokens: int | None = None  # of output_tokens, spent reasoning (usage.completion_tokens_details), if reported
+    native_finish_reason: str | None = None  # the upstream model's own reason (e.g. "end_turn", "max_tokens")
 
 
 class ModelProvider(Protocol):
@@ -177,6 +180,8 @@ def parse_chat_completion(raw: bytes) -> ModelReply:
             input_tokens=_count(usage.get("prompt_tokens")), output_tokens=_count(usage.get("completion_tokens")),
             cost_usd=_cost(usage.get("cost")), response_id=rid if isinstance(rid, str) and len(rid) <= 200 else None,
             served_by=served if isinstance(served, str) and len(served) <= 100 else None,
+            reasoning_tokens=_count((usage.get("completion_tokens_details") or {}).get("reasoning_tokens"))
+            if isinstance(usage.get("completion_tokens_details"), dict) else None,
         )
         choice = (data.get("choices") or [None])[0]
         if data.get("error") is not None or (isinstance(choice, dict) and (
@@ -195,10 +200,12 @@ def parse_chat_completion(raw: bytes) -> ModelReply:
         ]
         content = message.get("content")
         finish = data["choices"][0].get("finish_reason")
+        native = data["choices"][0].get("native_finish_reason")
         return ModelReply(
             content=content if isinstance(content, str) else None,
             tool_calls=calls,
             finish_reason=finish if isinstance(finish, str) and len(finish) <= 40 else None,
+            native_finish_reason=native if isinstance(native, str) and len(native) <= 40 else None,
             **meta,
         )
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):

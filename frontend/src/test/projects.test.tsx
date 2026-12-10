@@ -137,7 +137,8 @@ describe("Résumé preferences", () => {
     const box = within(section).getByLabelText("Résumé preferences");
     const save = within(section).getByRole("button", { name: "Save preferences" });
     expect(save).toBeDisabled();
-    await userEvent.type(box, "Lead with test automation for QA roles.");
+    await userEvent.click(box);
+    await userEvent.paste("Lead with test automation for QA roles."); // typing key by key was slow under suite load
     await userEvent.click(save);
     expect(await within(section).findByText("Saved.")).toBeInTheDocument();
     expect(adapter.saveResumePreferences).toHaveBeenCalledWith("Lead with test automation for QA roles.");

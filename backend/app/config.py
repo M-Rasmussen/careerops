@@ -131,6 +131,7 @@ class GenerationSettings:
     max_output_tokens: int = 4000  # includes reasoning tokens on OpenRouter
     timeout_seconds: int = 300  # per connect / socket read
     require_zdr: bool = False  # OpenRouter: route only to zero-data-retention endpoints
+    reasoning_effort: str = ""  # "" = cap reasoning at half the output limit; else OpenRouter reasoning.effort
 
     @property
     def cloud_configured(self) -> bool:
@@ -139,6 +140,13 @@ class GenerationSettings:
     def find(self, model_id: str) -> GenerationModel | None:
         """Only allowlisted models; anything else (including arbitrary ids from a client) is None."""
         return next((m for m in self.models if m.id == model_id), None)
+
+
+def _effort(raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in ("", "none", "minimal", "low", "medium", "high"):
+        raise RuntimeError("GENERATION_REASONING_EFFORT must be one of none, minimal, low, medium, high (or empty)")
+    return value
 
 
 def _decimal_env(name: str, default: str) -> Decimal:
@@ -190,6 +198,7 @@ def get_generation_settings() -> GenerationSettings:
         max_output_tokens=_int_env("GENERATION_MAX_OUTPUT_TOKENS", 4000),
         timeout_seconds=_int_env("GENERATION_TIMEOUT_SECONDS", 300),
         require_zdr=_bool_env("OPENROUTER_REQUIRE_ZDR", False),
+        reasoning_effort=_effort(os.environ.get("GENERATION_REASONING_EFFORT", "")),
     )
 
 

@@ -198,6 +198,7 @@ def settle(factory: Callable[[], Session], run_id: uuid.UUID, *, reply: ModelRep
             run.error_type, run.error = error.reason[:40], str(error)[:2000]
         elif error is not None:
             run.error_type, run.error = "internal_error", "Unexpected error during the model call"
+        run.diagnostics = diagnostics(reply, error)
         run.finished_at = now
         return run.cost_status
 
@@ -229,8 +230,38 @@ def _parse_structured(reply: ModelReply) -> Any:
                             reply=reply)
     try:
         return json.loads(reply.content or "")
-    except ValueError:
-        raise ProviderError("invalid_response", "The model's output wasn't valid JSON", reply=reply) from None
+    except json.JSONDecodeError as exc:
+        raise ProviderError("invalid_response", "The model's output wasn't valid JSON", reply=reply,
+                            diagnostics={"json": "empty" if not (reply.content or "").strip() else "invalid",
+                                         "json_error": exc.msg[:80], "json_error_at": exc.pos}) from None
+
+
+def validation_diagnostics(exc: ValueError) -> dict[str, Any]:
+    """Which fields failed and why (Pydantic paths, error types and limits), never the values: safe to store."""
+    from pydantic import ValidationError
+
+    if not isinstance(exc, ValidationError):
+        return {"validation": type(exc).__name__}
+    errors = []
+    for e in exc.errors(include_input=False, include_url=False)[:20]:
+        ctx = {k: v for k, v in (e.get("ctx") or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        errors.append({"loc": ".".join(str(x) for x in e["loc"])[:120], "type": str(e["type"])[:60], **({"limit": ctx} if ctx else {})})
+    return {"validation_errors": errors, "validation_error_count": exc.error_count()}
+
+
+def diagnostics(reply: ModelReply | None, error: BaseException | None) -> dict[str, Any] | None:
+    """What a structured call's outcome looked like: finish reasons, reasoning vs answer tokens, and for a failure the
+    safe cause (`ProviderError.diagnostics`). No prompt or response content."""
+    if reply is None and not isinstance(error, ProviderError):
+        return None
+    out: dict[str, Any] = {}
+    if reply is not None:
+        out |= {"finish_reason": reply.finish_reason, "native_finish_reason": reply.native_finish_reason,
+                "completion_tokens": reply.output_tokens, "reasoning_tokens": reply.reasoning_tokens,
+                "answer_chars": len(reply.content or ""), "served_by": reply.served_by}
+    if isinstance(error, ProviderError):
+        out |= error.diagnostics
+    return {k: v for k, v in out.items() if v is not None}
 
 
 def worst_case(price: pricing.ModelPrice, messages: list[dict[str, Any]], response_format: dict[str, Any] | None,
@@ -269,7 +300,9 @@ def metered_completion(
             routing["zdr"] = True
         extra = {"provider": routing}  # no `models` list: OpenRouter never switches to another model
         if price.reasoning:  # unbounded thinking can use the whole output limit and leave no room for the answer
-            extra["reasoning"] = {"max_tokens": settings.max_output_tokens // 2}
+            # GENERATION_REASONING_EFFORT (low/medium/high/none) replaces the token budget, which some models don't honour.
+            extra["reasoning"] = {"effort": settings.reasoning_effort} if settings.reasoning_effort else \
+                {"max_tokens": settings.max_output_tokens // 2}
     run_id = reserve(factory, settings, model, kind=kind, estimate=estimate, operation_id=operation_id, job_id=job_id,
                      now=now)
     client = provider or build_generation_provider(settings, model)
@@ -280,9 +313,9 @@ def metered_completion(
         if validate is not None:
             try:
                 data = validate(data)
-            except ValueError:
+            except ValueError as exc:
                 raise ProviderError("invalid_response", "The model's output didn't match the expected structure",
-                                    reply=reply) from None
+                                    reply=reply, diagnostics=validation_diagnostics(exc)) from None
     except ProviderError as exc:
         settle(factory, run_id, reply=exc.reply or reply, error=exc)
         raise

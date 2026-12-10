@@ -150,7 +150,7 @@ def test_openrouter_requests_use_the_fixed_endpoint_and_routing_policy() -> None
     sent = json.loads(req.data)
     assert sent == {"provider": extra["provider"], "model": "example/cheap-model", "messages": MESSAGES, "max_tokens": 1000,
                     "response_format": SCHEMA}  # no tools, no `models` fallback list
-    assert reply == ModelReply('{"text": "hi"}', [], 10, 5, Decimal("0.000123"), "stop", "gen-abc")
+    assert reply == ModelReply('{"text": "hi"}', [], 10, 5, Decimal("0.000123"), "stop", "gen-abc", reasoning_tokens=0)
 
 
 def test_ollama_requests_stay_local_without_a_key() -> None:
@@ -533,3 +533,48 @@ def test_sub_micro_amounts_round_up_never_down(factory: Callable[[], Session], d
     by_status = {r.cost_status: r for r in runs(db_session)}
     assert by_status["reported"].reported_cost_usd == Decimal("0.000001")
     assert by_status["reserved"].id == run_id and by_status["reserved"].estimated_cost_usd == Decimal("0.000002")
+
+
+# --- Diagnostics of structured calls (no content stored) ---
+
+
+def test_reasoning_effort_replaces_the_token_budget_when_configured(factory: Callable[[], Session]) -> None:
+    thinking = FakeCatalog({CHEAP.model: replace(PRICES[CHEAP.model], reasoning=True)})
+    provider, _ = call(factory, [ok()], catalog=thinking, settings=replace(SETTINGS, reasoning_effort="low"))
+    assert provider.requests[0]["extra"]["reasoning"] == {"effort": "low"}
+
+
+def test_reasoning_tokens_and_native_finish_reason_are_parsed() -> None:
+    raw = {"choices": [{"finish_reason": "stop", "native_finish_reason": "end_turn", "message": {"content": "{}"}}],
+           "usage": {"prompt_tokens": 10, "completion_tokens": 900, "completion_tokens_details": {"reasoning_tokens": 700}}}
+    reply = parse_chat_completion(json.dumps(raw).encode())
+    assert (reply.output_tokens, reply.reasoning_tokens, reply.native_finish_reason) == (900, 700, "end_turn")
+
+
+def test_a_schema_failure_records_which_fields_failed_never_the_content(factory: Callable[[], Session],
+                                                                       db_session: Session) -> None:
+    from pydantic import BaseModel, Field
+
+    class Out(BaseModel):
+        text: str = Field(max_length=5)
+
+    secret = "Jordan Sample's fictional accomplishment that is far too long"
+    reply = replace(ok(content=json.dumps({"text": secret})), reasoning_tokens=30)
+    with pytest.raises(ProviderError) as exc:
+        call(factory, [reply], validate=Out.model_validate)
+    assert exc.value.kind == "invalid_response"
+    run = runs(db_session)[-1]
+    assert run.diagnostics["validation_errors"] == [{"loc": "text", "type": "string_too_long", "limit": {"max_length": 5}}]
+    assert run.diagnostics["reasoning_tokens"] == 30 and run.diagnostics["completion_tokens"] == 40
+    assert "Jordan" not in json.dumps(run.diagnostics) and "Jordan" not in (run.error or "")
+
+
+def test_invalid_json_records_the_position_and_a_success_records_token_use(factory: Callable[[], Session],
+                                                                          db_session: Session) -> None:
+    with pytest.raises(ProviderError):
+        call(factory, [ok(content='{"text": "Jordan Sample')])
+    failed = runs(db_session)[-1]
+    assert failed.diagnostics["json"] == "invalid" and "Jordan" not in json.dumps(failed.diagnostics)
+    call(factory, [ok()])
+    done = next(r for r in runs(db_session) if r.status == "succeeded")  # same transaction: started_at ties
+    assert done.diagnostics == {"finish_reason": "stop", "completion_tokens": 40, "answer_chars": 32}

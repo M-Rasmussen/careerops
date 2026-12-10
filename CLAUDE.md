@@ -373,6 +373,39 @@ future) calls the existing confirmed submission `POST /api/applications {job_id,
 applied_date}`, which turns the draft row into the Applied record (same id; résumé drafts, conversation, preparation,
 documents kept and read-only; a second submission is 409). No résumé or AI step is required.
 
+**Résumé quality, Stage A — revisions, source hierarchy, v8 prompt, preferences** (migration 0034):
+- **Requests are durable and ordered:** `resume_preparations.requests` (JSONB list of `{verbatim, instruction,
+  checklist, message_id, at}`); `request()` always appends; a claim snapshots them; `_finish(consumed=True)` removes
+  only the claimed ones after a successful revision, and requests that arrived meanwhile queue the next `revise`
+  (`RESUME_WAKE`). Failures and restarts keep them; Retry revises the current résumé with them (`pending_requests`).
+- **Prompts:** `resume-draft-v8` (default) and `resume-revise-v2` (`SYSTEM_PROMPT_V8` + revision rules), v5 family,
+  render-v3. Sources by authority: the applicant's verbatim requests (over the chat's checklist) > applicant_evidence
+  (My Profile) > original_resume (supplementary); earlier AI résumés are never evidence (`current_resume` is only what
+  to revise). `withdrawn_statements` (`profile_statements.withdrawn_texts`: superseded/retracted texts no active
+  statement repeats) must never be stated (`withdrawn_fact` warning). `standing_preferences` = My Profile's
+  `resume_preferences` (`GET|PUT /api/applicant-profile/resume-preferences`, ≤4,000 chars). Bullet length is a
+  guideline; v8 orders a job's client groups by the model's bullets. Frozen with the draft: `ResumeEvidence.preferences`,
+  `withdrawn`, `stated` (verbatim requests count as support in the checks).
+- **Revisions:** `current` = `resume_revision.remap(..., successors, authored, mark=True)` (corrected statements map to
+  their successor, withdrawn ones lose the citation; lines the applicant wrote in this or an earlier revision are
+  `written_by_applicant` and kept verbatim; `document_drafts.earlier_authored`). Chat `assistant-chat-v4` returns
+  `resume_change {instruction, checklist[action add|remove|replace|edit, where, old, new]}`.
+  `agent/revision_check.verify` checks each item on the new résumé (applied / not_applied / unverified; edits and
+  whole-résumé items are unverified); one corrected attempt (`not_yet_applied`) when an item was missed; the result is
+  stored in `document_drafts.verification {requests, unrelated_kept, retried}` and shown in the workspace.
+- **Reliability (migration 0035):** `agent_runs.diagnostics` (JSONB) on every metered call: finish/native finish
+  reason, completion vs `reasoning_tokens`, answer length, served_by, and for a failure the safe cause (Pydantic field
+  paths, error types, numeric limits, or the JSON error position; never content). `GENERATION_REASONING_EFFORT`
+  (none/minimal/low/medium/high) sends OpenRouter `reasoning.effort` instead of the half-output token cap, which the
+  Google-hosted Haiku endpoint ignored (reasoning used all 12,000 tokens = truncated). v5-family `gaps` are clipped to
+  10 (and their text to its limits) instead of failing the résumé. `_write` retries a `truncated`/`invalid_response`
+  attempt once (new draft; the failed one stays). A failed run never replaces the current résumé; the workspace says
+  so and that the requests are kept.
+- `backend/scripts/resume_regression.py`: real-model regression/comparison on a restored `careerops_regress*` copy only
+  (advisory lock: one instance; refuses while work is queued; resets each case's preparation and later messages so
+  models get identical inputs; one JSON line per case, flushed; hard exit). Case files name real applications: keep
+  them outside the repository.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

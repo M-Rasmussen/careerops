@@ -151,6 +151,9 @@ class AgentRun(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Structured model calls: finish reasons, reasoning vs answer tokens, and a failure's safe cause (field paths,
+    # error types, limits; never prompt or response content).
+    diagnostics: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # One user-visible operation (e.g. a generation plus a repair call) shares an operation_id: its calls together
     # stay within the per-generation cost cap.
     operation_id: Mapped[uuid.UUID | None] = mapped_column()

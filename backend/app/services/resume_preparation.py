@@ -334,7 +334,26 @@ def _write(factory: Callable[[], Session], settings: GenerationSettings, item: C
            base: DocumentDraft | None, provider: ModelProvider | None, catalog: pricing.PriceCatalog | None, *,
            missed: list[dict[str, Any]] | None = None, quiet: bool = False) -> tuple[uuid.UUID | None, str]:
     """One generation (base None) or revision of `base`, with the requests. Returns the ready draft's id, or None after
-    recording the failure (unless `quiet`: a failed corrected attempt keeps the first result)."""
+    recording the failure (unless `quiet`: a failed corrected attempt keeps the first result). An answer that was cut
+    off or didn't match the schema is tried once more (a new draft; the failed one stays as a record)."""
+    for attempt in range(2):
+        draft_id, prompt_version, error_type, error = _attempt(factory, settings, item, requests, base, provider,
+                                                               catalog, missed)
+        if draft_id is not None or error_type not in RETRYABLE or attempt:
+            break
+    if draft_id is None:
+        if not quiet:
+            _finish(factory, item, status="failed", error=(error or "The résumé couldn't be generated.")[:500])
+        return None, prompt_version
+    return draft_id, prompt_version
+
+
+RETRYABLE = ("invalid_response", "truncated")
+
+
+def _attempt(factory: Callable[[], Session], settings: GenerationSettings, item: Claimed, requests: list[dict[str, Any]],
+             base: DocumentDraft | None, provider: ModelProvider | None, catalog: pricing.PriceCatalog | None,
+             missed: list[dict[str, Any]] | None) -> tuple[uuid.UUID | None, str, str | None, str | None]:
     with factory() as session:
         started = document_drafts.start(
             session, settings, item.application_id, item.model_id, uuid.uuid4(),
@@ -356,12 +375,11 @@ def _write(factory: Callable[[], Session], settings: GenerationSettings, item: C
                         provider=provider, prompt_version=prompt_version, revision=revision)
     with factory() as session:
         draft = session.get(DocumentDraft, draft_id)
-        status, error = (draft.status, draft.error) if draft else ("failed", "The draft was removed.")
-    if status != "ready":
-        if not quiet:
-            _finish(factory, item, status="failed", error=(error or "The résumé couldn't be generated.")[:500])
-        return None, prompt_version
-    return draft_id, prompt_version
+        if draft is None:
+            return None, prompt_version, None, "The draft was removed."
+        if draft.status != "ready":
+            return None, prompt_version, draft.error_type, draft.error
+    return draft_id, prompt_version, None, None
 
 
 def read(prep: ResumePreparation | None, application_id: uuid.UUID) -> dict[str, Any]:

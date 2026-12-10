@@ -109,6 +109,10 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
       {status === "failed" && (
         <p className="error" role="alert">
           {prep?.error ?? "The résumé couldn't be prepared."}{" "}
+          {draftId && <>Your current résumé is unchanged. </>}
+          {(prep?.pending_requests ?? 0) > 0 && (
+            <>{prep!.pending_requests === 1 ? "Your request is kept" : `Your ${prep!.pending_requests} requests are kept`}: Retry applies {prep!.pending_requests === 1 ? "it" : "them"}. </>
+          )}
           <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void start("prepare")}>Retry</button>
         </p>
       )}

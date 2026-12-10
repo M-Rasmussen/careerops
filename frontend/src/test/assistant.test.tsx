@@ -238,6 +238,20 @@ describe("Requested changes after a revision", () => {
     expect(within(workspace).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
     expect(within(workspace).getByText(/Others: 1 confirmed, 1 not checkable automatically/)).toBeInTheDocument();
   });
+
+  it("after a failed change, says the résumé is unchanged and the requests are kept", async () => {
+    URL.createObjectURL = vi.fn(() => "blob:preview");
+    URL.revokeObjectURL = vi.fn();
+    const failed = { ...prep("failed", "d2"), task: "revise" as const, error: "The model's answer was cut off.", pending_requests: 2 };
+    const { adapter } = adapterWith(CLOUD, {
+      previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
+    }, { preparation: failed });
+    await open(adapter);
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    const alert = await within(workspace).findByRole("alert");
+    expect(alert).toHaveTextContent("Your current résumé is unchanged.");
+    expect(alert).toHaveTextContent("Your 2 requests are kept: Retry applies them.");
+  });
 });
 
 describe("Applications: résumé preparation", () => {

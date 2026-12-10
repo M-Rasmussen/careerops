@@ -89,14 +89,17 @@ def test_preparation_generates_at_once_without_questions_and_skip_writes_now(
 def test_failures_are_reported_and_retry_works(client: TestClient, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     fill_profile(client)
     app_id = new_draft(client, "Example Robotics")
-    provider = model(questions(), reply("not json"), reply(V5))
+    # An unreadable answer is tried once more automatically; two in a row fail the run.
+    provider = model(questions(), reply("not json"), reply("not json"), reply("not json"), reply(V5))
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     work(factory, provider)
     failed = ok(client.get(prep_url(app_id)))
     assert failed["status"] == "failed" and failed["error"]
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)
-    work(factory, provider)
+    work(factory, provider)  # Retry: one more unreadable answer, then the automatic second attempt succeeds
     assert ok(client.get(prep_url(app_id)))["status"] == "ready"
+    drafts = ok(client.get(f"/api/applications/{app_id}/document-drafts"))
+    assert sorted(d["status"] for d in drafts) == ["failed", "failed", "failed", "ready"]
 
 
 def test_interrupted_work_is_queued_again(client: TestClient, db_session: Session, factory: Callable[[], Session]) -> None:  # noqa: F811

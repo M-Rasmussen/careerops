@@ -19,7 +19,7 @@ from datetime import date
 from collections import Counter
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
 
 from app.agent import resume_draft as v4
 from app.agent.resume_draft import (
@@ -52,6 +52,17 @@ class SkillGroupDraft(v4._Strict):
     skills: Annotated[list[SkillName], Field(min_length=1, max_length=20)]
 
 
+def _clip(limit: int):
+    """Over-long preparation notes are cut, not refused: one 11th gap (never on the resume) used to fail a whole
+    resume (gaps too_long: 11 > 10)."""
+    return BeforeValidator(lambda v: v[:limit] if isinstance(v, (list, str)) else v)
+
+
+class GapV5(Gap):  # a Gap (assembly keeps it), with clipping
+    requirement: Annotated[str, _clip(200), StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    note: Annotated[str, _clip(300), StringConstraints(strip_whitespace=True, max_length=300)]
+
+
 class ResumeDraftOutputV5(v4._Strict):
     """Every field is required (strict structured output); empty lists are allowed."""
 
@@ -61,7 +72,7 @@ class ResumeDraftOutputV5(v4._Strict):
     skill_groups: Annotated[list[SkillGroupDraft], Field(max_length=8)]
     education: Annotated[list[Ref], Field(max_length=10)]
     omitted: Annotated[list[Ref], Field(max_length=30)]
-    gaps: Annotated[list[Gap], Field(max_length=10)]
+    gaps: Annotated[list[GapV5], _clip(10), Field(max_length=10)]
 
 
 def response_format() -> dict[str, Any]:
