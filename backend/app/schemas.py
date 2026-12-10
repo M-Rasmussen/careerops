@@ -1321,6 +1321,7 @@ class DocumentDraftSummary(BaseModel):
     updated_at: datetime
     error_type: str | None
     error: str | None
+    version: int = 1  # >1: edited by hand after generation (updated_at = the last edit)
     revision_of: uuid.UUID | None = None  # written as a revision of this draft, on the applicant's request:
     instruction: str | None = None
     blocking_issues: int | None  # None until generated; 0 means no blocking finding, not "verified"

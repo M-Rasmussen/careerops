@@ -414,3 +414,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .prep-ready { color: var(--offer); }
 .prep-failed { color: var(--danger); }
 .prep-queued, .prep-preparing { color: var(--primary); }
+.chat-author time { font-weight: 400; }
+.chat-day { align-self: center; font-size: 0.75rem; font-weight: 600; color: var(--muted); margin: 0.25rem 0; }
+.revision-current { font-size: 0.8rem; margin: 0 0 0.5rem; }
+.revisions .list-main { gap: 0.1rem; }

@@ -456,7 +456,7 @@ def summary(draft: DocumentDraft) -> dict[str, Any]:
     return {
         "id": draft.id, "application_id": draft.application_id, "kind": draft.kind, "status": draft.status,
         "model_id": draft.model_id, "created_at": draft.created_at, "updated_at": draft.updated_at,
-        "error_type": draft.error_type, "error": draft.error, "revision_of": draft.revision_of,
+        "version": draft.version, "error_type": draft.error_type, "error": draft.error, "revision_of": draft.revision_of,
         "instruction": draft.instruction,
         "blocking_issues": sum(i["severity"] == "blocking" for i in issues) if draft.report else None,
         "warnings": sum(i["severity"] == "warning" for i in issues) if draft.report else None,

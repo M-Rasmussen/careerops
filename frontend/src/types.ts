@@ -931,6 +931,8 @@ export interface DocumentDraftSummary {
   error: string | null;
   blocking_issues: number | null;
   warnings: number | null;
+  /** >1: edited by hand after generation (updated_at = the last edit). */
+  version?: number;
   /** Written as a revision of this draft, on the applicant's request (conversation). */
   revision_of?: string | null;
   instruction?: string | null;

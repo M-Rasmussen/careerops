@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useData } from "../api/context";
 import { saveBlob } from "../components/ui";
-import { formatTimestamp } from "../dates";
+import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
 import type { DocumentDraftSummary, RenderFormat, ResumePreparation } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
@@ -77,7 +77,8 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
     onPrep(await data.restoreResumeRevision(applicationId, d.id));
   });
 
-  const ready = (revisions.data ?? []).filter((d) => d.status === "ready");
+  const history = revisionHistory(revisions.data ?? [], draftId);
+  const current = history.find((r) => r.draft.id === draftId) ?? null;
   const status = prep?.status ?? "not_started";
   return (
     <section className="card resume-pane" aria-labelledby="resume-pane-h">
@@ -128,19 +129,31 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
               </span>
             )}
           </div>
-          {ready.length > 1 && (
+          {current && (
+            <p className="revision-current muted">
+              Current: <strong>Revision {current.number}</strong> · {current.what} {formatDateTime(current.draft.created_at)}
+              {current.edited && <> · edited manually {formatDateTime(current.draft.updated_at)}</>}
+              {current.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}
+            </p>
+          )}
+          {history.length > 1 && (
             <details className="revisions">
-              <summary>Revision history ({ready.length})</summary>
-              <ol className="list">
-                {ready.map((d) => (
-                  <li key={d.id}>
+              <summary>Revision history ({history.length})</summary>
+              <ol className="list" reversed>
+                {history.map((r) => (
+                  <li key={r.draft.id}>
                     <span className="list-main">
-                      <span>{d.instruction ? `“${d.instruction}”` : "Generated"}</span>
-                      <span className="muted small">{formatTimestamp(d.created_at)}</span>
+                      <span><strong>Revision {r.number}</strong> · {r.label}</span>
+                      {r.draft.instruction && <span className="small">“{r.draft.instruction}”</span>}
+                      <span className="muted small">
+                        <time dateTime={r.draft.created_at}>{formatDateTime(r.draft.created_at)}</time>
+                        {r.edited && <> · edited manually {formatDateTime(r.draft.updated_at)}</>}
+                        {r.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}
+                      </span>
                     </span>
-                    {d.id === draftId ? <span className="badge">Current</span> : (
+                    {r.draft.id === draftId ? <span className="badge">Current</span> : (
                       <button type="button" className="btn btn-small" disabled={busy !== null || isWorking(prep)}
-                        onClick={() => void restore(d)}>Restore</button>
+                        onClick={() => void restore(r.draft)}>Restore<span className="sr-only"> revision {r.number}</span></button>
                     )}
                   </li>
                 ))}
@@ -157,4 +170,26 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
       )}
     </section>
   );
+}
+
+interface Revision {
+  draft: DocumentDraftSummary;
+  number: number; // 1 = the oldest ready draft
+  label: string; // how it was made
+  what: string; // "generated" / "revised", for the current line
+  edited: boolean; // changed by hand after it was written
+  restored: boolean; // the current résumé, but not the newest revision: made current again with Restore
+}
+
+/** Ready drafts as numbered revisions, newest first (from stored timestamps and revision metadata only). */
+export function revisionHistory(drafts: DocumentDraftSummary[], currentId: string | null): Revision[] {
+  const ready = drafts.filter((d) => d.status === "ready").sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const newest = ready[ready.length - 1]?.id;
+  return ready.map((d, i) => ({
+    draft: d, number: i + 1,
+    label: d.revision_of ? "Conversational revision" : i === 0 ? "Initial generation" : "Generated again",
+    what: d.revision_of ? "revised" : "generated",
+    edited: (d.version ?? 1) > 1,
+    restored: d.id === currentId && d.id !== newest,
+  })).reverse();
 }

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
 import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation } from "../types";
 import { renderAt, spiedAdapter } from "./render";
+import { formatDateTime, formatTime } from "../dates";
 
 const OFF: GenerationStatus = {
   cloud_configured: false, default_model: null, models: [], max_output_tokens: 4000,
@@ -141,7 +142,7 @@ describe("Résumé assistant", () => {
         updated_at: "2026-12-10T11:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0,
         revision_of: "d1", instruction: "Shorten the summary" },
       { id: "d1", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T10:00:00Z",
-        updated_at: "2026-12-10T10:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0 },
+        updated_at: "2026-12-10T10:30:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0, version: 2 },
     ];
     URL.createObjectURL = vi.fn(() => "blob:preview");
     URL.revokeObjectURL = vi.fn();
@@ -158,7 +159,13 @@ describe("Résumé assistant", () => {
     expect(within(workspace).getByText("One page.")).toBeInTheDocument();
     expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d2");
     expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
-    await userEvent.click(within(workspace).getByRole("button", { name: "Restore" }));
+    expect(within(workspace).getByText(/^Current:/)).toHaveTextContent(`Revision 2 · revised ${formatDateTime("2026-12-10T11:00:00Z")}`);
+    expect(within(workspace).getByText(/Conversational revision/)).toBeInTheDocument();
+    expect(within(workspace).getByText(/Initial generation/)).toBeInTheDocument();
+    expect(within(workspace).getByText(`· edited manually ${formatDateTime("2026-12-10T10:30:00Z")}`, { exact: false })).toBeInTheDocument();
+    const items = within(workspace).getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("Revision 2"); // newest first
+    await userEvent.click(within(workspace).getByRole("button", { name: "Restore revision 1" }));
     expect(adapter.restoreResumeRevision).toHaveBeenCalledWith(id, "d1");
     await waitFor(() => expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d1"));
   });
@@ -193,5 +200,26 @@ describe("Applications: résumé preparation", () => {
     const attention = await within(card).findByRole("link", { name: /Needs your attention/ });
     expect(attention).toHaveAttribute("href", `/applications/drafts/${apps[0].id}#workspace`);
     if (apps[1]) expect(within(card).getByRole("link", { name: /Résumé ready/ })).toBeInTheDocument();
+  });
+});
+
+describe("Conversation timestamps", () => {
+  it("shows a local 12-hour time on every message and day separators across days", async () => {
+    const { adapter } = adapterWith(CLOUD, {}, {
+      messages: [{ ...msg("u0", "user", "First day"), created_at: "2026-12-08T15:00:00Z" },
+                 { ...msg("a1", "assistant", "Second day"), created_at: "2026-12-10T15:05:00Z" }],
+    });
+    const { section } = await open(adapter);
+    await within(section).findByText("First day");
+    expect(within(section).getByText(`· ${formatTime("2026-12-08T15:00:00Z")}`)).toBeInTheDocument();
+    expect(formatTime("2026-12-08T15:00:00Z")).toMatch(/(AM|PM)/i);
+    expect(within(section).getAllByRole("separator")).toHaveLength(2);
+  });
+
+  it("shows no separator when everything is on one day", async () => {
+    const { adapter } = adapterWith(CLOUD, {}, { messages: [msg("u0", "user", "Hi"), msg("a1", "assistant", "Hello")] });
+    const { section } = await open(adapter);
+    await within(section).findByText("Hello");
+    expect(within(section).queryAllByRole("separator")).toHaveLength(0);
   });
 });

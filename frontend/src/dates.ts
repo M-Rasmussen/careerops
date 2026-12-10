@@ -22,3 +22,30 @@ export function formatDate(iso: string | null): string {
 export function formatTimestamp(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
+
+const TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit", hour12: true };
+
+/** "4:05 PM" in the user's local time zone. */
+export function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, TIME);
+}
+
+/** "Dec 10, 2026, 4:05 PM" in the user's local time zone. */
+export function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", ...TIME });
+}
+
+/** The local calendar day of a timestamp (for grouping). */
+export function localDay(iso: string): string {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+/** "Today", "Yesterday" or "Wednesday, Dec 9, 2026" (local time zone). */
+export function dayLabel(iso: string, now: Date = new Date()): string {
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (localDay(iso) === localDay(now.toISOString())) return "Today";
+  if (localDay(iso) === localDay(yesterday.toISOString())) return "Yesterday";
+  return new Date(iso).toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "short", day: "numeric" });
+}

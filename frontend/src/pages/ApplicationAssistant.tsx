@@ -2,7 +2,8 @@
 // model call with the job posting, the original resume, My Profile and the current résumé. Facts the applicant states
 // are checked on the server and saved to My Profile (shown under the message, with Undo) or wait for confirmation;
 // change requests revise the résumé in the background. Polls while résumé work is queued or running.
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { dayLabel, formatDateTime, formatTime, localDay } from "../dates";
 import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
@@ -44,6 +45,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const status = generation.data;
   const available = status?.models.filter((m) => m.available) ?? [];
   const chosen = available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
+  const multiDay = new Set(messages.map((m) => localDay(m.created_at))).size > 1; // date separators only when needed
   const unanswered = messages.length > 0 && messages[messages.length - 1].role === "user";
 
   const ask = async (content: string | null) => {
@@ -124,14 +126,22 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
               or tell it about experience it should know.
             </p>
           )}
-          {messages.map((m) => (
-            <div key={m.id} className={`chat-message chat-${m.role}`}>
-              <span className="chat-author">{m.role === "user" ? "You" : "Assistant"}</span>
-              <div className="chat-text">{m.content}</div>
-              {learned.filter((l) => l.message_id === m.id && l.status !== "dismissed").map((l) => (
-                <LearnedNote key={l.id} item={l} onAct={(a) => void act(l, a)} />
-              ))}
-            </div>
+          {messages.map((m, i) => (
+            <Fragment key={m.id}>
+              {multiDay && (i === 0 || localDay(m.created_at) !== localDay(messages[i - 1].created_at)) && (
+                <p className="chat-day" role="separator">{dayLabel(m.created_at)}</p>
+              )}
+              <div className={`chat-message chat-${m.role}`}>
+                <span className="chat-author">
+                  {m.role === "user" ? "You" : "Assistant"}{" "}
+                  <time dateTime={m.created_at} title={formatDateTime(m.created_at)}>· {formatTime(m.created_at)}</time>
+                </span>
+                <div className="chat-text">{m.content}</div>
+                {learned.filter((l) => l.message_id === m.id && l.status !== "dismissed").map((l) => (
+                  <LearnedNote key={l.id} item={l} onAct={(a) => void act(l, a)} />
+                ))}
+              </div>
+            </Fragment>
           ))}
           {waiting !== null && (
             <>
