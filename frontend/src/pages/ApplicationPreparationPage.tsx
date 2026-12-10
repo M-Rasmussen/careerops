@@ -33,6 +33,7 @@ export function ApplicationPreparationPage() {
   const back = <Link className="btn btn-small btn-ghost" to="/jobs">← Back to Saved Jobs</Link>;
   const [documentsShown, setDocumentsShown] = useState(0); // reloads the documents section after a résumé is created
   const [current, setCurrent] = useState<string | null>(null); // the résumé the workspace shows (manual editing below)
+  const [saved, setSaved] = useState(0); // a saved manual edit: the workspace re-renders the preview and page count
   useEffect(() => { // links from Applications open the workspace
     if (prep && window.location.hash === "#workspace") document.getElementById("workspace")?.scrollIntoView?.();
   }, [prep]);
@@ -84,7 +85,7 @@ export function ApplicationPreparationPage() {
       {job.unsaved_at && <p className="notice notice-warn">This job isn't in Saved Jobs anymore. The draft is kept; save the job again to see it there.</p>}
       {p?.closed_at && <p className="notice notice-warn">The employer stopped listing this posting on {formatTimestamp(p.closed_at)}. The details below are the last ones seen.</p>}
 
-      <ResumeWorkspace applicationId={prep.id} preparing={prep.status === "preparing"} onCurrent={setCurrent} />
+      <ResumeWorkspace applicationId={prep.id} preparing={prep.status === "preparing"} onCurrent={setCurrent} savedKey={saved} />
 
       <section className="card" aria-labelledby="apply-h">
         <h2 id="apply-h">Employer application</h2>
@@ -116,7 +117,7 @@ export function ApplicationPreparationPage() {
       </section>
 
       <ResumeDraftSection key={current ?? "none"} applicationId={prep.id} currentDraftId={current} preparing={prep.status === "preparing"}
-        onDocumentCreated={() => setDocumentsShown((n) => n + 1)} />
+        onDocumentCreated={() => setDocumentsShown((n) => n + 1)} onSaved={() => setSaved((n) => n + 1)} />
 
       <ApplicationDocumentsSection key={documentsShown} applicationId={prep.id} />
 

@@ -18,21 +18,30 @@ from app.services.worker import RESUME_WAKE
 router = APIRouter(tags=["resume preparation"])
 
 
+class PendingRequest(BaseModel):
+    id: str | None  # None only for a request stored before ids existed (it can't be removed individually)
+    instruction: str
+    at: str | None
+
+
 class PreparationRead(BaseModel):
     application_id: uuid.UUID
-    status: Literal["not_started", "queued", "preparing", "needs_attention", "ready", "failed"]
+    # needs_attention = consulting (questions before the first résumé); ready_to_generate = the consultation is done
+    status: Literal["not_started", "queued", "preparing", "needs_attention", "ready_to_generate", "ready", "failed"]
     task: str | None
     draft_id: uuid.UUID | None
     error: str | None
     instruction: str | None
     pending_requests: int = 0  # change requests waiting for (or in) a revision
+    requests: list[PendingRequest] = []
     updated_at: datetime | None
 
 
 class PreparationStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # prepare: ask at most two questions first if they'd help; generate: write it now (skip questions / start over)
+    # prepare: consult first (questions only if they'd materially help); generate: write it now, applying every
+    # pending change (skips the questions; with a résumé and pending changes: the updated résumé)
     task: Literal["prepare", "generate"] = "prepare"
     model: Annotated[str, Field(min_length=1, max_length=220)] | None = None
 
@@ -79,6 +88,19 @@ def restore_revision(application_id: uuid.UUID, payload: Restore, session: Sessi
     """Makes an earlier revision the current résumé (nothing is deleted)."""
     try:
         prep = service.restore(session, application_id, payload.draft_id)
+    except service.PreparationError as exc:
+        session.rollback()
+        raise _refuse(exc) from None
+    return PreparationRead(**service.read(prep, application_id))
+
+
+@router.delete("/api/applications/{application_id}/resume-preparation/requests/{request_id}",
+               response_model=PreparationRead)
+def remove_request(application_id: uuid.UUID, request_id: Annotated[str, Field(max_length=64)],
+                   session: Session = Depends(get_db)) -> PreparationRead:
+    """Removes one pending change (404 not pending; 409 a running revision is applying it)."""
+    try:
+        prep = service.remove_request(session, application_id, request_id)
     except service.PreparationError as exc:
         session.rollback()
         raise _refuse(exc) from None

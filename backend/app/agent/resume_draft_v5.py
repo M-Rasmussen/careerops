@@ -497,6 +497,59 @@ Return the complete revised resume."""
 
 SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V8: SYSTEM_PROMPT_V8, PROMPT_VERSION_REVISE_V2: SYSTEM_PROMPT_REVISE_V2}
 
+# resume-draft-v9 / resume-revise-v3: v8's single set of standards, edited (not appended to): the writer is also the
+# hiring manager reading it; kinds of experience are kept apart; no stitched bullets; a final editorial review; and a
+# revision can be asked to fit the page (`fit_to_page`, after the rendered PDF ran over). Same schema, checks, assembly
+# and renderer as v8.
+PROMPT_VERSION_V9 = "resume-draft-v9"
+PROMPT_VERSION_REVISE_V3 = "resume-revise-v3"
+V8_VERSIONS = (*V8_VERSIONS, PROMPT_VERSION_V9, PROMPT_VERSION_REVISE_V3)  # v8-style context (requests, preferences, ...)
+REVISING = (PROMPT_VERSION_REVISE_V2, PROMPT_VERSION_REVISE_V3)  # v8-style revisions: need the current resume
+FAMILY = (*FAMILY, PROMPT_VERSION_V9, PROMPT_VERSION_REVISE_V3)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, PROMPT_VERSION_V9, PROMPT_VERSION_REVISE_V3)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V3)
+
+
+def _v9(text: str) -> str:
+    for old, new in (
+        ("""You are an expert technical resume writer for software engineering roles. You write one polished,
+accurate, one-page resume tailored to one job, as the applicant's advocate: the goal is the best chance of an interview.""",
+         """You are an expert technical resume writer and an experienced software engineering hiring manager. You write one
+polished, accurate, one-page resume tailored to one job, as the applicant's advocate: the goal is the best chance of an
+interview."""),
+        ("""- applicant_evidence.professional_experience_years_at_least: the only years-of-experience figure you may state.
+""", """- applicant_evidence.professional_experience_years_at_least: the only years-of-experience figure you may state.
+- Kinds of experience: employment records (X..) are professional experience; projects (P..) are personal or side
+  projects, never presented as employment or counted as professional years; a skill shown in no record (listed, or
+  something the applicant is learning) is familiarity: it may appear under skills, never as an accomplishment.
+"""),
+        ("""- Say each thing once across the summary, skills, experience and projects.
+""", """- Say each thing once across the summary, skills, experience and projects. Vary the opening verbs.
+- Never stitch unrelated accomplishments into one bullet ("Resolved X and wrote Y", "..., and mentored Z"): one main
+  idea per bullet. Select: a strong, relevant resume leaves facts out; it never tries to include everything.
+"""),
+        ("""Before you answer, decide briefly what this employer values most, what to lead with in each job, which projects help,
+and what to leave out so the whole resume fits one page. Then write the resume once, as the final JSON.""",
+         """Work in this order: read the whole posting and decide what this employer values most; select and order the content
+(what to lead with in each job, which projects help, what to leave out so it fits one page); write the resume once;
+then review it as the hiring manager reading it: every line accurate, specific, relevant and natural, no stitched or
+awkward sentences, no repeated wording or generic phrasing, consistent tense, punctuation and capitalization, the
+strongest relevant quantified results kept, one page. Fix what the review finds, then return the final JSON."""),
+    ):
+        assert text.count(old) == 1, old[:40]
+        text = text.replace(old, new)
+    return text
+
+
+SYSTEM_PROMPT_V9 = _v9(SYSTEM_PROMPT_V8)
+SYSTEM_PROMPT_REVISE_V3 = SYSTEM_PROMPT_V9 + SYSTEM_PROMPT_REVISE_V2[len(SYSTEM_PROMPT_V8):] + """
+
+- fit_to_page (when present, {"pages": N}): the rendered current_resume ran to N pages. Make it fit one page: remove
+  redundant or lower-relevance bullets, projects and skills first, then tighten long bullets. Keep factual accuracy,
+  every requested change, every employment section, the summary, skills and education, and the strongest relevant
+  quantified results. Change nothing else."""
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V9: SYSTEM_PROMPT_V9, PROMPT_VERSION_REVISE_V3: SYSTEM_PROMPT_REVISE_V3}
+
 
 # --- Evidence as v5 sees it ---
 
@@ -557,7 +610,7 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
         payload["applicant_evidence"]["professional_experience_years_at_least"] = years  # type: ignore[index]
     if prompt_version in V8_VERSIONS:
         revision = revision or {}
-        if prompt_version == PROMPT_VERSION_REVISE_V2 and revision.get("current") is None:
+        if prompt_version in REVISING and revision.get("current") is None:
             raise ValueError("A revision needs the current resume.")
         payload = {
             **({"requests": [{"verbatim": r["verbatim"], "checklist": r.get("checklist", [])}
@@ -566,8 +619,9 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
             **payload,
             "withdrawn_statements": list(evidence.withdrawn),
             **({"current_resume": revision["current"], "recent_conversation": revision.get("conversation", [])}
-               if prompt_version == PROMPT_VERSION_REVISE_V2 else {}),
+               if prompt_version in REVISING else {}),
             **({"not_yet_applied": revision["not_yet_applied"]} if revision.get("not_yet_applied") else {}),
+            **({"fit_to_page": revision["fit_to_page"]} if revision.get("fit_to_page") else {}),
         }
     return [{"role": "system", "content": SYSTEM_PROMPTS[prompt_version]},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]

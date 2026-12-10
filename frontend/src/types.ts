@@ -988,6 +988,9 @@ export interface RenderedDocument {
 export interface GenerationStatus {
   cloud_configured: boolean;
   default_model: string | null;
+  /** Task models configured on the server (they take precedence over a chosen model). */
+  writer_model?: string | null;
+  assistant_model?: string | null;
   models: { id: string; provider: "ollama" | "openrouter"; model: string; local: boolean; available: boolean }[];
   max_output_tokens: number;
   budget: {
@@ -1007,13 +1010,15 @@ export interface ConversationMessage {
 }
 
 /** The AI's résumé work for one application (separate from the application's own status). */
-export type ResumePreparationStatus = "not_started" | "queued" | "preparing" | "needs_attention" | "ready" | "failed";
+/** needs_attention = consulting (questions before the first résumé); ready_to_generate = consultation done. */
+export type ResumePreparationStatus =
+  "not_started" | "queued" | "preparing" | "needs_attention" | "ready_to_generate" | "ready" | "failed";
 export interface VerifiedChange {
   action: "add" | "remove" | "replace" | "edit";
   where: string;
   old: string;
   new: string;
-  status: "applied" | "not_applied" | "unverified";
+  status: "applied" | "partial" | "not_applied" | "unverified";
 }
 
 export interface DraftVerification {
@@ -1021,6 +1026,9 @@ export interface DraftVerification {
   requests: VerifiedChange[];
   unrelated_kept: { unchanged: number; of: number } | null;
   retried: boolean;
+  /** The rendered PDF's pages after the step (and whether one shortening attempt was made / helped). */
+  page?: { pages: number; attempted: boolean; corrected: boolean; fits: boolean };
+  writer_calls?: number;
 }
 
 export interface ResumePreparation {
@@ -1034,6 +1042,7 @@ export interface ResumePreparation {
   updated_at: string | null;
   /** Change requests waiting for, or in, a revision (kept until a revision applies them). */
   pending_requests?: number;
+  requests?: { id: string | null; instruction: string; at: string | null }[];
 }
 
 /** Something the assistant learned from the conversation: accepted = saved to My Profile's professional knowledge,
@@ -1194,6 +1203,8 @@ export interface DataAdapter {
   startResumePreparation(applicationId: string, task: "prepare" | "generate"): Promise<ResumePreparation>;
   /** Makes an earlier ready revision the current résumé again. */
   restoreResumeRevision(applicationId: string, draftId: string): Promise<ResumePreparation>;
+  /** Removes one pending change request. */
+  removeResumeRequest(applicationId: string, requestId: string): Promise<ResumePreparation>;
   listDocumentDrafts(applicationId: string): Promise<DocumentDraftSummary[]>; // newest first
   getDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */

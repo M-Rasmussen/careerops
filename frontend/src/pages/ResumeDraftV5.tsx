@@ -173,7 +173,7 @@ export function availableProjects(c: ResumeDraftV5Content, ev: DraftEvidence): {
   return ev.projects.filter((r) => !included.has(r.ref)).map((record) => ({ record, listed: c.omitted.includes(record.ref) }));
 }
 
-const V8 = new Set(["resume-draft-v8", "resume-revise-v2"]); // client groups follow the order of the bullets
+const V8 = new Set(["resume-draft-v8", "resume-revise-v2", "resume-draft-v9", "resume-revise-v3"]); // groups follow the bullets
 
 export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
   draft: DocumentDraft; work: ResumeDraftV5Content; editable: boolean; dirty: boolean;

@@ -7,10 +7,11 @@ import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
 import type { DocumentDraftSummary, DraftVerification, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
-import { PREP_LABELS, isWorking, startPreparation } from "./resumePreparation";
+import { isWorking, startPreparation, stateLabel } from "./resumePreparation";
 
-export function ResumeWorkspace({ applicationId, preparing, onCurrent }: {
+export function ResumeWorkspace({ applicationId, preparing, onCurrent, savedKey = 0 }: {
   applicationId: string; preparing: boolean; onCurrent?: (draftId: string | null) => void;
+  savedKey?: number; // changes when a manual edit is saved: the preview and page count are re-rendered
 }) {
   const [prep, setPrep] = useState<ResumePreparation | null>(null);
   const update = (p: ResumePreparation) => {
@@ -21,19 +22,20 @@ export function ResumeWorkspace({ applicationId, preparing, onCurrent }: {
     <section className="workspace" id="workspace" aria-label="Résumé workspace">
       <div className="workspace-chat"><ApplicationAssistant applicationId={applicationId} onPreparation={update} /></div>
       <div className="workspace-resume">
-        <ResumePane applicationId={applicationId} preparing={preparing} prep={prep} onPrep={update} />
+        <ResumePane applicationId={applicationId} preparing={preparing} prep={prep} onPrep={update} savedKey={savedKey} />
       </div>
     </section>
   );
 }
 
-function ResumePane({ applicationId, preparing, prep, onPrep }: {
+function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
   applicationId: string; preparing: boolean; prep: ResumePreparation | null; onPrep: (p: ResumePreparation) => void;
+  savedKey: number;
 }) {
   const data = useData();
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
   const draftId = prep?.draft_id ?? null;
-  const revisions = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, draftId, prep?.status]);
+  const revisions = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, draftId, prep?.status, savedKey]);
   const [preview, setPreview] = useState<{ url: string; pages: number } | null>(null);
   const [refresh, setRefresh] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -57,7 +59,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
       setPreview({ url, pages });
     }).catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; if (url) URL.revokeObjectURL(url); };
-  }, [data, applicationId, draftId, refresh]);
+  }, [data, applicationId, draftId, refresh, savedKey]);
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -86,7 +88,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
         <h2 id="resume-pane-h">Résumé</h2>
         <span className={`prep-status prep-${status}`} role="status">
           {status === "needs_attention" && <span aria-hidden="true">! </span>}
-          {isWorking(prep) && prep?.task === "revise" ? "Updating résumé" : PREP_LABELS[status]}
+          {stateLabel(prep, preview?.pages)}
         </span>
       </div>
       {data.mode === "demo" && <p className="notice">The demo doesn't prepare résumés: no AI provider is contacted.</p>}
@@ -95,17 +97,39 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
           <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void start("prepare")}>
             Prepare résumé
           </button>{" "}
-          <span className="muted small">The assistant writes it in the background; it may ask a question or two first.</span>
+          <span className="muted small">The assistant reviews the job and your profile, asks only if something would
+            materially strengthen the résumé, and otherwise writes it straight away.</span>
         </p>
       )}
       {isWorking(prep) && (
         <p className="muted" role="status">
-          {prep?.task === "revise" ? `Applying “${prep.instruction ?? "your change"}”…` : "Writing your résumé…"} This
-          continues if you leave the page.
-          {(prep?.pending_requests ?? 0) > 1 && <> Your {prep!.pending_requests} requests are kept in order and applied in turn.</>}
+          {prep?.task === "revise" ? `Applying your ${(prep.pending_requests ?? 0) > 1 ? `${prep.pending_requests} changes` : "change"}…`
+            : prep?.task === "prepare" ? "Reviewing the job and your experience…" : "Writing your résumé…"}{" "}
+          This continues if you leave the page.{draftId && <> The current résumé stays until the new one is ready.</>}
         </p>
       )}
-      {status === "needs_attention" && <p className="muted">Waiting for your answers in the conversation (or skip them there).</p>}
+      {status === "needs_attention" && (
+        <p className="notice" role="note">
+          Consulting: the assistant asked a few questions in the conversation. No résumé is written until you choose to
+          generate it.{" "}
+          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void start("generate")}>
+            Skip and generate résumé
+          </button>
+        </p>
+      )}
+      {status === "ready_to_generate" && preparing && (
+        <p className="notice" role="note">
+          The assistant has what it needs.{" "}
+          <button type="button" className="btn btn-small btn-primary" disabled={busy !== null} onClick={() => void start("generate")}>
+            Generate résumé
+          </button>
+        </p>
+      )}
+      {!isWorking(prep) && preparing && (prep?.requests?.length ?? 0) > 0 && status !== "failed" && (
+        <PendingChanges prep={prep!} busy={busy !== null} hasResume={draftId !== null}
+          onRemove={(id) => void run(`remove-${id}`, async () => onPrep(await data.removeResumeRequest(applicationId, id)))}
+          onGenerate={() => void start("generate")} />
+      )}
       {status === "failed" && (
         <p className="error" role="alert">
           {prep?.error ?? "The résumé couldn't be prepared."}{" "}
@@ -113,7 +137,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
           {(prep?.pending_requests ?? 0) > 0 && (
             <>{prep!.pending_requests === 1 ? "Your request is kept" : `Your ${prep!.pending_requests} requests are kept`}: Retry applies {prep!.pending_requests === 1 ? "it" : "them"}. </>
           )}
-          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void start("prepare")}>Retry</button>
+          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void start(draftId ? "generate" : "prepare")}>Retry</button>
         </p>
       )}
       {error && <p className="error small" role="alert">{error}</p>}
@@ -129,8 +153,10 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
             <button type="button" className="btn btn-small" disabled={!preview} onClick={fullScreen}>Open full screen</button>
             <button type="button" className="btn btn-small btn-ghost" onClick={() => setRefresh((n) => n + 1)}>Refresh preview</button>
             {preview && (
-              <span className={`small${preview.pages > 1 ? " warn-text" : ""}`}>
-                {" "}{preview.pages === 1 ? "One page." : `${preview.pages} pages: ask the assistant to make it fit one page.`}
+              <span className={`small${preview.pages > 1 ? " warn-text" : ""}`} role="status">
+                {" "}{preview.pages === 1 ? "✓ Fits on one page." :
+                  `Formatting issue: ${preview.pages} pages, so the one-page check failed. Ask the assistant to shorten it, or edit it below.`}
+                {preview.pages === 1 && current?.draft.verification?.page?.corrected && " (shortened automatically)"}
               </span>
             )}
           </div>
@@ -179,6 +205,35 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
   );
 }
 
+/** Change requests collected from the conversation, waiting to be applied together in one revision. */
+function PendingChanges({ prep, busy, hasResume, onRemove, onGenerate }: {
+  prep: ResumePreparation; busy: boolean; hasResume: boolean; onRemove: (id: string) => void; onGenerate: () => void;
+}) {
+  const requests = prep.requests ?? [];
+  return (
+    <div className="pending-changes" role="region" aria-label="Pending changes">
+      <p className="small"><strong>Pending changes ({requests.length})</strong>: applied together in one new revision.</p>
+      <ol className="small">
+        {requests.map((r, i) => (
+          <li key={r.id ?? i}>
+            {r.instruction}{" "}
+            {r.id && (
+              <button type="button" className="btn btn-small btn-ghost" disabled={busy} onClick={() => onRemove(r.id!)}>
+                Remove<span className="sr-only"> change {i + 1}</span>
+              </button>
+            )}
+          </li>
+        ))}
+      </ol>
+      {prep.status !== "needs_attention" && prep.status !== "ready_to_generate" && (
+        <button type="button" className="btn btn-small btn-primary" disabled={busy} onClick={onGenerate}>
+          {hasResume ? "Generate updated résumé" : "Generate résumé"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface Revision {
   draft: DocumentDraftSummary;
   number: number; // 1 = the oldest ready draft
@@ -205,10 +260,11 @@ export function revisionHistory(drafts: DocumentDraftSummary[], currentId: strin
 export function ChangeChecks({ verification, compact = false }: { verification: DraftVerification; compact?: boolean }) {
   const changes = verification.requests;
   if (!changes.length) return null;
-  const missed = changes.filter((c) => c.status === "not_applied");
+  const missed = changes.filter((c) => c.status === "not_applied" || c.status === "partial");
   const applied = changes.filter((c) => c.status === "applied").length;
   const unchecked = changes.length - applied - missed.length;
-  const label = (c: VerifiedChange) => `${c.action} ${c.new || c.old}`.trim() + (c.where ? ` (${c.where})` : "");
+  const label = (c: VerifiedChange) => `${c.action} ${c.new || c.old}`.trim() + (c.where ? ` (${c.where})` : "") +
+    (c.status === "partial" ? " (partly found)" : "");
   const counts = [applied && `${applied} confirmed`, unchecked && `${unchecked} not checkable automatically`]
     .filter(Boolean).join(", ");
   return (

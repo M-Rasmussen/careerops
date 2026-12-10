@@ -7,6 +7,7 @@ import { dayLabel, formatDateTime, formatTime, localDay } from "../dates";
 import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
+import { startPreparation } from "./resumePreparation";
 import type { Conversation, ConversationMessage, LearnedItem, ResumePreparation } from "../types";
 
 const POLL_MS = 4000;
@@ -46,7 +47,9 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const status = generation.data;
   const available = status?.models.filter((m) => m.available) ?? [];
-  const chosen = available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
+  // A configured assistant model (consultation and conversation) is the one used; otherwise the applicant picks.
+  const fixed = status?.assistant_model ? available.find((m) => m.id === status.assistant_model) ?? null : null;
+  const chosen = fixed ?? available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
   const multiDay = new Set(messages.map((m) => localDay(m.created_at))).size > 1; // date separators only when needed
   const unanswered = messages.length > 0 && messages[messages.length - 1].role === "user";
 
@@ -96,7 +99,8 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const writeNow = async () => {
     setError(null);
     try {
-      const p = await data.startResumePreparation(applicationId, "generate");
+      const p = await startPreparation(data, status, applicationId, "generate");
+      if (!p) return;
       setPreparation(p);
       onPreparation?.(p);
     } catch (e) {
@@ -170,14 +174,21 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
         </div>
         {preparation?.status === "needs_attention" && (
           <p className="notice notice-warn" role="note">
-            Answer the questions above to strengthen your résumé, or{" "}
-            <button type="button" className="btn btn-small" onClick={() => void writeNow()}>Skip and write it now</button>
+            Consulting: answer the questions above (in one message or several). Nothing is written until you're ready, or{" "}
+            <button type="button" className="btn btn-small" onClick={() => void writeNow()}>Skip and generate résumé</button>
+          </p>
+        )}
+        {preparation?.status === "ready_to_generate" && (
+          <p className="notice" role="note">
+            Ready to generate: the assistant has what it needs.{" "}
+            <button type="button" className="btn btn-small btn-primary" onClick={() => void writeNow()}>Generate résumé</button>
           </p>
         )}
         {busy && (
           <p className="muted small" role="status">
-            {preparation?.task === "revise" ? "Updating your résumé…" : "Preparing your résumé…"} You can keep chatting
-            or leave this page; it continues in the background.
+            {preparation?.task === "revise" ? "Revising your résumé…" : preparation?.task === "prepare"
+              ? "Reviewing the job and your experience…" : "Generating your résumé…"} You can keep chatting or leave this
+            page; it continues in the background.
           </p>
         )}
         {error && (
@@ -199,7 +210,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
               placeholder="Ask the assistant… (Enter to send, Shift+Enter for a new line)" />
           </label>
           <div className="chat-actions">
-            {available.length > 1 && (
+            {available.length > 1 && !fixed && (
               <label>
                 <span>Model</span>
                 <select value={chosen?.id ?? ""} onChange={(e) => setModel(e.target.value)}>

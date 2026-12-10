@@ -410,7 +410,10 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .learned { margin-top: 0.4rem; font-size: 0.8rem; }
 .learned-pending { padding: 0.4rem 0.5rem; border: 1px dashed var(--border-strong); border-radius: 6px; }
 .prep-status { font-size: 0.8rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
-.prep-needs_attention { color: var(--danger); }
+.prep-needs_attention { color: var(--primary); }
+.prep-ready_to_generate { color: var(--offer); }
+.pending-changes { border: 1px solid var(--border, #ddd); border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.5rem 0; }
+.pending-changes ol { margin: 0.25rem 0 0.5rem 1.25rem; }
 .prep-ready { color: var(--offer); }
 .prep-failed { color: var(--danger); }
 .prep-queued, .prep-preparing { color: var(--primary); }

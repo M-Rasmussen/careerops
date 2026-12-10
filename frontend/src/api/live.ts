@@ -174,6 +174,9 @@ export const liveAdapter: DataAdapter = {
     json(`/api/applications/${encodeURIComponent(id)}/resume-preparation`, send("POST", { task })),
   restoreResumeRevision: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/restore`, send("POST", { draft_id: draftId })),
+  removeResumeRequest: (id, requestId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/requests/${encodeURIComponent(requestId)}`,
+      { method: "DELETE" }),
   listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
   getDocumentDraft: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),

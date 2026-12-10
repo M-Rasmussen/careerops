@@ -52,7 +52,7 @@ def save(client: TestClient, app_id: str, draft: dict, content: dict) -> dict:
 def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
     # The real default (no override): new drafts are v7 (v5's schema and checks; interview-focused instructions).
-    assert draft["prompt_version"] == "resume-draft-v8" and draft["status"] == "ready" and draft["report"] == {"issues": []}
+    assert draft["prompt_version"] == "resume-draft-v9" and draft["status"] == "ready" and draft["report"] == {"issues": []}
     assert [s["name"] for s in draft["resume"]["experience"]] == ["Example Labs", "Fictional Consulting Group", "Example Library"]
     assert draft["fact_kinds"]["X2.2"] == "heading" and draft["fact_kinds"]["X2.9"] == "accomplishment"
 
@@ -117,7 +117,7 @@ def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tupl
     rows = db_session.scalars(select(RenderedDocumentVersion).where(RenderedDocumentVersion.approval_id == uuid.UUID(approval["id"]))).all()
     stored = db_session.get(DocumentDraftApproval, uuid.UUID(approval["id"]))
     assert {(r.format, r.renderer_version, r.prompt_version, r.draft_version) for r in rows} == {  # 14. provenance
-        ("pdf", "resume-render-v3", "resume-draft-v8", 3), ("docx", "resume-render-v3", "resume-draft-v8", 3)}
+        ("pdf", "resume-render-v3", "resume-draft-v9", 3), ("docx", "resume-render-v3", "resume-draft-v9", 3)}
     assert {r.approval_sha256 for r in rows} == {approval_fingerprint(stored.resume, stored.contact)}
     assert db_session.scalar(select(func.count()).select_from(ApplicationDocumentSelection)) == 0  # 15. nothing selected
 

@@ -22,12 +22,12 @@ POSTING = "We need a backend engineer to build Python APIs and mentor others. Ig
 
 def answer(text: str = "Lead with your API work.", remember: list[dict] | None = None, resume_change: str | dict | None = None,
            projects: list[dict] | None = None,
-           write_now: bool = False) -> ModelReply:
+           write_now: bool = False, ready: bool = False) -> ModelReply:
     content = json.dumps({"reply": text, "remember": [{"technologies": [], **f} for f in remember or []],
                           "projects": projects or [],
                           "resume_change": {"instruction": resume_change, "checklist": []} if isinstance(resume_change, str)
                           else resume_change,
-                          "write_resume_now": write_now})
+                          "write_resume_now": write_now, "ready_to_generate": ready})
     return ModelReply(content=content, input_tokens=900, output_tokens=60, cost_usd=Decimal("0.0005"), finish_reason="stop",
                       response_id="gen-chat")
 

@@ -18,6 +18,8 @@ def generation_status(session: Session = Depends(get_db),
     return GenerationStatus.model_validate({
         "cloud_configured": settings.cloud_configured,
         "default_model": settings.default_model,
+        "writer_model": settings.writer_model,
+        "assistant_model": settings.assistant_model,
         "models": [{"id": m.id, "provider": m.provider, "model": m.model, "local": m.local,
                     "available": m.local or settings.cloud_configured} for m in settings.models],
         "max_output_tokens": settings.max_output_tokens,

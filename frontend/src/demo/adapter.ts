@@ -340,6 +340,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async listResumePreparations() { return []; },
     async startResumePreparation() { throw new ApiError(400, "The demo doesn't prepare résumés: no AI provider is contacted."); },
     async restoreResumeRevision() { throw new ApiError(404, "That résumé revision isn't available."); },
+    async removeResumeRequest() { throw new ApiError(404, "That change request isn't pending."); },
     async listDocumentDrafts(id) {
       getApp(id);
       return [];

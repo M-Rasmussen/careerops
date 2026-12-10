@@ -4,10 +4,13 @@ Pure functions: no database, no network.
 A checklist item (written by the career assistant from the applicant's words) is {action, where, old, new}:
 - remove: `old` no longer appears in `where` (a job, client, project, "summary" or "skills"; the whole résumé when it
   names nothing that exists);
-- add: most of `new`'s distinctive words (and every technology it names) appear in `where`;
+- add: most of `new`'s distinctive words (compared by stem: "testers" ~ "test", "plans" ~ "plan"; instruction words such
+  as "include" or "mention" don't count) and every technology it names appear in `where`; some of them (30-60%) is
+  "partial" (check it: the wording differs, or part of it isn't supported by the evidence);
 - replace: both;
-- edit (rewording, tone, polish): can't be checked mechanically: "unverified".
-Each item gets status applied / not_applied / unverified. `kept` measures how much unrelated content survived: the
+- edit (rewording, tone, polish): can't be checked mechanically ("unverified"), except the technologies it names
+  ("incorporate Selenium and TestNG into the project"): all present is "applied".
+Each item gets status applied / partial / not_applied / unverified. `kept` measures how much unrelated content survived: the
 bullets of sections no request targets that are unchanged."""
 
 import re
@@ -22,6 +25,18 @@ from app.agent.resume_facts import technologies_in
 Action = Literal["add", "remove", "replace", "edit"]
 GENERIC = {"experience", "project", "projects", "section", "bullet", "bullets", "client", "job", "role", "work", "resume",
            "the", "work", "framework", "part", "line", "entry", "position", "company"}
+# Words that describe the request rather than résumé content ("include my experience writing test plans").
+INSTRUCTION = {"include", "including", "mention", "name", "add", "emphasize", "highlight", "directly", "incorporate",
+               "accomplishment", "accomplishments", "bullet", "bullets", "experience", "resume", "section", "show"}
+_SUFFIXES = ("ations", "ation", "ings", "ing", "ers", "er", "ed", "es", "s")
+
+
+def stem(word: str) -> str:
+    """A crude, deterministic stem for comparing requested and written wording (never shown)."""
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[:-len(suffix)]
+    return word
 
 
 class ChecklistItem(BaseModel):
@@ -83,12 +98,18 @@ def _present(term: str, text: str) -> bool:
     return bool(term) and re.search(rf"(?<![\w+#]){re.escape(term)}(?![\w+#])", text, re.IGNORECASE) is not None
 
 
-def _added(new: str, text: str) -> bool:
+def _stems(text: str) -> set[str]:
+    return {stem(w) for w in _words(text) - INSTRUCTION}
+
+
+def _added(new: str, text: str) -> str:
+    """applied / partial / not_applied for content `new` in `text`."""
     techs = technologies_in(new)
     if techs and not techs <= technologies_in(text):
-        return False
-    words = _words(new)
-    return not words or len(words & _words(text)) / len(words) >= 0.6
+        return "not_applied"
+    words = _stems(new)
+    share = len(words & _stems(text)) / len(words) if words else 1.0
+    return "applied" if share >= 0.6 else "partial" if share >= 0.3 else "not_applied"
 
 
 def verify(resume: GeneratedResumeV5, items: list[ChecklistItem]) -> list[dict[str, Any]]:
@@ -97,16 +118,18 @@ def verify(resume: GeneratedResumeV5, items: list[ChecklistItem]) -> list[dict[s
         scope = find_scope(resume, item.where)
         text = scope.text if scope else everything(resume)
         status: str
-        if item.action == "edit" or (item.action == "remove" and not item.old.strip()) or \
-                (item.action == "add" and not item.new.strip()):
+        if item.action == "edit":
+            techs = technologies_in(item.new)
+            status = "applied" if techs and techs <= technologies_in(text) else "unverified"
+        elif (item.action == "remove" and not item.old.strip()) or (item.action == "add" and not item.new.strip()):
             status = "unverified"
         elif item.action == "remove":
             status = "not_applied" if _present(item.old, text) else "applied"
         elif item.action == "add":
-            status = "applied" if _added(item.new, text) else "not_applied"
+            status = _added(item.new, text)
         else:  # replace
             gone = not item.old.strip() or not _present(item.old, text)
-            status = "applied" if gone and (not item.new.strip() or _added(item.new, text)) else "not_applied"
+            status = "not_applied" if not gone else "applied" if not item.new.strip() else _added(item.new, text)
         out.append({**item.model_dump(), "status": status, "scope": scope.name if scope else None})
     return out
 

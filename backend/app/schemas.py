@@ -1295,6 +1295,8 @@ class GenerationPrivacy(BaseModel):
 class GenerationStatus(BaseModel):
     cloud_configured: bool
     default_model: str | None
+    writer_model: str | None = None  # résumé writing (generation, revision, page fitting); None = the chosen model
+    assistant_model: str | None = None  # consultation and conversation; None = the chosen model
     models: list[GenerationModelRead]
     max_output_tokens: int
     budget: GenerationBudget

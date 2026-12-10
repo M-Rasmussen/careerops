@@ -100,11 +100,11 @@ def test_v5_schema_is_strict_and_v4_is_untouched() -> None:
     assert versions.SYSTEM_PROMPTS[V5] == SYSTEM_PROMPT and versions.response_format(V5) == response_format()
     assert versions.output_model("resume-draft-v4") is ResumeDraftOutput and versions.output_model(V5) is ResumeDraftOutputV5
     with pytest.raises(KeyError):
-        versions.output_model("resume-draft-v9")
+        versions.output_model("resume-draft-v99")
 
 
 def test_new_generations_default_to_v7() -> None:
-    assert versions.PROMPT_VERSION == service.PROMPT_VERSION == "resume-draft-v8"  # v5's schema, interview-focused instructions
+    assert versions.PROMPT_VERSION == service.PROMPT_VERSION == "resume-draft-v9"  # v5's schema, interview-focused instructions
     assert PROMPT_VERSION == "resume-draft-v4"  # v4's module keeps its own version for its drafts
 
 

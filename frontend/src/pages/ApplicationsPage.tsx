@@ -6,7 +6,7 @@ import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading, PostingLink, StatusBadge, saveBlob, statusLabel } from "../components/ui";
 import { addDays, formatDate, today } from "../dates";
 import { STATUSES, type Application, type ApplicationFilters, type ApplicationStatus, type ResumePreparation } from "../types";
-import { PREP_LABELS, isWorking, startPreparation } from "./resumePreparation";
+import { isWorking, startPreparation, stateLabel } from "./resumePreparation";
 
 const PAGE_SIZE = 20;
 const NO_FILTERS: ApplicationFilters = { status: "", company: "", applied_from: "", applied_to: "" };
@@ -391,19 +391,19 @@ function PrepAction({ id, prep, canPrepare, label, onPrepare }: {
   if (status === "failed") {
     return (
       <span className="prep-status prep-failed">
-        Failed{" "}{canPrepare && <button type="button" className="btn btn-small" onClick={onPrepare}>Retry{sr}</button>}
+        Generation failed{" "}{canPrepare && <button type="button" className="btn btn-small" onClick={onPrepare}>Retry{sr}</button>}
       </span>
     );
   }
   if (status === "needs_attention") {
     return (
       <Link className="btn btn-small prep-status prep-needs_attention" to={workspace}>
-        <span aria-hidden="true">! </span>Needs your attention{sr}
+        <span aria-hidden="true">! </span>Consulting: answer the questions{sr}
       </Link>
     );
   }
-  if (status === "ready") {
-    return <Link className="btn btn-small prep-status prep-ready" to={workspace}>Résumé ready{sr}</Link>;
+  if (status === "ready_to_generate" || status === "ready") {
+    return <Link className={`btn btn-small prep-status prep-${status}`} to={workspace}>{stateLabel(prep)}{sr}</Link>;
   }
-  return <span className={`prep-status prep-${status}`} role="status">{prep?.task === "revise" ? "Updating résumé" : PREP_LABELS[status]}…</span>;
+  return <span className={`prep-status prep-${status}`} role="status">{stateLabel(prep)}…</span>;
 }

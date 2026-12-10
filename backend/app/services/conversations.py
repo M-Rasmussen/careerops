@@ -133,7 +133,8 @@ def prepare(session: Session, application_id: uuid.UUID, content: str | None) ->
         company=job.company, title=job.title, description=job.description, baseline=baseline, profile=profile,
         statements=statements, history=[(m.role, m.content) for m in history],
         current_resume=current_resume(session, application_id), preparation=preparation,
-        preferences=resume_preferences(session))
+        preferences=resume_preferences(session),
+        pending=[(r.get("instruction") or r.get("verbatim") or "")[:500] for r in (prep.requests if prep else None) or []])
     turn = Turn(conversation.id, history[-1].id, history[-1].content, prompt, job.id,
                 assistant_chat.refs(profile, statements), statements, preparation,
                 [p.model_dump(mode="json") for p in profile.projects],
@@ -147,8 +148,8 @@ class Replied:
     messages: list[ConversationMessage]
     proposals: list[ProfileProposal]
     resume_change: dict[str, Any] | None  # a revision request: {verbatim, instruction, checklist, message_id, at}
-    write_resume_now: bool
-    answered_questions: bool  # the applicant answered while résumé preparation waited for them
+    write_resume_now: bool  # the applicant explicitly asked for the résumé to be written / updated now
+    ready_to_generate: bool  # the consultation has what it needs (the résumé waits for Generate)
 
 
 def reply(session: Session, factory: Callable[[], Session], settings: GenerationSettings, application_id: uuid.UUID,
@@ -158,6 +159,7 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
     remember, and returns the conversation. Raises ApplicationNotFoundError, NothingToAnswerError, ai_usage.UsageError
     subclasses, pricing.PricingUnavailableError or ProviderError (the applicant's message stays saved; the cost of a
     failed call is recorded)."""
+    model_id = settings.model_for("assistant", model_id) or model_id  # the configured assistant model, if any
     if settings.find(model_id) is None:
         raise ai_usage.ModelNotAllowedError("This model isn't one of the configured generation models.")
     turn = prepare(session, application_id, content)
@@ -189,5 +191,5 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
         change = {"verbatim": turn.message, "instruction": output.resume_change.instruction.strip(),
                   "checklist": [i.model_dump() for i in output.resume_change.checklist],
                   "message_id": str(turn.answering), "at": datetime.now(UTC).isoformat()}
-    return Replied(messages(session, conversation), proposals, change,
-                   output.write_resume_now and answered, answered and turn.preparation == "needs_attention")
+    return Replied(messages(session, conversation), proposals, change, output.write_resume_now and answered,
+                   answered and output.ready_to_generate and turn.preparation == "needs_attention")

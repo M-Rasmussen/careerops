@@ -24,8 +24,9 @@ const STATUS_LABELS: Record<DocumentDraftSummary["status"], string> = {
  * recorded when it was generated (this application's applicant information at the time, never My Profile), the
  * model's original output and the editable version. A draft is not a document: nothing here saves it to Documents or
  * selects it for the application. */
-export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated, currentDraftId }: {
+export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated, currentDraftId, onSaved }: {
   applicationId: string; preparing: boolean; onDocumentCreated?: () => void;
+  onSaved?: () => void; // a saved manual edit: the workspace preview and page count follow it (no AI call)
   currentDraftId?: string | null; // the résumé workspace's current revision: shown first
 }) {
   const data = useData();
@@ -70,7 +71,7 @@ export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated
               </label>
             )}
             {current && <DraftView key={current.id} applicationId={applicationId} preparing={preparing} summary={current}
-              onChanged={drafts.reload} onDocumentCreated={onDocumentCreated} />}
+              onChanged={() => { drafts.reload(); onSaved?.(); }} onDocumentCreated={onDocumentCreated} />}
           </>
         )}
     </section>

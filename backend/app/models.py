@@ -1274,7 +1274,7 @@ class ConversationMessage(Base):
     )
 
 
-PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready", "failed")
+PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready_to_generate", "ready", "failed")
 PREPARATION_TASKS = ("prepare", "generate", "revise")
 
 

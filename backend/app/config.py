@@ -132,6 +132,8 @@ class GenerationSettings:
     timeout_seconds: int = 300  # per connect / socket read
     require_zdr: bool = False  # OpenRouter: route only to zero-data-retention endpoints
     reasoning_effort: str = ""  # "" = cap reasoning at half the output limit; else OpenRouter reasoning.effort
+    writer_model: str | None = None  # résumé generation, revision and page fitting (GENERATION_WRITER_MODEL)
+    assistant_model: str | None = None  # consultation questions and the conversation (GENERATION_ASSISTANT_MODEL)
 
     @property
     def cloud_configured(self) -> bool:
@@ -140,6 +142,12 @@ class GenerationSettings:
     def find(self, model_id: str) -> GenerationModel | None:
         """Only allowlisted models; anything else (including arbitrary ids from a client) is None."""
         return next((m for m in self.models if m.id == model_id), None)
+
+    def model_for(self, task: str, requested: str | None = None) -> str | None:
+        """The model a task uses: the configured writer/assistant model when set, else the requested one, else the
+        default. Configured task models take precedence over a client's choice."""
+        configured = self.writer_model if task == "writer" else self.assistant_model if task == "assistant" else None
+        return configured or requested or self.default_model or (self.models[0].id if self.models else None)
 
 
 def _effort(raw: str) -> str:
@@ -188,6 +196,11 @@ def get_generation_settings() -> GenerationSettings:
         raise RuntimeError("GENERATION_DEFAULT_MODEL must be one of GENERATION_MODELS")
     if default is None:  # a local model may be the implicit default; a paid one never is
         default = next((m.id for m in models if m.local), None)
+    tasks = {}
+    for name in ("GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL"):
+        tasks[name] = os.environ.get(name, "").strip() or None
+        if tasks[name] and all(m.id != tasks[name] for m in models):
+            raise RuntimeError(f"{name} must be one of GENERATION_MODELS")
     return GenerationSettings(
         models=models,
         default_model=default,
@@ -199,6 +212,8 @@ def get_generation_settings() -> GenerationSettings:
         timeout_seconds=_int_env("GENERATION_TIMEOUT_SECONDS", 300),
         require_zdr=_bool_env("OPENROUTER_REQUIRE_ZDR", False),
         reasoning_effort=_effort(os.environ.get("GENERATION_REASONING_EFFORT", "")),
+        writer_model=tasks["GENERATION_WRITER_MODEL"],
+        assistant_model=tasks["GENERATION_ASSISTANT_MODEL"],
     )
 
 

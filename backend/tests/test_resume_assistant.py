@@ -43,7 +43,7 @@ def learned(client: TestClient, app_id: str) -> list[dict]:
     return ok(client.get(url(app_id)))["learned"]
 
 
-def test_preparation_asks_once_then_generates_after_the_answer(
+def test_consultation_asks_together_converses_and_generates_one_resume_only_when_asked(
         client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     fill_profile(client)
     app_id = new_draft(client, "Example Robotics")
@@ -51,22 +51,29 @@ def test_preparation_asks_once_then_generates_after_the_answer(
     first = ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     assert first["status"] == "queued"
     assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)["status"] == "queued"  # no duplicate
-    provider = model(questions("At Fictional Analytics, how many APIs did you maintain?", "Same?", "Third?"),
-                     answer("Thanks, writing it now."), reply(V5))
+    provider = model(questions("At Fictional Analytics, how many APIs did you maintain?", "Which team?", "Third?", "Fourth?"),
+                     answer("Thanks. Which client was that for?"), answer("Great, I have what I need.", ready=True),
+                     reply(V5))
     assert work(factory, provider)
     conversation = ok(client.get(url(app_id)))
-    assert conversation["preparation"]["status"] == "needs_attention"
+    assert conversation["preparation"]["status"] == "needs_attention"  # consulting
     note = conversation["messages"][-1]["content"]
-    assert "how many APIs" in note and "Third?" not in note  # at most two questions
-    # The answer is remembered and preparation continues by itself.
+    assert "how many APIs" in note and "Third?" in note and "Fourth?" not in note  # up to three, asked together
+    # Several messages: knowledge is gathered, nothing is written in between.
     ok(send(client, app_id, "I maintained 12 APIs at Fictional Analytics."))
-    assert ok(client.get(prep_url(app_id)))["status"] == "queued"
+    assert ok(client.get(prep_url(app_id)))["status"] == "needs_attention" and not work(factory, provider)
+    ok(send(client, app_id, "For the logistics client."))
+    assert ok(client.get(prep_url(app_id)))["status"] == "ready_to_generate" and not work(factory, provider)
+    assert db_session.scalar(select(DocumentDraft).where(DocumentDraft.application_id == uuid.UUID(app_id))) is None
+    # Generate: one initial résumé.
+    assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)["status"] == "queued"
     assert work(factory, provider) and not work(factory, provider)
     done = ok(client.get(prep_url(app_id)))
     assert done["status"] == "ready" and done["draft_id"]
     draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
-    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v8"
-    assert len(provider.calls) == 3  # one question call, one reply, one generation: never asked twice
+    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v9"
+    assert draft.verification["page"] == {"pages": 1, "attempted": False, "corrected": False, "fits": True}
+    assert len(provider.calls) == 4  # one question call, two replies, one generation
 
 
 def test_preparation_generates_at_once_without_questions_and_skip_writes_now(
@@ -206,14 +213,17 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     work(factory, provider)
     first = ok(client.get(prep_url(app_id)))["draft_id"]
     chat = ok(send(client, app_id, "Can you mention documentation in the first bullet?"))
-    assert chat["preparation"]["status"] == "queued" and chat["preparation"]["task"] == "revise"
+    assert chat["preparation"]["status"] == "ready" and chat["preparation"]["pending_requests"] == 1  # pending only
+    assert chat["preparation"]["requests"][0]["instruction"] == "Mention documentation in the first bullet"
     sent = json.loads(provider.calls[2][0]["content"].split("Context (JSON):\n", 1)[1])
     assert sent["current_resume"]["experience"][0]["groups"][0]["bullets"] == ["Maintained Python APIs"]
+    assert not work(factory, provider)  # the conversation never starts a revision by itself
+    assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)["task"] == "revise"
     work(factory, provider)
     second = ok(client.get(prep_url(app_id)))
     assert second["status"] == "ready" and second["draft_id"] != first
     draft = db_session.get(DocumentDraft, uuid.UUID(second["draft_id"]))
-    assert draft.prompt_version == "resume-revise-v2" and str(draft.revision_of) == first
+    assert draft.prompt_version == "resume-revise-v3" and str(draft.revision_of) == first
     assert draft.instruction == "Mention documentation in the first bullet"
     revision_input = json.loads(provider.calls[3][1]["content"])
     # The writer gets the applicant's exact words (and the assistant's checklist).

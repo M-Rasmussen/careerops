@@ -1,8 +1,11 @@
-"""The AI prepares an application's résumé in the background (Stages 3-4): the applicant chooses the application; the
-AI asks at most two questions once (only when an answer would materially strengthen the résumé), then generates it
-with the existing pipeline (resume-draft-v7), and revises it on request (resume-revise-v1) as a new draft written
-against the current My Profile. Every model call goes through `ai_usage.metered_completion` (allowlisted model, cost
-cap, monthly budget, ledger).
+"""The AI prepares an application's résumé in the background. Prepare consults first: the assistant model (Haiku)
+asks up to three material questions together, once, only when the answers would materially strengthen the résumé;
+then the conversation continues until it has what it needs (ready_to_generate) or the applicant skips; the résumé is
+written only on Generate (or an explicit "write it now"), by the writer model (Sonnet; GENERATION_WRITER_MODEL).
+Without questions it's written at once. After that, change requests from the conversation wait as pending changes
+and are applied together in one revision when the applicant asks. Every generated résumé is rendered and its pages
+counted; one over a page gets one shortening attempt (see MAX_WRITER_CALLS for the bounded retry policy). Every model
+call goes through `ai_usage.metered_completion` (allowlisted model, cost cap, monthly budget, ledger).
 
 A durable queue in `resume_preparations` (one row per application): `request` queues work (never twice at once),
 `run_next` claims the oldest queued row (SKIP LOCKED) for this API process, and rows claimed by a process that is gone
@@ -23,13 +26,14 @@ from app.agent import pricing, resume_questions
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent import resume_versions as versions
 from app.agent import revision_check
-from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, PROMPT_VERSION_REVISE_V2, GeneratedResumeV5, authored_by_applicant
+from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, PROMPT_VERSION_REVISE_V3, GeneratedResumeV5, authored_by_applicant
 from app.agent.revision_check import ChecklistItem
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_revision import remap
 from app.config import GenerationSettings
 from app.models import Application, ApplicationStatus, DocumentDraft, ResumePreparation
-from app.services import ai_usage, conversations, document_drafts, profile_evidence, profile_statements, resume_baseline
+from app.services import (ai_usage, conversations, document_drafts, profile_evidence, profile_statements,
+                          resume_baseline, resume_documents)
 from app.services.applicant_profile import resume_preferences
 from app.services.resume_generation import GenerationInputError
 
@@ -80,11 +84,13 @@ def view(session: Session, application_id: uuid.UUID) -> dict[str, Any]:
 
 
 def request(session: Session, settings: GenerationSettings, application_id: uuid.UUID, *, task: str = "prepare",
-            model_id: str | None = None, change: dict[str, Any] | None = None) -> ResumePreparation:
+            model_id: str | None = None, change: dict[str, Any] | None = None, start: bool = True) -> ResumePreparation:
     """Queues `task` for the application unless work is already queued or running (then that row is returned: no
     duplicate). A change request (`change`: {verbatim, instruction, checklist, ...}) is always recorded first, in
-    order: a running revision leaves it for the next one, so it's never lost. A revision without a résumé yet becomes a
-    generation (which applies the waiting requests)."""
+    order, with an id: a running revision leaves it for the next one, so it's never lost. `start=False` only records it
+    (a pending change: the conversation never starts a revision by itself); the applicant starts the work (Generate,
+    or telling the assistant to apply the changes now), and then every pending change is applied in one revision. A
+    revision without a résumé yet becomes a generation (which applies the waiting requests)."""
     app_status = session.scalar(select(Application.status).where(Application.id == application_id)
                                 .with_for_update(of=Application))
     if app_status is None:
@@ -100,7 +106,15 @@ def request(session: Session, settings: GenerationSettings, application_id: uuid
                                  model_id=model, requests=[])
         session.add(prep)
     if change:
+        change = {"id": str(uuid.uuid4()), **change}
         prep.requests = [*(prep.requests or []), change]  # a new list: JSONB changes are tracked by assignment
+    if not start:  # recorded only: pending until the applicant asks for the update
+        if prep.status == "new":  # no preparation yet: the requests wait for the first résumé
+            prep.status, prep.task, prep.instruction = "ready_to_generate", "generate", None
+        session.commit()
+        return prep
+    if prep.status == "preparing" and prep.requests:  # asked to apply now while a revision runs: the next one follows
+        prep.requests = [{**r, "apply": True} for r in prep.requests]
     if prep.status in ("queued", "preparing"):
         if prep.status == "queued" and prep.requests:
             prep.instruction = describe(prep.requests)
@@ -118,6 +132,40 @@ def request(session: Session, settings: GenerationSettings, application_id: uuid
     prep.updated_at = datetime.now(UTC)
     session.commit()
     return prep
+
+
+def remove_request(session: Session, application_id: uuid.UUID, request_id: str) -> ResumePreparation:
+    """Removes one pending change request. Refused (409) for one a running revision is already applying; a queued
+    revision left with no requests is cancelled (the current résumé stays)."""
+    prep = session.get(ResumePreparation, application_id, with_for_update=True)
+    target = next((r for r in (prep.requests or []) if r.get("id") == request_id), None) if prep else None
+    if prep is None or target is None:
+        raise PreparationError("That change request isn't pending.", 404)
+    if prep.status == "preparing" and prep.claimed_at is not None and _at(target) <= prep.claimed_at:
+        raise PreparationError("That change is being applied now. Remove it from the new revision if you don't want it.")
+    prep.requests = [r for r in prep.requests if r.get("id") != request_id]
+    if prep.status == "queued" and prep.task == "revise":
+        if prep.requests:
+            prep.instruction = describe(prep.requests)
+        else:
+            prep.status = "ready"
+    session.commit()
+    return prep
+
+
+def _at(change: dict[str, Any]) -> datetime:
+    try:
+        return datetime.fromisoformat(change["at"])
+    except (KeyError, TypeError, ValueError):
+        return datetime.min.replace(tzinfo=UTC)
+
+
+def mark_ready_to_generate(session: Session, application_id: uuid.UUID) -> None:
+    """The consultation has what it needs: the résumé waits for the applicant's Generate (nothing is written now)."""
+    prep = session.get(ResumePreparation, application_id, with_for_update=True)
+    if prep is not None and prep.status == "needs_attention":
+        prep.status = "ready_to_generate"
+        session.commit()
 
 
 def describe(requests: list[dict[str, Any]]) -> str:
@@ -228,8 +276,11 @@ def _finish(factory: Callable[[], Session], item: Claimed, *, note: str | None =
             setattr(prep, name, value)
         prep.runner = prep.claimed_at = None
         if consumed:
-            prep.requests = list(prep.requests or [])[len(item.requests):]
-        if prep.requests and prep.status == "ready":  # more requests arrived while this one ran: next revision
+            claimed = {r.get("id") for r in item.requests}
+            prep.requests = [r for r in prep.requests or [] if r.get("id") not in claimed] if None not in claimed else \
+                list(prep.requests or [])[len(item.requests):]
+        if prep.status == "ready" and any(r.get("apply") for r in prep.requests or []):
+            # the applicant asked for these to be applied now while this revision ran: the next revision follows
             prep.status, prep.task, prep.attempts = "queued", "revise", 0
             prep.instruction = describe(prep.requests)
             from app.services.worker import RESUME_WAKE  # the worker module imports this one
@@ -256,11 +307,31 @@ def ask(factory: Callable[[], Session], settings: GenerationSettings, item: Clai
             replace(evidence, baseline=baseline), job.company, job.title, job.description,
             _recent(session, item.application_id, 20))
         job_id = job.id
-    result = ai_usage.metered_completion(factory, settings, item.model_id, messages, kind="resume_questions",
+    result = ai_usage.metered_completion(factory, settings, settings.model_for("assistant", item.model_id), messages,
+                                         kind="resume_questions",
                                          response_format=resume_questions.response_format(), operation_id=uuid.uuid4(),
                                          job_id=job_id, catalog=catalog, provider=provider,
                                          validate=resume_questions.QuestionsOutput.model_validate)
     return resume_questions.clean(result.data)
+
+
+# The bounded retry policy of one preparation step (each is one writer call, all within MAX_WRITER_CALLS):
+#   a model failure (cut off / unreadable): the same write once more;
+#   a requested change not found afterwards: one corrected attempt;
+#   a rendered PDF over one page: one shortening attempt.
+# Nothing else calls the writer, and a step never re-queues itself (only the applicant starts the next one).
+MAX_WRITER_CALLS = 4
+
+
+@dataclass
+class Budget:
+    left: int = MAX_WRITER_CALLS
+
+    def take(self) -> bool:
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        return True
 
 
 def process(factory: Callable[[], Session], settings: GenerationSettings, item: Claimed, *,
@@ -270,54 +341,98 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
         if questions:
             lines = "\n".join(f"- {q}" for q in questions)
             _finish(factory, item, status="needs_attention", questions_asked=True,
-                    note=f"Before I write your résumé, {'a quick question' if len(questions) == 1 else 'two quick questions'} "
-                         f"about your experience:\n{lines}\n\nAnswer here, or choose Skip and I'll write it with what I "
-                         "already know.")
+                    note=f"Before I write your résumé, {'a quick question' if len(questions) == 1 else 'a few quick questions'} "
+                         f"about your experience:\n{lines}\n\nAnswer here (in one message or several), or choose Skip and "
+                         "I'll write it with what I already know.")
             return
     requests = list(item.requests)
+    budget = Budget()
     with factory() as session:
         base = session.get(DocumentDraft, item.draft_id) if item.task == "revise" and item.draft_id else None
         revising = base is not None and base.status == "ready" and base.content is not None and bool(requests)
         before = _resume(base) if revising else None
-    draft_id, attempt = _write(factory, settings, item, requests, base if revising else None, provider, catalog)
+    draft_id, _ = _write(factory, settings, item, requests, base if revising else None, provider, catalog, budget=budget)
     if draft_id is None:
         return
     # Verify the requested changes; one corrected attempt when some weren't made.
     items = [ChecklistItem.model_validate(c) for r in requests for c in r.get("checklist", [])]
-    with factory() as session:
-        after = _resume(session.get(DocumentDraft, draft_id))
+    after = _load(factory, draft_id)
     results = revision_check.verify(after, items) if after and items else []
-    missed = [x for x in results if x["status"] == "not_applied"]
     retried = False
-    if missed:
-        with factory() as session:
-            first = session.get(DocumentDraft, draft_id)
-        retry_id, _ = _write(factory, settings, item, requests, first, provider, catalog, missed=missed, quiet=True)
+    if any(x["status"] == "not_applied" for x in results) and budget.left:
+        first = _draft(factory, draft_id)
+        retry_id, _ = _write(factory, settings, item, requests, first, provider, catalog, budget=budget, quiet=True,
+                             missed=[x for x in results if x["status"] == "not_applied"], attempts=1,
+                             parent=first.revision_of)
         if retry_id is not None:
             retried = True
-            with factory() as session:
-                document_drafts.discard(session, item.application_id, draft_id)  # superseded by the corrected attempt
-                after = _resume(session.get(DocumentDraft, retry_id))
-            draft_id = retry_id
+            _discard(factory, item.application_id, draft_id)  # superseded by the corrected attempt
+            draft_id, after = retry_id, _load(factory, retry_id)
             results = revision_check.verify(after, items) if after else results
+    # One page, measured on the PDF the download would produce; one shortening attempt when it runs over.
+    page = {"pages": _pages(factory, item.application_id, draft_id), "attempted": False, "corrected": False}
+    if page["pages"] > 1 and budget.left:
+        page["attempted"] = True
+        over = _draft(factory, draft_id)
+        fit_id, _ = _write(factory, settings, item, requests, over, provider, catalog, budget=budget, quiet=True,
+                           fit={"pages": page["pages"]}, attempts=1, parent=over.revision_of)
+        if fit_id is not None:
+            fitted = _load(factory, fit_id)
+            fit_results = revision_check.verify(fitted, items) if fitted and items else []
+            fit_pages = _pages(factory, item.application_id, fit_id)
+            applied = sum(x["status"] == "applied" for x in results)
+            if fit_pages < page["pages"] and sum(x["status"] == "applied" for x in fit_results) >= applied:
+                _discard(factory, item.application_id, draft_id)
+                draft_id, after, results = fit_id, fitted, fit_results or results
+                page |= {"pages": fit_pages, "corrected": True}
+            else:  # the shorter version lost a requested change or wasn't shorter: keep the first
+                _discard(factory, item.application_id, fit_id)
+    page["fits"] = page["pages"] == 1
     kept = revision_check.kept(before, after, items) if before and after and items else None
     verification = {"checked_at": datetime.now(UTC).isoformat(), "requests": results, "unrelated_kept": kept,
-                    "retried": retried}
+                    "retried": retried, "page": page, "writer_calls": MAX_WRITER_CALLS - budget.left}
     with factory() as session, session.begin():
         row = session.get(DocumentDraft, draft_id, with_for_update=True)
         if row is not None:
             row.verification = verification
-    not_done = [x for x in results if x["status"] == "not_applied"]
+    not_done = [x for x in results if x["status"] in ("not_applied", "partial")]
     done = describe(requests) if requests else ""
     if not requests:
-        note = "Your résumé is ready. Tell me anything you'd like changed, or download it."
+        note = "Your résumé is ready."
     else:
         note = f"I've updated your résumé: {done}." if revising else f"Your résumé is ready, with your requests: {done}."
         if not_done:
             note += "\n\nI couldn't confirm these changes, so please check them:\n" + "\n".join(
                 f"- {x['action']} {x['new'] or x['old']}" + (f" ({x['where']})" if x["where"] else "") for x in not_done)
-        note += "\nThe preview shows the new version; earlier versions stay in the history."
+    if not page["fits"]:
+        note += (f"\n\nIt still runs to {page['pages']} pages{' after one shortening attempt' if page['attempted'] else ''}, "
+                 "so the one-page check failed. Ask me to shorten it, or edit it below.")
+    elif page["corrected"]:
+        note += "\n\nThe first version ran over one page, so I shortened it to fit."
+    note += "\n\nTell me anything you'd like changed: I'll collect your changes until you choose Generate updated résumé."
     _finish(factory, item, status="ready", draft_id=draft_id, questions_asked=True, note=note, consumed=True)
+
+
+def _draft(factory: Callable[[], Session], draft_id: uuid.UUID) -> DocumentDraft:
+    with factory() as session:
+        draft = session.get(DocumentDraft, draft_id)
+        session.expunge(draft)
+        return draft
+
+
+def _load(factory: Callable[[], Session], draft_id: uuid.UUID) -> GeneratedResumeV5 | None:
+    with factory() as session:
+        return _resume(session.get(DocumentDraft, draft_id))
+
+
+def _discard(factory: Callable[[], Session], application_id: uuid.UUID, draft_id: uuid.UUID) -> None:
+    with factory() as session:
+        document_drafts.discard(session, application_id, draft_id)
+
+
+def _pages(factory: Callable[[], Session], application_id: uuid.UUID, draft_id: uuid.UUID) -> int:
+    with factory() as session:
+        return resume_documents.estimate_pages(session, application_id, draft_id).pages
 
 
 def _resume(draft: DocumentDraft | None) -> GeneratedResumeV5 | None:
@@ -330,16 +445,26 @@ def _resume(draft: DocumentDraft | None) -> GeneratedResumeV5 | None:
     return versions.assemble(evidence, content, original, draft.prompt_version)  # type: ignore[return-value]
 
 
+RETRYABLE = ("invalid_response", "truncated")
+
+
 def _write(factory: Callable[[], Session], settings: GenerationSettings, item: Claimed, requests: list[dict[str, Any]],
            base: DocumentDraft | None, provider: ModelProvider | None, catalog: pricing.PriceCatalog | None, *,
-           missed: list[dict[str, Any]] | None = None, quiet: bool = False) -> tuple[uuid.UUID | None, str]:
+           budget: Budget, missed: list[dict[str, Any]] | None = None, fit: dict[str, int] | None = None,
+           quiet: bool = False, attempts: int = 2, parent: uuid.UUID | None | bool = False) -> tuple[uuid.UUID | None, str]:
     """One generation (base None) or revision of `base`, with the requests. Returns the ready draft's id, or None after
-    recording the failure (unless `quiet`: a failed corrected attempt keeps the first result). An answer that was cut
-    off or didn't match the schema is tried once more (a new draft; the failed one stays as a record)."""
-    for attempt in range(2):
+    recording the failure (unless `quiet`: a failed corrective attempt keeps the first result). An answer that was cut
+    off or didn't match the schema is tried again within `attempts` and the step's writer budget (a new draft; the
+    failed one stays as a record). `parent`: the revision_of to record when it isn't `base` (a corrective attempt
+    belongs where the draft it corrects belongs)."""
+    draft_id, prompt_version, error = None, "", None
+    for attempt in range(attempts):
+        if not budget.take():
+            error = error or "The résumé couldn't be generated within this step's limit of model calls."
+            break
         draft_id, prompt_version, error_type, error = _attempt(factory, settings, item, requests, base, provider,
-                                                               catalog, missed)
-        if draft_id is not None or error_type not in RETRYABLE or attempt:
+                                                               catalog, missed, fit, parent)
+        if draft_id is not None or error_type not in RETRYABLE:
             break
     if draft_id is None:
         if not quiet:
@@ -348,17 +473,16 @@ def _write(factory: Callable[[], Session], settings: GenerationSettings, item: C
     return draft_id, prompt_version
 
 
-RETRYABLE = ("invalid_response", "truncated")
-
-
 def _attempt(factory: Callable[[], Session], settings: GenerationSettings, item: Claimed, requests: list[dict[str, Any]],
              base: DocumentDraft | None, provider: ModelProvider | None, catalog: pricing.PriceCatalog | None,
-             missed: list[dict[str, Any]] | None) -> tuple[uuid.UUID | None, str, str | None, str | None]:
+             missed: list[dict[str, Any]] | None, fit: dict[str, int] | None,
+             parent: uuid.UUID | None | bool) -> tuple[uuid.UUID | None, str, str | None, str | None]:
+    writer = settings.model_for("writer", item.model_id)
     with factory() as session:
         started = document_drafts.start(
-            session, settings, item.application_id, item.model_id, uuid.uuid4(),
-            prompt_version=PROMPT_VERSION_REVISE_V2 if base is not None else None,
-            revision_of=base.id if base is not None else None,
+            session, settings, item.application_id, writer, uuid.uuid4(),
+            prompt_version=PROMPT_VERSION_REVISE_V3 if base is not None else None,
+            revision_of=(parent if parent is not False else base.id) if base is not None else None,
             instruction=describe(requests) if requests else None,
             stated=tuple(r["verbatim"] for r in requests))
         revision: dict[str, Any] = {"requests": requests}
@@ -370,8 +494,10 @@ def _attempt(factory: Callable[[], Session], settings: GenerationSettings, item:
                 "conversation": [{"role": r, "content": c} for r, c in _recent(session, item.application_id)]}
         if missed:
             revision["not_yet_applied"] = [{k: x[k] for k in ("action", "where", "old", "new")} for x in missed]
+        if fit:
+            revision["fit_to_page"] = fit
         draft_id, prompt_version = started.draft.id, started.draft.prompt_version
-    document_drafts.run(factory, settings, draft_id, item.model_id, started.evidence, started.job, catalog=catalog,
+    document_drafts.run(factory, settings, draft_id, writer, started.evidence, started.job, catalog=catalog,
                         provider=provider, prompt_version=prompt_version, revision=revision)
     with factory() as session:
         draft = session.get(DocumentDraft, draft_id)
@@ -385,8 +511,10 @@ def _attempt(factory: Callable[[], Session], settings: GenerationSettings, item:
 def read(prep: ResumePreparation | None, application_id: uuid.UUID) -> dict[str, Any]:
     if prep is None:
         return {"application_id": application_id, "status": "not_started", "task": None, "draft_id": None,
-                "error": None, "instruction": None, "updated_at": None, "pending_requests": 0}
+                "error": None, "instruction": None, "updated_at": None, "pending_requests": 0, "requests": []}
     return {"application_id": prep.application_id, "status": prep.status, "task": prep.task, "draft_id": prep.draft_id,
             "error": prep.error, "instruction": prep.instruction, "updated_at": prep.updated_at,
-            "pending_requests": len(prep.requests or [])}
+            "pending_requests": len(prep.requests or []),
+            "requests": [{"id": r.get("id"), "instruction": (r.get("instruction") or r.get("verbatim") or "")[:500],
+                          "at": r.get("at")} for r in prep.requests or []]}
 

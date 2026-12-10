@@ -78,22 +78,24 @@ def test_a_request_during_a_revision_is_kept_and_applied_next(
     assert item is not None and len(item.requests) == 1
     with factory() as session:  # the applicant asks for more while the first revision runs
         prep = resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
-                                          change=change("Mention flows in the summary."))
+                                          change=change("Mention flows in the summary."), start=False)
         assert prep.status == "preparing" and len(prep.requests) == 2
     resume_preparation.process(factory, SETTINGS, item, provider=provider, catalog=FakeCatalog())
     with factory() as session:
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
-        assert prep.status == "queued" and prep.task == "revise"  # the second request waits for the next revision
+        assert prep.status == "ready"  # the second request waits as a pending change: never applied by itself
         assert [r["verbatim"] for r in prep.requests] == ["Mention flows in the summary."]
         first = session.get(DocumentDraft, prep.draft_id)
         assert first.verification["requests"][0]["status"] == "applied"
         assert first.verification["unrelated_kept"] == {"unchanged": 2, "of": 2}  # Bank + project bullets untouched
+    assert not work(factory, provider)  # nothing queued until the applicant asks
+    assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)["task"] == "revise"
     assert work(factory, provider)
     with factory() as session:
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
         assert prep.status == "ready" and prep.requests == []
         last = session.get(DocumentDraft, prep.draft_id)
-        assert last.prompt_version == "resume-revise-v2" and last.revision_of == first.id
+        assert last.prompt_version == "resume-revise-v3" and last.revision_of == first.id
     sent = json.loads(provider.calls[-1][1]["content"])
     assert [r["verbatim"] for r in sent["requests"]] == ["Mention flows in the summary."]
 
@@ -129,8 +131,9 @@ def test_a_change_not_made_is_retried_once_and_reported(
         drafts = session.scalars(select(DocumentDraft).where(DocumentDraft.application_id == uuid.UUID(app_id))
                                  .order_by(DocumentDraft.created_at)).all()
         final = session.get(DocumentDraft, prep.draft_id)
-        attempt = session.get(DocumentDraft, final.revision_of)  # the first attempt, superseded by the corrected one
+        attempt = next(d for d in drafts if d.status == "discarded")  # the first attempt, superseded by the corrected one
         assert sorted(d.status for d in drafts) == ["discarded", "ready", "ready"] and attempt.status == "discarded"
+        assert final.revision_of == attempt.revision_of != None  # both revise the résumé the change was for  # noqa: E711
         assert final.verification["retried"] is True
         assert final.verification["requests"][0]["status"] == "not_applied"
         assert prep.requests == []  # handled (and reported), not repeated forever
@@ -205,7 +208,7 @@ def test_standing_preferences_are_kept_and_sent(client: TestClient, factory: Cal
     app_id, provider = ready(client, factory, model)
     sent = json.loads(provider.calls[-1][1]["content"])
     assert sent["standing_preferences"].startswith("Never use the word") and list(sent)[0] == "standing_preferences"
-    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_V8
+    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_V9
 
 
 def test_the_chat_passes_the_applicants_words_and_checklist(
@@ -216,8 +219,20 @@ def test_the_chat_passes_the_applicants_words_and_checklist(
     ok(send(client, app_id, "jira wasn't really mine at telecom, take it out"))
     with factory() as session:
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
-        assert prep.status == "queued" and prep.requests[0]["verbatim"] == "jira wasn't really mine at telecom, take it out"
-        assert prep.requests[0]["checklist"] == [item] and prep.instruction == "Remove Jira from the Telecom work"
+        assert prep.status == "ready" and prep.requests[0]["verbatim"] == "jira wasn't really mine at telecom, take it out"
+        assert prep.requests[0]["checklist"] == [item] and prep.requests[0]["instruction"] == "Remove Jira from the Telecom work"
+        assert prep.requests[0]["id"]  # every request has an id (removable)
+
+
+def test_v9_edits_v8_instead_of_appending_to_it() -> None:
+    p = v5.SYSTEM_PROMPT_V9
+    assert "experienced software engineering hiring manager" in p and "Never stitch unrelated accomplishments" in p
+    assert "Kinds of experience" in p and "review it as the hiring manager" in p
+    assert "Before you answer, decide briefly" not in p  # replaced, not repeated
+    assert len(p) < len(v5.SYSTEM_PROMPT_V8) * 1.15  # one set of standards, not a second prompt on top
+    for limit in ("Hard limits", "Never strengthen the applicant's part", "withdrawn_statements"):
+        assert limit in p
+    assert v5.SYSTEM_PROMPT_REVISE_V3.startswith(p) and "fit_to_page" in v5.SYSTEM_PROMPT_REVISE_V3
 
 
 def test_the_prompts_are_consolidated() -> None:
@@ -227,3 +242,57 @@ def test_the_prompts_are_consolidated() -> None:
     assert p.index("1. Factual accuracy") < p.index("2. The applicant's requests") < p.index("3. One page")
     assert v5.SYSTEM_PROMPT_REVISE_V2.startswith(p)  # one set of writing standards for generation and revision
     assert "Never ask the applicant" in p
+
+
+def test_apply_now_during_a_revision_queues_the_next_one(
+        client: TestClient, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
+    app_id, provider = ready(client, factory, model, reply(FIRST), reply(FIRST))
+    with factory() as session:
+        resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
+                                   change=change("Shorten the summary."))
+    item = resume_preparation.claim(factory)
+    with factory() as session:  # "apply this now" while the first revision runs
+        resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
+                                   change=change("Mention flows."))
+    resume_preparation.process(factory, SETTINGS, item, provider=provider, catalog=FakeCatalog())
+    prep = ok(client.get(prep_url(app_id)))
+    assert prep["status"] == "queued" and [r["instruction"] for r in prep["requests"]] == ["Mention flows."]
+
+
+def test_a_pending_change_can_be_removed(client: TestClient, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
+    app_id, provider = ready(client, factory, model)
+    with factory() as session:
+        for text in ("Shorten the summary.", "Mention flows."):
+            resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
+                                       change=change(text), start=False)
+    pending = ok(client.get(prep_url(app_id)))["requests"]
+    left = ok(client.delete(f"{prep_url(app_id)}/requests/{pending[0]['id']}"))
+    assert [r["instruction"] for r in left["requests"]] == ["Mention flows."] and left["status"] == "ready"
+    assert client.delete(f"{prep_url(app_id)}/requests/{pending[0]['id']}").status_code == 404
+    # A queued revision whose only change is removed is cancelled; the résumé stays.
+    ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)
+    gone = ok(client.delete(f"{prep_url(app_id)}/requests/{pending[1]['id']}"))
+    assert gone["status"] == "ready" and gone["draft_id"] and not work(factory, provider)
+    # While a revision runs, the change it's applying can't be removed.
+    with factory() as session:
+        resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
+                                   change=change("Shorten it."))
+    resume_preparation.claim(factory)
+    running = ok(client.get(prep_url(app_id)))["requests"][0]["id"]
+    assert client.delete(f"{prep_url(app_id)}/requests/{running}").status_code == 409
+
+
+def test_verification_reads_wording_by_stem_and_reports_partial_matches() -> None:
+    from tests.test_resume_v5 import E
+    out = v5.ResumeDraftOutputV5.model_validate({
+        "summary": [], "projects": [], "education": [], "omitted": [], "gaps": [],
+        "experience": [{"ref": "X2", "bullets": [b("Created test plans for QA engineers and built Spring Boot REST APIs", "X2.3")]}],
+        "skill_groups": [{"category": "Backend", "skills": ["Spring Boot"]}]})
+    resume = v5.assemble(E, out, None, "resume-draft-v9")
+    where = resume.experience[0].groups[0].heading
+    items = [ChecklistItem(action="add", where=where, old="", new="Include my experience writing test plans"),
+             ChecklistItem(action="add", where=where, old="", new="Test plan writing and collaboration with testers"),
+             ChecklistItem(action="add", where=where, old="", new="Kubernetes cluster upgrades"),
+             ChecklistItem(action="edit", where=where, old="", new="Name Spring Boot directly in the bullets"),
+             ChecklistItem(action="edit", where="summary", old="", new="Make it warmer")]
+    assert [x["status"] for x in verify(resume, items)] == ["applied", "partial", "not_applied", "applied", "unverified"]

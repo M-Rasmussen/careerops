@@ -406,6 +406,38 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
   models get identical inputs; one JSON line per case, flushed; hard exit). Case files name real applications: keep
   them outside the repository.
 
+**Résumé consultation, pending changes and one-page enforcement** (migration 0036):
+- **Models by task:** `GENERATION_WRITER_MODEL` (generation, revision, page fitting) and `GENERATION_ASSISTANT_MODEL`
+  (consultation questions, conversation), each one of `GENERATION_MODELS`; `GenerationSettings.model_for(task,
+  requested)` = the configured task model, else the request's, else the default. `GET /api/ai/generation` returns both;
+  the UI uses them (no model picker for the conversation when set). compose.yaml passes them and
+  `GENERATION_REASONING_EFFORT`.
+- **Consultation:** Prepare runs `resume-questions-v3` (assistant model; up to three material factual questions,
+  asked together, once; never about emphasis/tailoring; missing qualifications never block). Questions →
+  `needs_attention` (UI "Consulting"); the conversation continues (`assistant-chat-v5`: `ready_to_generate` when it has
+  what it needs → status `ready_to_generate`, "Generate résumé"). No questions → written at once. Answers never start a
+  generation; only Generate / Skip or an explicit "write it now" (`write_resume_now`) do.
+- **Pending changes:** chat `resume_change`s are recorded with `request(..., start=False)` (each request gets an `id`;
+  migration 0036 backfilled ids) and never start work; "Generate updated résumé" (POST `task: generate` → revise) or an
+  explicit "apply them now" applies all of them in one revision. `DELETE …/resume-preparation/requests/{id}` removes
+  one (409 while a running revision is applying it; a queued revision left empty is cancelled). After a revision, only
+  requests marked `apply` (asked "now" while it ran) re-queue; the rest stay pending. `PreparationRead.requests`.
+- **Writer prompts:** `resume-draft-v9` (default) / `resume-revise-v3` = v8's text edited by `_v9` (writer + hiring
+  manager, kinds of experience, no stitched bullets, final editorial review), not a second prompt; revise-v3 adds
+  `fit_to_page`. v8-family context/checks/assembly; render-v3.
+- **One page and the bounded retry policy** (`resume_preparation.MAX_WRITER_CALLS` = 4 per step): a cut-off/unreadable
+  answer is retried once; a change found `not_applied` gets one corrected attempt; the rendered PDF
+  (`resume_documents.estimate_pages`, byte-identical to the download) over one page gets one shortening attempt, kept
+  only if it is shorter and keeps every applied change. Corrective drafts record the parent of the draft they correct
+  (so history labels stay right); superseded attempts are discarded. `verification.page = {pages, attempted, corrected,
+  fits}`, `writer_calls`. Nothing re-queues itself. Manual edits re-render the preview and page count (`savedKey`), never
+  call a model.
+- **Verification:** words compared by stem, instruction words ignored; `partial` (30-60%) reported for checking; an
+  `edit` naming technologies is `applied` when they're all there.
+- **UI states:** Consulting / Ready to generate / Queued / Reviewing the job / Generating / Revising / Pending changes
+  (N) / Formatting issue (preview over one page) / Résumé ready / Generation failed (current résumé unchanged, requests
+  kept). Pending changes panel with Remove and Generate updated résumé.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
