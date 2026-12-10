@@ -329,6 +329,18 @@ not started):
   ids, `nature` experience/project/familiarity/learning, `quote`); familiarity/learning = kind `learning` (general or
   education). Confirm / dismiss / undo (`POST …/conversation/learned/{id}/{action}`; undo retracts, or restores the
   corrected statement). Statements outlive the conversation and application.
+  **Projects (migration 0033, `assistant-chat-v3`):** the reply also lists `projects` the applicant described (key N..,
+  name, ref, role, dates, links, technologies); facts may use the key as `about`, and carry `technologies`.
+  `assess_project`: dropped unless ≥60% of the name's words are in the applicant's messages; matched by ref, repository
+  link or name (ratio ≥0.85), else a new project with a planned id; links, years and technologies kept only if the
+  applicant wrote them. A `project` proposal creates the project (or adds empty links/dates and new technologies to an
+  existing one, `before` kept for undo). A personal-project fact without a project goes to the message's single
+  project, else the one the message names, else the one mentioned last in the conversation; otherwise
+  `needs_record`. Facts of a waiting project wait too. `POST …/learned/messages/{message_id} {action, project_id? |
+  new_project?}` confirms (one project choice for the whole message), dismisses or undoes a message's group (a new
+  project is deleted if nothing else was added to it). Earlier pending details with no owner read as `needs_record`.
+  UI: one "✓ Saved to My Profile: new project “X” · N details · technologies" line (Details, Undo) and one pending
+  card per message (project picker incl. "New project…", Save / Not now). The reply never claims something was saved.
 - **Revisions:** `resume-revise-v1` (v5 family, baseline version, render-v3): v7's prompt + current résumé + request +
   recent conversation, written against the current My Profile; `resume_revision.remap` carries citations onto the new
   evidence (statement source, else record + text). New draft with `document_drafts.revision_of` / `instruction`.
