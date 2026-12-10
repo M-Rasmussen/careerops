@@ -161,6 +161,9 @@ export const liveAdapter: DataAdapter = {
       send("POST", content === null ? { model } : { model, content })),
   updateLearned: (id, itemId, action) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/learned/${encodeURIComponent(itemId)}/${action}`, send("POST", {})),
+  updateLearnedGroup: (id, messageId, body) =>
+    json(`/api/applications/${encodeURIComponent(id)}/conversation/learned/messages/${encodeURIComponent(messageId)}`,
+      send("POST", body)),
   listResumePreparations: () => json("/api/resume-preparations"),
   startResumePreparation: (id, task) =>
     json(`/api/applications/${encodeURIComponent(id)}/resume-preparation`, send("POST", { task })),

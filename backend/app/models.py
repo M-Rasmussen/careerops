@@ -1327,7 +1327,7 @@ class ProfileProposal(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
-        CheckConstraint("action IN ('add', 'correct')", name="ck_profile_proposals_action"),
+        CheckConstraint("action IN ('add', 'correct', 'project')", name="ck_profile_proposals_action"),
         CheckConstraint(f"status IN {PROPOSAL_STATUSES}", name="ck_profile_proposals_status"),
         Index("ix_profile_proposals_conversation", "conversation_id"),
     )

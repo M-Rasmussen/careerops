@@ -13,7 +13,7 @@ from app.agent.resume_draft import _strip
 from app.agent.resume_facts import date_range
 from app.schemas import ApplicantProfileRead
 
-PROMPT_VERSION = "assistant-chat-v2"  # v1 (plain-text replies) is recorded on earlier messages
+PROMPT_VERSION = "assistant-chat-v3"  # v1 (plain text), v2 (no projects) are recorded on earlier messages
 MAX_JOB_CHARS = 30_000
 MAX_HISTORY_CHARS = 60_000  # the most recent turns that fit; older ones are left out (the model is told)
 
@@ -47,13 +47,24 @@ You answer with JSON:
   message and that aren't already in my_profile (empty list otherwise; most messages have none). One item per fact:
   - text: the fact as one standalone statement, keeping the applicant's own words, numbers and technologies (drop
     "I"; never add, strengthen or generalize anything).
-  - about: the ref of the job (X..) or project (P..) it happened in, an education ref (E..), or "general".
+  - about: the ref of the job (X..) or project (P..) it happened in, the key of a project in "projects" below (N..),
+    an education ref (E..), or "general".
   - client_or_context: the job's client/context group it belongs to (its name as in my_profile), else null.
   - nature: "experience" (done in a job), "project" (personal/side project), "familiarity" (knows or has used, without
     a specific accomplishment), or "learning" (currently learning).
   - corrects: a statement id (S..) when the applicant says that statement is wrong, else null.
+  - technologies: the technologies the applicant names for this fact, as they wrote them (else empty).
   Never include requirements from the posting, your own suggestions or inferences, plans, hypotheticals, or anything
-  the applicant was unsure about. Things about this one application (what to emphasize, tone, length) are not facts.
+  the applicant was unsure about or only "explored". Things about this one application (what to emphasize, tone,
+  length) are not facts. Links are never facts: put them on the project.
+- projects: every project the applicant describes in their LATEST message, new or already in my_profile (empty list
+  otherwise), so its details are kept together: key ("N1", "N2"; use it as the facts' "about"), name (as the applicant
+  calls it), ref (its P.. ref if it's already in my_profile, else null), role, start_year, start_month, end_year,
+  end_month (numbers the applicant stated, else null), ongoing, repository_url, demo_url, url (links the applicant
+  wrote), technologies (the ones the applicant says the project uses). Each accomplishment of the project is a
+  "remember" item with about = its key.
+- Never say you saved, noted or remembered anything: the app saves what passes its checks and shows it to the
+  applicant under their message. You may say the details will be shown for them to check.
 - resume_change: when the applicant asks for a change to the resume (focus the summary, reword a bullet, add or remove
   something, shorten, rewrite), their request as one clear instruction that names exactly which part, else null. The
   change is then made for them and saved as a new revision: say in reply that you're updating it; never claim it's done.
@@ -69,13 +80,35 @@ class Fact(BaseModel):
     client_or_context: Annotated[str, StringConstraints(max_length=200)] | None
     nature: Literal["experience", "project", "familiarity", "learning"]
     corrects: Annotated[str, StringConstraints(max_length=20)] | None
+    technologies: Annotated[list[Annotated[str, StringConstraints(max_length=60)]], Field(max_length=20)]
+
+
+class ProjectInfo(BaseModel):
+    """A project the applicant described (checked against their own words before anything is saved)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: Annotated[str, StringConstraints(max_length=10)]
+    name: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    ref: Annotated[str, StringConstraints(max_length=10)] | None
+    role: Annotated[str, StringConstraints(max_length=200)] | None
+    start_year: int | None
+    start_month: int | None
+    end_year: int | None
+    end_month: int | None
+    ongoing: bool
+    repository_url: Annotated[str, StringConstraints(max_length=2048)] | None
+    demo_url: Annotated[str, StringConstraints(max_length=2048)] | None
+    url: Annotated[str, StringConstraints(max_length=2048)] | None
+    technologies: Annotated[list[Annotated[str, StringConstraints(max_length=60)]], Field(max_length=50)]
 
 
 class ChatOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply: Annotated[str, StringConstraints(min_length=1, max_length=20_000)]
-    remember: Annotated[list[Fact], Field(max_length=8)]
+    remember: Annotated[list[Fact], Field(max_length=30)]
+    projects: Annotated[list[ProjectInfo], Field(max_length=5)]
     resume_change: Annotated[str, StringConstraints(max_length=2_000)] | None
     write_resume_now: bool
 

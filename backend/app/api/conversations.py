@@ -19,6 +19,8 @@ from app.api.resume_preparation import PreparationRead
 from app.services import ai_usage, conversation_memory, resume_preparation
 from app.services import conversations as service
 from app.services.worker import RESUME_WAKE
+from app.models import ApplicantProject
+from sqlalchemy import select
 
 router = APIRouter(prefix="/api/applications/{application_id}/conversation", tags=["conversations"])
 
@@ -40,7 +42,7 @@ class ProposalRead(BaseModel):
 
     id: uuid.UUID
     message_id: uuid.UUID
-    action: Literal["add", "correct"]
+    action: Literal["add", "correct", "project"]
     status: Literal["pending", "accepted", "dismissed", "undone"]
     auto: bool
     payload: dict[str, Any]
@@ -48,10 +50,27 @@ class ProposalRead(BaseModel):
     created_at: datetime
 
 
+class ProjectRef(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
 class ConversationRead(BaseModel):
     messages: list[MessageRead]
     learned: list[ProposalRead]
     preparation: PreparationRead
+    projects: list[ProjectRef]  # My Profile's projects (to choose one for details that need a project)
+
+
+class GroupAction(BaseModel):
+    """Everything learned from one message at once. confirm: a project for details that need one (an existing
+    `project_id`, or a `new_project` name)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["confirm", "dismiss", "undo"]
+    project_id: uuid.UUID | None = None
+    new_project: Annotated[str, Field(min_length=1, max_length=200)] | None = None
 
 
 class MessageCreate(BaseModel):
@@ -74,9 +93,12 @@ def get_conversation(application_id: uuid.UUID, session: Session = Depends(get_d
 def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> ConversationRead:
     return ConversationRead(
         messages=[MessageRead.model_validate(m) for m in service.messages(session, conversation)],
-        learned=[ProposalRead.model_validate(p) for p in
-                 (conversation_memory.for_conversation(session, conversation.id) if conversation else [])],
-        preparation=PreparationRead(**resume_preparation.view(session, application_id)))
+        learned=[ProposalRead.model_validate(p).model_copy(update={"payload": {**p.payload,
+                                                                         "needs_record": conversation_memory.needs_record(p)}})
+                 for p in (conversation_memory.for_conversation(session, conversation.id) if conversation else [])],
+        preparation=PreparationRead(**resume_preparation.view(session, application_id)),
+        projects=[ProjectRef(id=p.id, name=p.name) for p in session.scalars(
+            select(ApplicantProject).order_by(ApplicantProject.position))])
 
 
 @router.post("/messages", response_model=ConversationRead)
@@ -150,3 +172,28 @@ def _proposal_action(action: str):  # type: ignore[no-untyped-def]
 for _action in ("confirm", "dismiss", "undo"):
     router.add_api_route(f"/learned/{{proposal_id}}/{_action}", _proposal_action(_action), methods=["POST"],
                          response_model=ConversationRead, name=f"learned_{_action}")
+
+
+@router.post("/learned/messages/{message_id}", response_model=ConversationRead)
+def learned_group(application_id: uuid.UUID, message_id: uuid.UUID, payload: GroupAction,
+                  session: Session = Depends(get_db)) -> ConversationRead:
+    """Confirm, dismiss or undo everything learned from one message. 404; 409 already changed; 422 a project is
+    needed."""
+    try:
+        conversation = service.find(session, application_id)
+        if conversation is None:
+            raise conversation_memory.ProposalError("Not found", 404)
+        if payload.action == "confirm":
+            conversation_memory.resolve(session, conversation.id, message_id, application_id,
+                                        project_id=payload.project_id, new_project=payload.new_project)
+        elif payload.action == "dismiss":
+            conversation_memory.dismiss_group(session, conversation.id, message_id)
+        else:
+            conversation_memory.undo_group(session, conversation.id, message_id)
+        session.commit()
+    except service.ApplicationNotFoundError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found") from None
+    except conversation_memory.ProposalError as exc:
+        session.rollback()
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return _read(session, application_id, conversation)

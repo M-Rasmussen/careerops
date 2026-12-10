@@ -20,6 +20,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [learned, setLearned] = useState<LearnedItem[]>([]);
   const [preparation, setPreparation] = useState<ResumePreparation | null>(null);
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [text, setText] = useState("");
   const [model, setModel] = useState("");
   const [waiting, setWaiting] = useState<string | null>(null); // the message being answered
@@ -31,6 +32,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
     setMessages(c.messages);
     setLearned(c.learned);
     setPreparation(c.preparation);
+    setProjects(c.projects ?? []);
     onPreparation?.(c.preparation);
   };
   useEffect(() => { if (loaded.data) show(loaded.data); }, [loaded.data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -76,6 +78,16 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
     setError(null);
     try {
       show(await data.updateLearned(applicationId, item.id, action));
+    } catch (e) {
+      setError({ message: (e as Error).message, retry: false });
+    }
+  };
+
+  const actGroup = async (messageId: string,
+    body: { action: "confirm" | "dismiss" | "undo"; project_id?: string; new_project?: string }) => {
+    setError(null);
+    try {
+      show(await data.updateLearnedGroup(applicationId, messageId, body));
     } catch (e) {
       setError({ message: (e as Error).message, retry: false });
     }
@@ -137,9 +149,10 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
                   <time dateTime={m.created_at} title={formatDateTime(m.created_at)}>· {formatTime(m.created_at)}</time>
                 </span>
                 <div className="chat-text">{m.content}</div>
-                {learned.filter((l) => l.message_id === m.id && l.status !== "dismissed").map((l) => (
-                  <LearnedNote key={l.id} item={l} onAct={(a) => void act(l, a)} />
-                ))}
+                {learned.some((l) => l.message_id === m.id && l.status !== "dismissed") && (
+                  <LearnedGroup items={learned.filter((l) => l.message_id === m.id && l.status !== "dismissed")}
+                    projects={projects} onItem={(l, a) => void act(l, a)} onGroup={(body) => void actGroup(m.id, body)} />
+                )}
               </div>
             </Fragment>
           ))}
@@ -221,28 +234,119 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 const NATURE: Record<string, string> = {
   experience: "experience", project: "project", familiarity: "familiarity", learning: "currently learning",
 };
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/** One thing learned from the message above: saved (Undo), or waiting for the applicant (Save / Not now). */
-function LearnedNote({ item, onAct }: { item: LearnedItem; onAct: (action: "confirm" | "dismiss" | "undo") => void }) {
-  const what = item.action === "correct" ? "Correction" : NATURE[item.payload.nature] ?? "fact";
-  if (item.status === "pending") {
-    return (
-      <div className="learned learned-pending">
-        <span>Save to My Profile ({what})? “{item.payload.text}”</span>
-        {item.reason && <span className="muted small"> {item.reason}</span>}{" "}
-        <button type="button" className="btn btn-small" onClick={() => onAct("confirm")}>Save</button>{" "}
-        <button type="button" className="btn btn-small" onClick={() => onAct("dismiss")}>Not now</button>
-      </div>
-    );
-  }
+/** Everything learned from one message: one compact line for what was saved (Details, Undo), and one card for what
+ * waits for the applicant (a project chosen once for the whole message, Save / Not now). */
+function LearnedGroup({ items, projects, onItem, onGroup }: {
+  items: LearnedItem[]; projects: { id: string; name: string }[];
+  onItem: (item: LearnedItem, action: "confirm" | "dismiss" | "undo") => void;
+  onGroup: (body: { action: "confirm" | "dismiss" | "undo"; project_id?: string; new_project?: string }) => void;
+}) {
+  const saved = items.filter((i) => i.status === "accepted");
+  const pending = items.filter((i) => i.status === "pending");
+  const undone = items.filter((i) => i.status === "undone");
+  return (
+    <>
+      {saved.length > 0 && <SavedLine items={saved} onItem={onItem} onUndo={() => onGroup({ action: "undo" })} />}
+      {pending.length > 0 && <PendingCard items={pending} projects={projects} onGroup={onGroup} />}
+      {undone.length > 0 && saved.length === 0 && pending.length === 0 && (
+        <div className="learned muted small">Removed from My Profile.</div>
+      )}
+    </>
+  );
+}
+
+function describe(items: LearnedItem[]): string {
+  const projects = items.filter((i) => i.action === "project");
+  const facts = items.filter((i) => i.action !== "project");
+  const parts = projects.map((p) => p.payload.new ? `new project “${p.payload.name}”` : `project “${p.payload.name}” updated`);
+  if (facts.length === 1 && projects.length === 0) {
+    const f = facts[0];
+    parts.push(`${f.action === "correct" ? "correction" : NATURE[f.payload.nature ?? ""] ?? "fact"}: “${f.payload.text}”`);
+  } else if (facts.length) parts.push(plural(facts.length, "detail"));
+  const tech = [...new Set(items.flatMap((i) => [...(i.payload.fields?.technologies ?? []),
+    ...((i.payload.changes?.technologies as string[] | undefined) ?? []), ...(i.payload.technologies ?? [])]))];
+  if (tech.length) parts.push(tech.slice(0, 6).join(", ") + (tech.length > 6 ? ` +${tech.length - 6}` : ""));
+  return parts.join(" · ");
+}
+
+function SavedLine({ items, onItem, onUndo }: {
+  items: LearnedItem[]; onItem: (item: LearnedItem, action: "undo") => void; onUndo: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const facts = items.filter((i) => i.action !== "project");
+  const expandable = facts.length > 1 || (facts.length === 1 && items.length > 1);
   return (
     <div className="learned muted small">
-      {item.status === "undone" ? <s>Saved to My Profile: “{item.payload.text}”</s> : (
-        <>
-          ✓ Saved to My Profile ({what}): “{item.payload.text}”{" "}
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => onAct("undo")}>Undo</button>
-        </>
+      ✓ Saved to My Profile: {describe(items)}{" "}
+      {expandable && (
+        <button type="button" className="btn btn-ghost btn-small" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide" : "Details"}
+        </button>
       )}
+      <button type="button" className="btn btn-ghost btn-small" onClick={onUndo}>Undo</button>
+      {open && (
+        <ul className="learned-list">
+          {facts.map((f) => (
+            <li key={f.id}>
+              “{f.payload.text}”{" "}
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => onItem(f, "undo")}>
+                Undo<span className="sr-only"> this detail</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const NEW = "__new__";
+
+function PendingCard({ items, projects, onGroup }: {
+  items: LearnedItem[]; projects: { id: string; name: string }[];
+  onGroup: (body: { action: "confirm" | "dismiss"; project_id?: string; new_project?: string }) => void;
+}) {
+  const facts = items.filter((i) => i.action !== "project");
+  const needsProject = facts.some((f) => f.payload.needs_record === "projects");
+  const [choice, setChoice] = useState(projects.length ? "" : NEW);
+  const [name, setName] = useState("");
+  const reasons = [...new Set(items.map((i) => i.reason).filter((r): r is string => !!r && !r.startsWith("Which job or project")))];
+  const ready = !needsProject || (choice === NEW ? name.trim() !== "" : choice !== "");
+  const save = () => onGroup(!needsProject ? { action: "confirm" }
+    : choice === NEW ? { action: "confirm", new_project: name.trim() } : { action: "confirm", project_id: choice });
+  return (
+    <div className="learned learned-pending">
+      <span>Save to My Profile? {describe(items)}</span>
+      <ul className="learned-list">
+        {facts.map((f) => (
+          <li key={f.id}>{f.action === "correct" ? `“${f.payload.old_text}” → ` : ""}“{f.payload.text}”</li>
+        ))}
+      </ul>
+      {reasons.map((r) => <div key={r} className="muted small">{r}</div>)}
+      {needsProject && (
+        <div className="learned-project">
+          <label>
+            <span>Project</span>
+            <select value={choice} onChange={(e) => setChoice(e.target.value)}>
+              {projects.length > 0 && <option value="">Choose a project…</option>}
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              <option value={NEW}>New project…</option>
+            </select>
+          </label>
+          {choice === NEW && (
+            <label>
+              <span>New project name</span>
+              <input value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
+            </label>
+          )}
+        </div>
+      )}
+      <div>
+        <button type="button" className="btn btn-small" disabled={!ready} onClick={save}>Save</button>{" "}
+        <button type="button" className="btn btn-small" onClick={() => onGroup({ action: "dismiss" })}>Not now</button>
+      </div>
     </div>
   );
 }

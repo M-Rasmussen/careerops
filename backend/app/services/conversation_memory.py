@@ -7,7 +7,14 @@ deterministic checks decide what happens to each one. The model never decides wh
 - dropped: duplicates, and anything with numbers or wording the applicant didn't say (never an AI assumption).
 Saved facts are profile_statements (source "conversation", the message quoted in source_detail): they outlive the
 conversation and its application and reach every application at once. Undo retracts them (a correction: the old
-statement comes back). Callers own the transaction."""
+statement comes back).
+
+Projects the applicant describes are matched to My Profile's projects by name or repository link, else created (a
+"project" proposal: its record id is chosen up front so the project's facts can point to it); only links, years and
+technologies the applicant wrote are kept. A fact of a personal project with no clear project goes to the only project
+of that message (or the only one it names); otherwise it waits with `needs_project`, and the applicant picks the
+project once for the whole message (`resolve`). Everything of one message is one group (shown, confirmed and undone
+together). Callers own the transaction."""
 
 import re
 import uuid
@@ -15,11 +22,15 @@ from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.agent.assistant_chat import Fact
-from app.models import ProfileProposal, ProfileStatement
+from pydantic import ValidationError
+
+from app.agent.assistant_chat import Fact, ProjectInfo
+from app.models import ApplicantProject, ConversationMessage, ProfileProposal, ProfileStatement
+from app.schemas import ApplicantProjectCreate
+from app.services.applicant_profile import PROFILE_ID
 from app.services import profile_statements
 from app.services.applicant_profile import lock_profile
 
@@ -50,8 +61,11 @@ def _norm(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
-def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """What to do with one proposed fact: None = drop; else {action, auto, reason, payload}. Pure."""
+def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict[str, Any]],
+           projects: dict[str, Any] | None = None, default_project: Any = None) -> dict[str, Any] | None:
+    """What to do with one proposed fact: None = drop; else {action, auto, reason, payload}. Pure. `projects`: this
+    message's project keys -> project record ids (existing or about to be created); `default_project`: the one project
+    a fact of a personal project goes to when it names none."""
     text = " ".join(fact.text.split())
     # Numbers and wording must come from the applicant's message: the assistant's inferences are never facts.
     if any(n not in NUMBER.findall(message) for n in NUMBER.findall(text)):
@@ -61,13 +75,18 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
         return None
     reasons: list[str] = []
     owner: tuple[str, Any] | None = None
-    if fact.about and fact.about[0] in OWNERS and fact.about in refs:
+    projects = projects or {}
+    if fact.about in projects:
+        owner = ("projects", projects[fact.about])
+    elif fact.about and fact.about[0] in OWNERS and fact.about in refs:
         owner = (OWNERS[fact.about[0]], refs[fact.about])
-    elif fact.about != "general":
-        reasons.append("It isn't clear which job or project this belongs to.")
+    elif fact.nature == "project" and default_project is not None:
+        owner = ("projects", default_project)
+    elif fact.about != "general" or fact.nature in ("experience", "project"):
+        reasons.append("Which job or project is this part of?")
     expected = {"experience": "experience", "project": "projects"}.get(fact.nature)
-    if expected and (owner is None or owner[0] != expected):
-        reasons.append("It isn't clear which job or project this belongs to.")
+    if expected and owner is not None and owner[0] != expected:
+        reasons.append("Which job or project is this part of?")
     kind = "accomplishment" if expected and owner and owner[0] == expected else "learning"
     if kind == "learning" and owner and owner[0] != "education":
         owner = None  # familiarity / learning is general knowledge unless it's part of an education
@@ -91,8 +110,13 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
             return None
         if ratio >= SIMILAR and NUMBER.findall(s["text"]) != NUMBER.findall(text):
             reasons.append(f"It differs from what's saved: “{s['text']}”.")
+    if expected and owner is None:
+        kind = "accomplishment"  # waits for the applicant to choose the job or project
     payload: dict[str, Any] = {"text": text, "kind": kind, "nature": fact.nature, "context": context,
-                               "owner": [owner[0], str(owner[1])] if owner else None}
+                               "owner": [owner[0], str(owner[1])] if owner else None,
+                               "technologies": mentioned(fact.technologies, message)}
+    if expected and owner is None:
+        payload["needs_record"] = expected
     action = "add"
     if fact.corrects:
         target = refs.get(fact.corrects)
@@ -107,7 +131,103 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
             "payload": payload}
 
 
+def mentioned(names: list[str], text: str) -> list[str]:
+    """The names the applicant actually wrote (case-insensitive, whole words), once each."""
+    out: list[str] = []
+    for name in (" ".join(n.split()) for n in names):
+        if name and re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", text, re.I) and name.casefold() not in map(str.casefold, out):
+            out.append(name)
+    return out
+
+
+def _url(value: str | None, text: str) -> str | None:
+    return value.strip().rstrip("/.") if value and value.strip().rstrip("/.") in text else None
+
+
+def _same_url(a: str | None, b: str | None) -> bool:
+    return bool(a and b) and a.casefold().rstrip("/") == b.casefold().rstrip("/")  # type: ignore[union-attr]
+
+
+def assess_project(item: ProjectInfo, message: str, known: str, refs: dict[str, Any],
+                   existing: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """One project the applicant described: matched to My Profile by ref, name or repository link, else new. Keeps only
+    what the applicant wrote (`known`: their messages in this conversation; links, years and technologies from it).
+    None = drop (a name they never used). Pure."""
+    name = " ".join(item.name.split())
+    words = _words(name)
+    if not words or len(words & _words(known)) < 0.6 * len(words):
+        return None
+    numbers = NUMBER.findall(known)
+    fields: dict[str, Any] = {
+        "role": item.role if item.role and len(_words(item.role) & _words(known)) >= 0.6 * len(_words(item.role) or {1}) else None,
+        "start_year": item.start_year if item.start_year and str(item.start_year) in numbers else None,
+        "end_year": item.end_year if item.end_year and str(item.end_year) in numbers else None,
+        "is_ongoing": item.ongoing and not item.end_year,
+        "repository_url": _url(item.repository_url, known), "demo_url": _url(item.demo_url, known),
+        "url": _url(item.url, known), "technologies": mentioned(item.technologies, known),
+    }
+    fields["start_month"] = item.start_month if fields["start_year"] and item.start_month in range(1, 13) else None
+    fields["end_month"] = item.end_month if fields["end_year"] and item.end_month in range(1, 13) else None
+    match = None
+    if item.ref and item.ref in refs:
+        match = next((p for p in existing if p["id"] == str(refs[item.ref])), None)
+    match = match or next((p for p in existing if _same_url(p.get("repository_url"), fields["repository_url"])), None)
+    match = match or next((p for p in existing if SequenceMatcher(None, _norm(p["name"]), _norm(name)).ratio() >= 0.85), None)
+    if match is None:
+        values = {"name": name, **{k: v for k, v in fields.items() if v not in (None, [], False)}}
+        for link in ("repository_url", "demo_url", "url"):  # a link the schema refuses is left out, never guessed
+            try:
+                ApplicantProjectCreate.model_validate({"name": name, link: values.get(link)})
+            except ValidationError:
+                values.pop(link, None)
+        try:
+            ApplicantProjectCreate.model_validate(values)
+        except ValidationError:
+            values = {"name": name, "technologies": fields["technologies"]}
+        return {"record_id": str(uuid.uuid4()), "new": True, "auto": not UNSURE.search(message), "reason": None,
+                "payload": {"name": name, "new": True, "record_id": None, "fields": values}}
+    changes: dict[str, Any] = {}
+    reasons: list[str] = []
+    for link in ("repository_url", "demo_url", "url"):
+        if fields[link] and not match.get(link):
+            changes[link] = fields[link]
+        elif fields[link] and not _same_url(fields[link], match.get(link)):
+            reasons.append(f"The link differs from the saved one ({match.get(link)}).")
+    have = {t.casefold() for t in match.get("technologies") or []}
+    if added := [t for t in fields["technologies"] if t.casefold() not in have]:
+        changes["technologies"] = added
+    for f in ("start_year", "start_month", "end_year", "end_month", "role"):
+        if fields[f] and not match.get(f):
+            changes[f] = fields[f]
+    return {"record_id": match["id"], "new": False, "auto": not reasons, "reason": " ".join(reasons) or None,
+            "payload": {"name": match["name"], "new": False, "record_id": match["id"], "changes": changes}}
+
+
+def _apply_project(session: Session, proposal: ProfileProposal) -> None:
+    p = dict(proposal.payload)
+    if p["new"]:
+        row = ApplicantProject(id=uuid.UUID(p["planned_id"]), profile_id=PROFILE_ID,
+                               position=(session.scalar(select(func.max(ApplicantProject.position))) or 0) + 1,
+                               **ApplicantProjectCreate.model_validate(p["fields"]).model_dump(mode="json"))
+        session.add(row)
+        p["record_id"] = p["planned_id"]
+    else:
+        row = session.get(ApplicantProject, uuid.UUID(p["record_id"]))
+        if row is None:
+            raise profile_statements.StatementError("That project isn't in My Profile anymore.")
+        before: dict[str, Any] = {}
+        for field, value in p["changes"].items():
+            before[field] = getattr(row, field)
+            setattr(row, field, [*row.technologies, *value] if field == "technologies" else value)
+        ApplicantProjectCreate.model_validate({f: getattr(row, f) for f in ApplicantProjectCreate.model_fields})
+        p["before"] = before
+    session.flush()
+    proposal.payload, proposal.status = p, "accepted"
+
+
 def _apply(session: Session, proposal: ProfileProposal, quote: str, application_id: uuid.UUID | None) -> None:
+    if proposal.action == "project":
+        return _apply_project(session, proposal)
     p = proposal.payload
     detail = {"conversation_id": str(proposal.conversation_id), "message_id": str(proposal.message_id),
               "application_id": str(application_id) if application_id else None, "proposal_id": str(proposal.id),
@@ -118,25 +238,70 @@ def _apply(session: Session, proposal: ProfileProposal, quote: str, application_
     else:
         owner = (p["owner"][0], uuid.UUID(p["owner"][1])) if p["owner"] else None
         s = profile_statements.add(session, text=p["text"], source="conversation", owner=owner,
-                                   context=p["context"], kind=p["kind"], source_detail=detail)
+                                   context=p["context"], kind=p["kind"], source_detail=detail,
+                                   technologies=p.get("technologies") or [])
     session.flush()
     proposal.statement_id, proposal.status = s.id, "accepted"
 
 
 def capture(session: Session, *, conversation_id: uuid.UUID, message_id: uuid.UUID, message: str,
             application_id: uuid.UUID | None, facts: list[Fact], refs: dict[str, Any],
-            statements: list[dict[str, Any]]) -> list[ProfileProposal]:
-    """Records the proposals for one applicant message and saves the ones the checks allow. Takes the profile lock."""
+            statements: list[dict[str, Any]], projects: list[ProjectInfo] | None = None,
+            existing_projects: list[dict[str, Any]] | None = None, known: str = "") -> list[ProfileProposal]:
+    """Records the proposals for one applicant message and saves the ones the checks allow. Takes the profile lock.
+    `known`: the applicant's own messages in this conversation (for project names, links, years and technologies)."""
     lock_profile(session)
+    existing = existing_projects or []
+    known = f"{known}\n{message}"
     out: list[ProfileProposal] = []
+
+    def record(action: str, decision: dict[str, Any], payload: dict[str, Any]) -> ProfileProposal:
+        proposal = ProfileProposal(id=uuid.uuid4(), conversation_id=conversation_id, message_id=message_id,
+                                   action=action, status="pending", auto=decision["auto"], payload=payload,
+                                   reason=decision["reason"], created_at=datetime.now(UTC))
+        session.add(proposal)
+        out.append(proposal)
+        return proposal
+
+    keys: dict[str, Any] = {}  # project key -> record id (existing, or planned for a new project)
+    pending_projects: dict[str, ProfileProposal] = {}  # record id -> its waiting project proposal
+    for item in projects or []:
+        decision = assess_project(item, message, known, refs, existing)
+        if decision is None or decision["record_id"] in keys.values():
+            continue
+        keys[item.key] = decision["record_id"]
+        payload = decision["payload"]
+        if decision["new"]:
+            payload["planned_id"] = decision["record_id"]
+        elif not payload["changes"]:
+            continue  # nothing new about a known project: its facts still go to it
+        proposal = record("project", decision, payload)
+        if decision["auto"]:
+            try:
+                with session.begin_nested():
+                    _apply(session, proposal, message, application_id)
+            except (profile_statements.StatementError, ValidationError):
+                proposal.status, proposal.auto, proposal.reason = "pending", False, "It couldn't be saved automatically."
+        if proposal.status == "pending":
+            pending_projects[decision["record_id"]] = proposal
+    named = [p["id"] for p in existing if _norm(p["name"]) and _norm(p["name"]) in _norm(message)]
+    candidates = set(keys.values()) or set(named)
+    default = next(iter(candidates)) if len(candidates) == 1 else None
+    if not candidates:  # conversation context: the project the applicant mentioned last
+        last = {p["id"]: _norm(known).rfind(_norm(p["name"])) for p in existing if _norm(p["name"])}
+        last = {k: v for k, v in last.items() if v >= 0}
+        default = max(last, key=last.__getitem__) if last else None
     for fact in facts:
-        decision = assess(fact, message, refs, statements)
+        decision = assess(fact, message, refs, statements, keys, default)
         if decision is None:
             continue
-        proposal = ProfileProposal(id=uuid.uuid4(), conversation_id=conversation_id, message_id=message_id,
-                                   action=decision["action"], status="pending", auto=decision["auto"],
-                                   payload=decision["payload"], reason=decision["reason"], created_at=datetime.now(UTC))
-        session.add(proposal)
+        owner = decision["payload"]["owner"]
+        waiting = pending_projects.get(owner[1]) if owner else None
+        if waiting is not None:  # its project waits for the applicant: so does the fact
+            decision["auto"] = False
+            decision["reason"] = decision["reason"] or f"Part of the project “{waiting.payload['name']}”."
+            decision["payload"]["project_proposal"] = str(waiting.id)
+        proposal = record(decision["action"], decision, decision["payload"])
         if decision["auto"]:
             try:
                 with session.begin_nested():
@@ -144,10 +309,8 @@ def capture(session: Session, *, conversation_id: uuid.UUID, message_id: uuid.UU
             except profile_statements.StatementError:
                 proposal.status, proposal.auto = "pending", False
                 proposal.reason = "It couldn't be saved automatically."
-        out.append(proposal)
         statements = [*statements, {"id": None, "text": decision["payload"]["text"], "context": None,
-                                    "owner": {"record_id": uuid.UUID(decision["payload"]["owner"][1])
-                                              if decision["payload"]["owner"] else None}}]
+                                    "owner": {"record_id": uuid.UUID(owner[1]) if owner else None}}]
     return out
 
 
@@ -169,11 +332,16 @@ def confirm(session: Session, conversation_id: uuid.UUID, proposal_id: uuid.UUID
     p = _proposal(session, conversation_id, proposal_id)
     if p.status != "pending":
         raise ProposalError("This has already been handled.")
-    from app.models import ConversationMessage
+    if needs_record(p):
+        raise ProposalError("Choose the job or project these details belong to.", 422)
     quote = session.get(ConversationMessage, p.message_id).content  # type: ignore[union-attr]
     try:
+        project = session.get(ProfileProposal, uuid.UUID(p.payload["project_proposal"])) \
+            if p.payload.get("project_proposal") else None
+        if project is not None and project.status == "pending":
+            _apply(session, project, quote, application_id)  # a project's detail saves the project with it
         _apply(session, p, quote, application_id)
-    except profile_statements.StatementError as exc:
+    except (profile_statements.StatementError, ValidationError) as exc:
         raise ProposalError(f"It can't be saved: {exc}") from None
     return p
 
@@ -190,6 +358,14 @@ def undo(session: Session, conversation_id: uuid.UUID, proposal_id: uuid.UUID) -
     """Takes back a saved fact: an addition is retracted; a correction brings the earlier statement back."""
     lock_profile(session)
     p = _proposal(session, conversation_id, proposal_id)
+    if p.status == "accepted" and p.action == "project":
+        for fact in session.scalars(select(ProfileProposal).where(  # its facts from the same message go with it
+                ProfileProposal.message_id == p.message_id, ProfileProposal.status == "accepted",
+                ProfileProposal.action != "project")):
+            if fact.payload.get("owner") == ["projects", p.payload["record_id"]]:
+                undo(session, conversation_id, fact.id)
+        _undo_project(session, p)
+        return p
     if p.status != "accepted" or p.statement_id is None:
         raise ProposalError("Only something that was saved can be undone.")
     statement = session.get(ProfileStatement, p.statement_id)
@@ -201,3 +377,98 @@ def undo(session: Session, conversation_id: uuid.UUID, proposal_id: uuid.UUID) -
         profile_statements.retract(session, statement.id)
     p.status = "undone"
     return p
+
+
+def needs_record(p: ProfileProposal) -> str | None:
+    """The job/project a waiting detail still needs ("experience" / "projects"); also for details recorded before
+    projects were recognized (no owner, a job or project detail)."""
+    if p.action != "add" or p.status != "pending":
+        return None
+    if p.payload.get("needs_record"):
+        return p.payload["needs_record"]
+    if p.payload.get("owner") is None and "needs_record" not in p.payload:
+        return {"experience": "experience", "project": "projects"}.get(p.payload.get("nature", ""))
+    return None
+
+
+def _group(session: Session, conversation_id: uuid.UUID, message_id: uuid.UUID) -> list[ProfileProposal]:
+    rows = list(session.scalars(select(ProfileProposal).where(ProfileProposal.conversation_id == conversation_id,
+                                                              ProfileProposal.message_id == message_id)
+                                .order_by(ProfileProposal.created_at, ProfileProposal.id).with_for_update()))
+    if not rows:
+        raise ProposalError("Not found", 404)
+    return rows
+
+
+def resolve(session: Session, conversation_id: uuid.UUID, message_id: uuid.UUID, application_id: uuid.UUID | None, *,
+            project_id: uuid.UUID | None = None, new_project: str | None = None) -> list[ProfileProposal]:
+    """Saves everything still waiting from one message, at once. Facts that need a project go to `project_id` (one of
+    My Profile's projects) or to a new project named `new_project`; projects are saved before their facts."""
+    lock_profile(session)
+    rows = _group(session, conversation_id, message_id)
+    quote = session.get(ConversationMessage, message_id).content  # type: ignore[union-attr]
+    pending = [p for p in rows if p.status == "pending"]
+    needs = [p for p in pending if needs_record(p)]
+    if needs and project_id is None and not (new_project and new_project.strip()):
+        if any(needs_record(p) == "projects" for p in needs):
+            raise ProposalError("Choose the project these details belong to.", 422)
+        raise ProposalError("Choose the job these details belong to.", 422)
+    if needs:
+        if project_id is None:
+            planned = uuid.uuid4()
+            name = " ".join(new_project.split())[:200]  # type: ignore[union-attr]
+            created = ProfileProposal(id=uuid.uuid4(), conversation_id=conversation_id, message_id=message_id,
+                                      action="project", status="pending", auto=False, reason=None,
+                                      created_at=datetime.now(UTC),
+                                      payload={"name": name, "new": True, "record_id": None, "planned_id": str(planned),
+                                               "fields": {"name": name}})
+            session.add(created)
+            pending.insert(0, created)
+            project_id = planned
+        elif session.get(ApplicantProject, project_id) is None:
+            raise ProposalError("That project isn't in My Profile.", 404)
+        for p in needs:
+            p.payload = {**p.payload, "owner": ["projects", str(project_id)], "needs_record": None,
+                         "kind": "accomplishment"}
+    try:
+        for p in sorted(pending, key=lambda p: p.action != "project"):
+            _apply(session, p, quote, application_id)
+    except (profile_statements.StatementError, ValidationError) as exc:
+        raise ProposalError(f"It can't be saved: {exc}") from None
+    return rows
+
+
+def dismiss_group(session: Session, conversation_id: uuid.UUID, message_id: uuid.UUID) -> list[ProfileProposal]:
+    rows = _group(session, conversation_id, message_id)
+    for p in rows:
+        if p.status == "pending":
+            p.status = "dismissed"
+    return rows
+
+
+def undo_group(session: Session, conversation_id: uuid.UUID, message_id: uuid.UUID) -> list[ProfileProposal]:
+    """Takes back everything saved from one message: its facts, then the projects it created (deleted only when
+    nothing else was added to them since) or the details it added to existing projects."""
+    lock_profile(session)
+    rows = _group(session, conversation_id, message_id)
+    for p in rows:
+        if p.status == "accepted" and p.action != "project":
+            undo(session, conversation_id, p.id)
+    for p in rows:
+        if p.status == "accepted" and p.action == "project":
+            _undo_project(session, p)
+    return rows
+
+
+def _undo_project(session: Session, p: ProfileProposal) -> None:
+    row = session.get(ApplicantProject, uuid.UUID(p.payload["record_id"]))
+    if row is not None and p.payload["new"]:
+        session.flush()
+        if session.scalar(select(func.count()).select_from(ProfileStatement).where(
+                ProfileStatement.project_id == row.id, ProfileStatement.status == "active")):
+            raise ProposalError("The project has other details now: remove it in My Profile instead.")
+        session.delete(row)
+    elif row is not None:
+        for field, value in (p.payload.get("before") or {}).items():
+            setattr(row, field, value)
+    p.status = "undone"

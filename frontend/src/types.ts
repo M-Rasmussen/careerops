@@ -1022,10 +1022,16 @@ export interface ResumePreparation {
 export interface LearnedItem {
   id: string;
   message_id: string;
-  action: "add" | "correct";
+  action: "add" | "correct" | "project";
   status: "pending" | "accepted" | "dismissed" | "undone";
   auto: boolean;
-  payload: { text: string; nature: string; old_text?: string; context?: string | null };
+  /** add/correct: text, nature; project: name, new, changes (an existing project's added details). needs_record: the
+   * applicant chooses the job/project for the whole message. */
+  payload: {
+    text?: string; nature?: string; old_text?: string; context?: string | null; technologies?: string[];
+    needs_record?: "experience" | "projects" | null; name?: string; new?: boolean;
+    fields?: { technologies?: string[] }; changes?: Record<string, unknown>;
+  };
   reason: string | null;
   created_at: string;
 }
@@ -1034,6 +1040,8 @@ export interface Conversation {
   messages: ConversationMessage[];
   learned: LearnedItem[];
   preparation: ResumePreparation;
+  /** My Profile's projects (to choose one for details that need a project). */
+  projects: { id: string; name: string }[];
 }
 
 export interface DataAdapter {
@@ -1151,6 +1159,9 @@ export interface DataAdapter {
   sendConversationMessage(applicationId: string, model: string, content: string | null): Promise<Conversation>;
   /** confirm / dismiss a pending item, or undo a saved one. */
   updateLearned(applicationId: string, itemId: string, action: "confirm" | "dismiss" | "undo"): Promise<Conversation>;
+  /** Everything learned from one message at once; confirm may name the project for details that need one. */
+  updateLearnedGroup(applicationId: string, messageId: string,
+    body: { action: "confirm" | "dismiss" | "undo"; project_id?: string; new_project?: string }): Promise<Conversation>;
   listResumePreparations(): Promise<ResumePreparation[]>;
   /** Queues résumé work (prepare: may ask up to two questions first; generate: write it now). May cost money with a
    * cloud model: only from a deliberate user action. Already queued or running: that work is returned. */

@@ -119,7 +119,8 @@ def test_refusals(client: TestClient, model: Any) -> None:  # noqa: F811
 
 def fact(text: str, about: str = "X1", nature: str = "experience", corrects: str | None = None,
          client_or_context: str | None = None) -> dict:
-    return {"text": text, "about": about, "client_or_context": client_or_context, "nature": nature, "corrects": corrects}
+    return {"text": text, "about": about, "client_or_context": client_or_context, "nature": nature, "corrects": corrects,
+            "technologies": []}
 
 
 def test_clear_facts_are_saved_to_my_profile_and_can_be_undone(

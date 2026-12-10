@@ -103,6 +103,8 @@ class Turn:
     refs: dict[str, Any]
     statements: list[dict[str, Any]]
     preparation: str
+    projects: list[dict[str, Any]]  # My Profile's projects, to match the ones the applicant describes
+    known: str  # the applicant's earlier messages in this conversation (names, links and years they wrote)
 
 
 def prepare(session: Session, application_id: uuid.UUID, content: str | None) -> Turn:
@@ -132,7 +134,9 @@ def prepare(session: Session, application_id: uuid.UUID, content: str | None) ->
         statements=statements, history=[(m.role, m.content) for m in history],
         current_resume=current_resume(session, application_id), preparation=preparation)
     turn = Turn(conversation.id, history[-1].id, history[-1].content, prompt, job.id,
-                assistant_chat.refs(profile, statements), statements, preparation)
+                assistant_chat.refs(profile, statements), statements, preparation,
+                [p.model_dump(mode="json") for p in profile.projects],
+                "\n".join(m.content for m in history[:-1] if m.role == "user")[-60_000:])
     session.commit()
     return turn
 
@@ -171,7 +175,8 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
     if answered:  # otherwise another reply answered it meanwhile: keep that one, act on nothing
         proposals = conversation_memory.capture(
             session, conversation_id=conversation.id, message_id=turn.answering, message=turn.message,
-            application_id=application_id, facts=output.remember, refs=turn.refs, statements=turn.statements)
+            application_id=application_id, facts=output.remember, refs=turn.refs, statements=turn.statements,
+            projects=output.projects, existing_projects=turn.projects, known=turn.known)
         session.add(ConversationMessage(id=uuid.uuid4(), conversation_id=conversation.id, role="assistant",
                                         content=text[:100_000], model_id=model_id,
                                         prompt_version=assistant_chat.PROMPT_VERSION, run_id=result.run_id,

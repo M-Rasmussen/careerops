@@ -22,7 +22,7 @@ const prep = (status: ResumePreparation["status"], draft: string | null = null):
 
 /** A live-mode adapter whose conversation endpoints keep messages in memory; `fail` makes the next reply fail. */
 function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}, start: Partial<Conversation> = {}) {
-  const convo: Conversation = { messages: [], learned: [], preparation: prep("not_started"), ...start };
+  const convo: Conversation = { messages: [], learned: [], preparation: prep("not_started"), projects: [], ...start };
   const state = { fail: false };
   const snapshot = () => ({ ...convo, messages: [...convo.messages], learned: [...convo.learned] });
   const adapter = spiedAdapter({
@@ -35,6 +35,12 @@ function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}, 
         throw new ApiError(502, "The assistant couldn't reply: The provider is rate limiting requests. Your message is saved; try again.");
       }
       convo.messages.push(msg(`a${convo.messages.length}`, "assistant", "Lead with your API work.\n- Mention the mentoring."));
+      return snapshot();
+    },
+    updateLearnedGroup: async (_id, messageId, body) => {
+      convo.learned = convo.learned.map((l) => l.message_id !== messageId ? l : body.action === "undo"
+        ? (l.status === "accepted" ? { ...l, status: "undone" } : l)
+        : l.status === "pending" ? { ...l, status: body.action === "confirm" ? "accepted" : "dismissed" } : l);
       return snapshot();
     },
     updateLearned: async (_id, itemId, action) => {
@@ -112,17 +118,54 @@ const learned = (id: string, status: LearnedItem["status"], text: string, reason
 describe("Résumé assistant", () => {
   it("shows what it learned under the message, with Undo, and asks before saving unclear facts", async () => {
     const { adapter } = adapterWith(CLOUD, {}, {
-      messages: [msg("u0", "user", "I migrated 3 services to Kubernetes."), msg("a1", "assistant", "Great.")],
+      messages: [msg("u0", "user", "I migrated 3 services to Kubernetes."), msg("a1", "assistant", "Great."),
+                 msg("u2", "user", "I think I built a Kafka consumer.")],
       learned: [learned("l1", "accepted", "Migrated 3 services to Kubernetes"),
-                learned("l2", "pending", "Built a Kafka consumer", "You sounded unsure, so I didn't save it automatically.")],
+                { ...learned("l2", "pending", "Built a Kafka consumer", "You sounded unsure, so I didn't save it automatically."),
+                  message_id: "u2" }],
     });
     const { id, section } = await open(adapter);
-    expect(await within(section).findByText(/Saved to My Profile \(experience\): “Migrated 3 services/)).toBeInTheDocument();
+    expect(await within(section).findByText(/Saved to My Profile: experience: “Migrated 3 services/)).toBeInTheDocument();
     await userEvent.click(within(section).getByRole("button", { name: "Undo" }));
-    expect(adapter.updateLearned).toHaveBeenCalledWith(id, "l1", "undo");
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "undo" });
     expect(within(section).getByText(/You sounded unsure/)).toBeInTheDocument();
     await userEvent.click(within(section).getByRole("button", { name: "Save" }));
-    expect(adapter.updateLearned).toHaveBeenCalledWith(id, "l2", "confirm");
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u2", { action: "confirm" });
+  });
+
+  it("summarizes a new project and its details in one line", async () => {
+    const project: LearnedItem = { ...learned("p1", "accepted", ""), action: "project",
+      payload: { name: "Java Test Automation Framework", new: true, fields: { technologies: ["Selenium WebDriver", "TestNG"] } } };
+    const { adapter } = adapterWith(CLOUD, {}, {
+      messages: [msg("u0", "user", "I built a Java Test Automation Framework.")],
+      learned: [project, learned("l1", "accepted", "Implemented parallel test execution"),
+                learned("l2", "accepted", "Implemented automated screenshot capture")],
+    });
+    const { section } = await open(adapter);
+    expect(await within(section).findByText(
+      /Saved to My Profile: new project “Java Test Automation Framework” · 2 details · Selenium WebDriver, TestNG/)).toBeInTheDocument();
+    expect(within(section).queryByText(/“Implemented parallel test execution”/)).not.toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Details" }));
+    expect(within(section).getByText(/“Implemented parallel test execution”/)).toBeInTheDocument();
+  });
+
+  it("asks once for the project of details that need one", async () => {
+    const need = (id: string, text: string): LearnedItem =>
+      ({ ...learned(id, "pending", text, "Which job or project is this part of?"),
+         payload: { text, nature: "project", needs_record: "projects" } });
+    const { adapter } = adapterWith(CLOUD, {}, {
+      messages: [msg("u0", "user", "I implemented parallel test execution and screenshot capture.")],
+      learned: [need("l1", "Implemented parallel test execution"), need("l2", "Implemented screenshot capture")],
+      projects: [{ id: "p1", name: "CareerOps" }],
+    });
+    const { id, section } = await open(adapter);
+    const save = await within(section).findByRole("button", { name: "Save" });
+    expect(within(section).getAllByRole("combobox", { name: "Project" })).toHaveLength(1); // one choice for the message
+    expect(save).toBeDisabled();
+    await userEvent.selectOptions(within(section).getByRole("combobox", { name: "Project" }), "New project…");
+    await userEvent.type(within(section).getByRole("textbox", { name: "New project name" }), "Java Test Automation Framework");
+    await userEvent.click(save);
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", new_project: "Java Test Automation Framework" });
   });
 
   it("asks for answers when preparation needs attention, and Skip writes the résumé now", async () => {

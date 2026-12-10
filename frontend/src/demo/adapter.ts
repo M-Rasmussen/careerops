@@ -331,10 +331,11 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {
       getApp(id);
-      return { messages: [], learned: [], preparation: notStarted(id) };
+      return { messages: [], learned: [], preparation: notStarted(id), projects: [] };
     },
     async sendConversationMessage() { throw new ApiError(400, "The demo doesn't contact an AI provider."); },
     async updateLearned() { throw new ApiError(404, "Not found"); },
+    async updateLearnedGroup() { throw new ApiError(404, "Not found"); },
     async listResumePreparations() { return []; },
     async startResumePreparation() { throw new ApiError(400, "The demo doesn't prepare résumés: no AI provider is contacted."); },
     async restoreResumeRevision() { throw new ApiError(404, "That résumé revision isn't available."); },
