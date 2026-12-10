@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from pypdf import PdfReader
 
-from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY  # v5 and v6 share the structured layout (renderer v2)
+from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY  # v5-v7 share the structured layout
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_versions import assemble, parse
 from app.models import Document, DocumentVersion, RenderedDocumentVersion
@@ -39,7 +39,7 @@ def renderer_for(prompt_version: str) -> Any:
     """resume-draft-v7 approvals render with resume-render-v3 (compact); v5/v6 approvals (groups, categorized skills,
     project links) with resume-render-v2; every earlier
     approval keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
-    if prompt_version == "resume-draft-v7":
+    if prompt_version in BASELINE_VERSIONS:  # v7 and its revisions
         return resume_render_v3  # compact (the applicant's résumé is the formatting baseline)
     return resume_render_v2 if prompt_version in V5_FAMILY else resume_render
 FINGERPRINT_VERSION = "approval-content-v1"

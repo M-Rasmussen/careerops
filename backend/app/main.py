@@ -1,3 +1,4 @@
+import os
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,20 +9,24 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import
+from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
-from app.services.worker import MatchWorker, SyncWorker
+from app.services.worker import MatchWorker, ResumeWorker, SyncWorker
 
 worker = SyncWorker(SessionLocal, get_discovery_env())
 match_worker = MatchWorker(SessionLocal, get_matching_queue_env())
+resume_worker = ResumeWorker(SessionLocal, os.environ.get("RESUME_WORKER_ENABLED", "true").lower() != "false",
+                             max(1, min(int(os.environ.get("RESUME_CONCURRENCY", "2")), 4)))
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     worker.start()  # no-op when DISCOVERY_WORKER_ENABLED=false (tests)
+    resume_worker.start()
     match_worker.start()  # processes queued assessments only; enqueues nothing (MATCHING_WORKER_ENABLED=false in tests)
     yield
+    resume_worker.stop()
     match_worker.stop()
     worker.stop()
 
@@ -101,6 +106,7 @@ app.include_router(applicant_info.router)
 app.include_router(application_documents.router)
 app.include_router(document_drafts.router)
 app.include_router(conversations.router)
+app.include_router(resume_preparation.router)
 app.include_router(resume_import.router)
 app.include_router(documents.router)
 

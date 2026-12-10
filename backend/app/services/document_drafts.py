@@ -98,13 +98,16 @@ def expire_interrupted(session: Session, application_id: uuid.UUID | None = None
 
 
 def start(session: Session, settings: GenerationSettings, application_id: uuid.UUID, model_id: str,
-          idempotency_key: uuid.UUID) -> Started:
+          idempotency_key: uuid.UUID, *, prompt_version: str | None = None, revision_of: uuid.UUID | None = None,
+          instruction: str | None = None) -> Started:
     """Records a generating draft, or returns the draft an earlier request with this key created. Raises
-    ai_usage.ModelNotAllowedError, DraftNotFoundError, DraftConflictError or GenerationInputError."""
+    ai_usage.ModelNotAllowedError, DraftNotFoundError, DraftConflictError or GenerationInputError. A revision
+    (resume-revise-v1) records the draft it revises and the applicant's request."""
     if settings.find(model_id) is None:
         raise ai_usage.ModelNotAllowedError("This model isn't one of the configured generation models.")
+    version = prompt_version or PROMPT_VERSION
     # The original résumé (master résumé, contact details removed), read before any lock: v7's baseline.
-    baseline = resume_baseline.original_resume(session) if PROMPT_VERSION in BASELINE_VERSIONS else ""
+    baseline = resume_baseline.original_resume(session) if version in BASELINE_VERSIONS else ""
     try:
         application = _lock_application(session, application_id)
         existing = session.scalar(select(DocumentDraft).where(DocumentDraft.idempotency_key == idempotency_key))
@@ -126,7 +129,8 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
         posting = JobPosting(job.id, job.company, job.title, job.description)
         draft = DocumentDraft(
             id=uuid.uuid4(), application_id=application_id, kind="resume", status="generating", version=1,
-            model_id=model_id, prompt_version=PROMPT_VERSION, idempotency_key=idempotency_key,
+            model_id=model_id, prompt_version=version, idempotency_key=idempotency_key, revision_of=revision_of,
+            instruction=instruction,
             snapshot_version=FROM_PROFILE, runner=RUNNER, evidence=evidence_to_json(evidence),
             job_description_sha256=hashlib.sha256((job.description or "").encode()).hexdigest(),
         )
@@ -153,12 +157,14 @@ USAGE_ERRORS: dict[type[Exception], str] = {
 
 def run(factory: Callable[[], Session], settings: GenerationSettings, draft_id: uuid.UUID, model_id: str,
         evidence: ResumeEvidence, job: JobPosting, *, catalog: pricing.PriceCatalog | None = None,
-        provider: ModelProvider | None = None, prompt_version: str | None = None) -> None:
+        provider: ModelProvider | None = None, prompt_version: str | None = None,
+        revision: dict[str, Any] | None = None) -> None:
     """The background step, with the prompt version the draft records. Never raises; every outcome ends in finish().
     No automatic retry."""
     try:
         result = generate_from_evidence(factory, settings, model_id, evidence, job, operation_id=draft_id,
-                                        catalog=catalog, provider=provider, prompt_version=prompt_version or PROMPT_VERSION)
+                                        catalog=catalog, provider=provider, prompt_version=prompt_version or PROMPT_VERSION,
+                                        revision=revision)
     except ProviderError as exc:
         finish(factory, draft_id, error=(exc.reason[:40], ai_usage.describe(exc)))
     except tuple(USAGE_ERRORS) as exc:
@@ -450,7 +456,8 @@ def summary(draft: DocumentDraft) -> dict[str, Any]:
     return {
         "id": draft.id, "application_id": draft.application_id, "kind": draft.kind, "status": draft.status,
         "model_id": draft.model_id, "created_at": draft.created_at, "updated_at": draft.updated_at,
-        "error_type": draft.error_type, "error": draft.error,
+        "error_type": draft.error_type, "error": draft.error, "revision_of": draft.revision_of,
+        "instruction": draft.instruction,
         "blocking_issues": sum(i["severity"] == "blocking" for i in issues) if draft.report else None,
         "warnings": sum(i["severity"] == "warning" for i in issues) if draft.report else None,
     }

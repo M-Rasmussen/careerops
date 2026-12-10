@@ -31,9 +31,9 @@ def response_format(prompt_version: str) -> dict[str, Any]:
 
 
 def build_messages(evidence: ResumeEvidence, company: str, title: str, description: str | None,
-                   prompt_version: str) -> list[dict[str, str]]:
+                   prompt_version: str, revision: dict[str, Any] | None = None) -> list[dict[str, str]]:
     if prompt_version in v5.FAMILY:
-        return v5.build_messages(evidence, company, title, description, prompt_version)
+        return v5.build_messages(evidence, company, title, description, prompt_version, revision)
     return v4.build_messages(evidence, company, title, description, prompt_version)
 
 

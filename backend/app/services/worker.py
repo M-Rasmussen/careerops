@@ -113,3 +113,46 @@ class MatchWorker:
             if worked is None:
                 self._wake.wait(self._env.poll_seconds)
                 self._wake.clear()
+
+
+RESUME_WAKE = threading.Event()  # set when résumé work is queued (the API), so a worker starts at once
+
+
+class ResumeWorker:
+    """Résumé preparation queue (resume_preparation): `concurrency` threads, each preparing one application at a time
+    (claims use SKIP LOCKED, so applications are prepared independently). Every model call is metered (budget, cost
+    cap, allowlist). Disable with RESUME_WORKER_ENABLED=false (tests run resume_preparation.run_next inline)."""
+
+    def __init__(self, factory: Callable[[], Session], enabled: bool, concurrency: int, poll_seconds: float = 5) -> None:
+        self._factory, self._enabled, self._concurrency, self._poll = factory, enabled, concurrency, poll_seconds
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    def start(self) -> None:
+        if not self._enabled or self._threads:
+            return
+        for i in range(self._concurrency):
+            t = threading.Thread(target=self._loop, name=f"resume-worker-{i}", daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop(self) -> None:
+        self._stop.set()
+        RESUME_WAKE.set()
+        for t in self._threads:
+            t.join(timeout=5)  # a model call in progress is abandoned; the row is recovered after a restart
+        self._threads.clear()
+
+    def _loop(self) -> None:
+        from app.config import get_generation_settings
+        from app.services.resume_preparation import run_next
+
+        while not self._stop.is_set():
+            worked = False
+            try:
+                worked = run_next(self._factory, get_generation_settings())
+            except Exception:  # never let the thread die; the row is recovered from the queue
+                log.exception("Résumé worker iteration failed")
+            if not worked:
+                RESUME_WAKE.wait(self._poll)
+                RESUME_WAKE.clear()

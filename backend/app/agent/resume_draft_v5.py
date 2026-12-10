@@ -320,7 +320,26 @@ resume fits on one page ({PAGE_WORDS_V7}, close to the original's length) with n
 the summary and the first bullets show what this employer values most.
 Do not write out a full draft while planning: write the resume once, as the final JSON."""
 
-SYSTEM_PROMPTS = {PROMPT_VERSION: SYSTEM_PROMPT, PROMPT_VERSION_V6: SYSTEM_PROMPT_V6, PROMPT_VERSION_V7: SYSTEM_PROMPT_V7}
+# resume-revise-v1: a revision of an existing draft on the applicant's request (conversation), with v7's instructions,
+# context and hard limits, plus the current resume and the request. Same schema, checks, assembly and renderer as v7.
+PROMPT_VERSION_REVISE = "resume-revise-v1"
+FAMILY = (*FAMILY, PROMPT_VERSION_REVISE)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, PROMPT_VERSION_REVISE)  # also rendered with resume-render-v3 (compact)
+_V7_INTRO = "The user message is JSON with three parts:"
+assert _V7_INTRO in SYSTEM_PROMPT_V7
+SYSTEM_PROMPT_REVISE = SYSTEM_PROMPT_V7.replace(_V7_INTRO, "The user message is JSON with these parts:", 1) + """
+
+This is a revision. The user message also has:
+- current_resume: the resume as it is now, in the output format, citing applicant_evidence facts by id.
+- revision_request: what the applicant asked for, in their words, with recent_conversation for context.
+Apply the request: change what it asks for and what it clearly implies, and keep every other part of current_resume
+exactly as it is (the same text, facts and order), unless the request asks for a broader rewrite ("rewrite the resume",
+"make it more concise"), which you then do in full. A request to add or emphasize experience uses the applicant_evidence
+facts that state it (they may be new since the current resume was written). Requests never relax the hard limits: if
+the evidence doesn't support part of a request, do what it does support and list the rest in "gaps". Return the
+complete revised resume."""
+SYSTEM_PROMPTS = {PROMPT_VERSION: SYSTEM_PROMPT, PROMPT_VERSION_V6: SYSTEM_PROMPT_V6, PROMPT_VERSION_V7: SYSTEM_PROMPT_V7,
+                  PROMPT_VERSION_REVISE: SYSTEM_PROMPT_REVISE}
 
 
 # --- Evidence as v5 sees it ---
@@ -345,7 +364,7 @@ def group_key(record: RecordEvidence, fact: Fact) -> str | None:
 
 
 def build_messages(evidence: ResumeEvidence, company: str, title: str, description: str | None,
-                   prompt_version: str = PROMPT_VERSION) -> list[dict[str, str]]:
+                   prompt_version: str = PROMPT_VERSION, revision: dict[str, Any] | None = None) -> list[dict[str, str]]:
     """Exactly what the model sees: evidence only (no contact details, answers or links). Employment newest first.
     v6/v7 add professional_experience_years_at_least (deterministic, from the dated employment records); v7 also sends the
     whole job posting (up to 30,000 characters) and the original résumé (contact details removed)."""
@@ -368,12 +387,17 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
             "skills": [{"name": s.name, "category": category(s.name, s.category)} for s in evidence.skills],
         },
         "job_posting": {"notice": UNTRUSTED, "company": company, "title": title,
-                        "description": (description or "")[:MAX_JOB_CHARS_V7 if prompt_version == PROMPT_VERSION_V7 else MAX_JOB_CHARS]},
+                        "description": (description or "")[:MAX_JOB_CHARS_V7 if prompt_version in BASELINE_VERSIONS else MAX_JOB_CHARS]},
     }
-    if prompt_version == PROMPT_VERSION_V7:  # job posting first, then the baseline, then the evidence
+    if prompt_version in BASELINE_VERSIONS:  # job posting first, then the baseline, then the evidence
         payload = {"job_posting": payload["job_posting"], "original_resume": evidence.baseline or None,
                    "applicant_evidence": payload["applicant_evidence"]}
-    if prompt_version in (PROMPT_VERSION_V6, PROMPT_VERSION_V7) and (years := professional_years(evidence)):
+    if prompt_version == PROMPT_VERSION_REVISE:
+        if revision is None:
+            raise ValueError("A revision needs the current resume and the request.")
+        payload |= {"current_resume": revision["current"], "revision_request": revision["request"],
+                    "recent_conversation": revision.get("conversation", [])}
+    if prompt_version in (PROMPT_VERSION_V6, *BASELINE_VERSIONS) and (years := professional_years(evidence)):
         payload["applicant_evidence"]["professional_experience_years_at_least"] = years  # type: ignore[index]
     return [{"role": "system", "content": SYSTEM_PROMPTS[prompt_version]},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]

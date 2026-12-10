@@ -1,12 +1,16 @@
 """Conversations with the career assistant about an application (Stage 2). A reply is one metered model call
 (`ai_usage.metered_completion`: allowlisted model, per-call cap, monthly budget, usage ledger), made with no database
 transaction open. The applicant's message is saved first, so it survives a failed reply; replying again answers the
-latest unanswered message. Nothing here changes My Profile, drafts or documents."""
+latest unanswered message. The reply is structured (assistant-chat-v2): facts the applicant stated go through
+conversation_memory's deterministic checks; a résumé change request or "write it now" queues résumé work
+(resume_preparation) after the reply is committed. Status notes from the résumé worker are assistant messages too
+(`post_assistant`)."""
 
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -15,8 +19,11 @@ from sqlalchemy.orm import Session
 from app.agent import assistant_chat, pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.config import GenerationSettings
-from app.models import Application, Conversation, ConversationMessage, ProfileStatement
-from app.services import ai_usage, resume_baseline
+from app.agent.resume_facts import evidence_from_json
+from app.agent.resume_revision import readable
+from app.agent.resume_versions import assemble, parse
+from app.models import Application, Conversation, ConversationMessage, DocumentDraft, ProfileProposal, ResumePreparation
+from app.services import ai_usage, conversation_memory, profile_statements, resume_baseline
 from app.services.applicant_profile import get_profile, lock_profile
 
 MAX_MESSAGE_CHARS = 20_000
@@ -54,12 +61,48 @@ def _lock(session: Session, application_id: uuid.UUID) -> Conversation:
                            .with_for_update()).one()
 
 
+def post_assistant(session: Session, application_id: uuid.UUID, content: str, model_id: str | None,
+                   prompt_version: str) -> ConversationMessage:
+    """A message from the assistant that answers nothing (a status note or questions from résumé preparation)."""
+    conversation = _lock(session, application_id)
+    message = ConversationMessage(id=uuid.uuid4(), conversation_id=conversation.id, role="assistant", content=content,
+                                  model_id=model_id, prompt_version=prompt_version, created_at=datetime.now(UTC))
+    session.add(message)
+    conversation.updated_at = datetime.now(UTC)
+    return message
+
+
+CHAT_VERSIONS = ("assistant-chat-v1", assistant_chat.PROMPT_VERSION)
+
+
+def unanswered(history: list[ConversationMessage]) -> int | None:
+    """Index of the applicant's latest message if no chat reply follows it (status notes don't answer anything)."""
+    last = max((i for i, m in enumerate(history) if m.role == "user"), default=None)
+    if last is None or any(m.role == "assistant" and m.prompt_version in CHAT_VERSIONS for m in history[last + 1:]):
+        return None
+    return last
+
+
+def current_resume(session: Session, application_id: uuid.UUID) -> dict[str, Any] | None:
+    from app.services.resume_preparation import current_draft
+    draft = current_draft(session, application_id)
+    if draft is None or not draft.content:
+        return None
+    resume = assemble(evidence_from_json(draft.evidence), parse(draft.prompt_version, draft.content), None,
+                      draft.prompt_version)
+    return readable(resume) if hasattr(resume, "skill_groups") else None  # type: ignore[arg-type]
+
+
 @dataclass(frozen=True)
 class Turn:
     conversation_id: uuid.UUID
     answering: uuid.UUID  # the applicant's message being answered
+    message: str
     prompt: list[dict[str, str]]
     job_id: uuid.UUID
+    refs: dict[str, Any]
+    statements: list[dict[str, Any]]
+    preparation: str
 
 
 def prepare(session: Session, application_id: uuid.UUID, content: str | None) -> Turn:
@@ -72,45 +115,69 @@ def prepare(session: Session, application_id: uuid.UUID, content: str | None) ->
         conversation.updated_at = datetime.now(UTC)
         session.flush()
     history = messages(session, conversation)
-    if not history or history[-1].role != "user":
+    last = unanswered(history)
+    if last is None:
         session.rollback()
         raise NothingToAnswerError("There's no message to answer. Write one first.")
+    history = history[:last + 1]  # notes posted after it aren't part of this turn
     application = session.get(Application, application_id)
     job = application.job  # type: ignore[union-attr]
     lock_profile(session, shared=True)  # the profile as one consistent state
-    other = [s.text for s in session.scalars(select(ProfileStatement).where(
-        ProfileStatement.status == "active", ProfileStatement.experience_id.is_(None),
-        ProfileStatement.project_id.is_(None)).order_by(ProfileStatement.created_at))]
+    profile = get_profile(session)
+    statements = profile_statements.list_statements(session)
+    prep = session.get(ResumePreparation, application_id)
+    preparation = prep.status if prep else "not_started"
     prompt = assistant_chat.build_messages(
-        company=job.company, title=job.title, description=job.description, baseline=baseline,
-        profile=get_profile(session), other=other, history=[(m.role, m.content) for m in history])
-    turn = Turn(conversation.id, history[-1].id, prompt, job.id)
+        company=job.company, title=job.title, description=job.description, baseline=baseline, profile=profile,
+        statements=statements, history=[(m.role, m.content) for m in history],
+        current_resume=current_resume(session, application_id), preparation=preparation)
+    turn = Turn(conversation.id, history[-1].id, history[-1].content, prompt, job.id,
+                assistant_chat.refs(profile, statements), statements, preparation)
     session.commit()
     return turn
 
 
+@dataclass(frozen=True)
+class Replied:
+    messages: list[ConversationMessage]
+    proposals: list[ProfileProposal]
+    resume_change: str | None
+    write_resume_now: bool
+    answered_questions: bool  # the applicant answered while résumé preparation waited for them
+
+
 def reply(session: Session, factory: Callable[[], Session], settings: GenerationSettings, application_id: uuid.UUID,
           content: str | None, model_id: str, *, catalog: pricing.PriceCatalog | None = None,
-          provider: ModelProvider | None = None) -> list[ConversationMessage]:
-    """Saves `content` (when given), answers the latest unanswered message, and returns the whole conversation. Raises
-    ApplicationNotFoundError, NothingToAnswerError, ai_usage.UsageError subclasses, pricing.PricingUnavailableError or
-    ProviderError (the applicant's message stays saved; the cost of a failed call is recorded)."""
+          provider: ModelProvider | None = None) -> Replied:
+    """Saves `content` (when given), answers the latest unanswered message, saves what the checks allow it to
+    remember, and returns the conversation. Raises ApplicationNotFoundError, NothingToAnswerError, ai_usage.UsageError
+    subclasses, pricing.PricingUnavailableError or ProviderError (the applicant's message stays saved; the cost of a
+    failed call is recorded)."""
     if settings.find(model_id) is None:
         raise ai_usage.ModelNotAllowedError("This model isn't one of the configured generation models.")
     turn = prepare(session, application_id, content)
     result = ai_usage.metered_completion(factory, settings, model_id, turn.prompt, kind="assistant_chat",
                                          operation_id=uuid.uuid4(), job_id=turn.job_id, catalog=catalog,
-                                         provider=provider)
-    text = (result.reply.content or "").strip()
+                                         provider=provider, response_format=assistant_chat.response_format(),
+                                         validate=assistant_chat.ChatOutput.model_validate)
+    output: assistant_chat.ChatOutput = result.data
+    text = output.reply.strip()
     if not text:
         raise ProviderError("invalid_response", "The model returned an empty reply", reason="invalid_response")
     conversation = _lock(session, application_id)
     latest = messages(session, conversation)
-    if latest and latest[-1].id == turn.answering:  # otherwise another reply answered it meanwhile: keep that one
+    answered = unanswered(latest) is not None and latest[unanswered(latest)].id == turn.answering  # type: ignore[index]
+    proposals: list[ProfileProposal] = []
+    if answered:  # otherwise another reply answered it meanwhile: keep that one, act on nothing
+        proposals = conversation_memory.capture(
+            session, conversation_id=conversation.id, message_id=turn.answering, message=turn.message,
+            application_id=application_id, facts=output.remember, refs=turn.refs, statements=turn.statements)
         session.add(ConversationMessage(id=uuid.uuid4(), conversation_id=conversation.id, role="assistant",
                                         content=text[:100_000], model_id=model_id,
                                         prompt_version=assistant_chat.PROMPT_VERSION, run_id=result.run_id,
                                         created_at=datetime.now(UTC)))
         conversation.updated_at = datetime.now(UTC)
     session.commit()
-    return messages(session, conversation)
+    return Replied(messages(session, conversation), proposals,
+                   (output.resume_change or "").strip() or None if answered else None,
+                   output.write_resume_now and answered, answered and turn.preparation == "needs_attention")

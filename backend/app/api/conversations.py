@@ -4,7 +4,7 @@ the model). Errors carry safe messages only: no provider bodies, prompts or keys
 import uuid
 from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,8 +15,10 @@ from app.agent.provider import ModelProvider, ProviderError
 from app.api.document_drafts import get_generation_provider, get_price_catalog
 from app.config import GenerationSettings, get_generation_settings
 from app.db import get_db, get_session_factory
-from app.services import ai_usage
+from app.api.resume_preparation import PreparationRead
+from app.services import ai_usage, conversation_memory, resume_preparation
 from app.services import conversations as service
+from app.services.worker import RESUME_WAKE
 
 router = APIRouter(prefix="/api/applications/{application_id}/conversation", tags=["conversations"])
 
@@ -31,8 +33,25 @@ class MessageRead(BaseModel):
     created_at: datetime
 
 
+class ProposalRead(BaseModel):
+    """Something the assistant learned (accepted: saved to your professional knowledge; pending: waits for you)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    message_id: uuid.UUID
+    action: Literal["add", "correct"]
+    status: Literal["pending", "accepted", "dismissed", "undone"]
+    auto: bool
+    payload: dict[str, Any]
+    reason: str | None
+    created_at: datetime
+
+
 class ConversationRead(BaseModel):
     messages: list[MessageRead]
+    learned: list[ProposalRead]
+    preparation: PreparationRead
 
 
 class MessageCreate(BaseModel):
@@ -49,7 +68,16 @@ def get_conversation(application_id: uuid.UUID, session: Session = Depends(get_d
         conversation = service.find(session, application_id)
     except service.ApplicationNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found") from None
-    return ConversationRead(messages=[MessageRead.model_validate(m) for m in service.messages(session, conversation)])
+    return _read(session, application_id, conversation)
+
+
+def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> ConversationRead:
+    return ConversationRead(
+        messages=[MessageRead.model_validate(m) for m in service.messages(session, conversation)],
+        learned=[ProposalRead.model_validate(p) for p in
+                 (conversation_memory.for_conversation(session, conversation.id) if conversation else [])],
+        preparation=PreparationRead(**resume_preparation.read(resume_preparation.get(session, application_id),
+                                                              application_id)))
 
 
 @router.post("/messages", response_model=ConversationRead)
@@ -64,8 +92,8 @@ def send_message(
     any model call (model, budget, cost cap, configuration); 503 prices unavailable; 502 the model call failed (the
     message is kept: send again without content to retry)."""
     try:
-        rows = service.reply(session, factory, settings, application_id, payload.content, payload.model,
-                             catalog=catalog, provider=provider)
+        replied = service.reply(session, factory, settings, application_id, payload.content, payload.model,
+                                catalog=catalog, provider=provider)
     except service.ApplicationNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found") from None
     except service.NothingToAnswerError as exc:
@@ -78,4 +106,48 @@ def send_message(
     except ProviderError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
                             detail=f"The assistant couldn't reply: {ai_usage.describe(exc)} Your message is saved; try again.") from None
-    return ConversationRead(messages=[MessageRead.model_validate(m) for m in rows])
+    _queue(session, settings, application_id, payload.model, replied)
+    return _read(session, application_id, service.find(session, application_id))
+
+
+def _queue(session: Session, settings: GenerationSettings, application_id: uuid.UUID, model: str,
+           replied: service.Replied) -> None:
+    """After the reply is saved: a change request revises the résumé, "write it now" or an answer to the questions
+    continues preparation. A refusal (submitted application, model not allowed) leaves the reply as it is."""
+    task = ("revise" if replied.resume_change else
+            "generate" if replied.write_resume_now or replied.answered_questions else None)
+    if task is None:
+        return
+    try:
+        resume_preparation.request(session, settings, application_id, task=task, model_id=model,
+                                   instruction=replied.resume_change)
+        RESUME_WAKE.set()
+    except (resume_preparation.PreparationError, ai_usage.UsageError):
+        session.rollback()
+
+
+def _proposal_action(action: str):  # type: ignore[no-untyped-def]
+    def handler(application_id: uuid.UUID, proposal_id: uuid.UUID, session: Session = Depends(get_db)) -> ConversationRead:
+        try:
+            conversation = service.find(session, application_id)
+            if conversation is None:
+                raise conversation_memory.ProposalError("Not found", 404)
+            if action == "confirm":
+                conversation_memory.confirm(session, conversation.id, proposal_id, application_id)
+            elif action == "dismiss":
+                conversation_memory.dismiss(session, conversation.id, proposal_id)
+            else:
+                conversation_memory.undo(session, conversation.id, proposal_id)
+            session.commit()
+        except service.ApplicationNotFoundError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Application not found") from None
+        except conversation_memory.ProposalError as exc:
+            session.rollback()
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+        return _read(session, application_id, conversation)
+    return handler
+
+
+for _action in ("confirm", "dismiss", "undo"):
+    router.add_api_route(f"/learned/{{proposal_id}}/{_action}", _proposal_action(_action), methods=["POST"],
+                         response_model=ConversationRead, name=f"learned_{_action}")

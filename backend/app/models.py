@@ -1127,6 +1127,9 @@ class DocumentDraft(Base):
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     error_type: Mapped[str | None] = mapped_column(String(40))
     error: Mapped[str | None] = mapped_column(String(500))  # a safe, user-facing message (never provider bodies)
+    # A revision (resume-revise-v1): the draft it revised and the applicant's request, in their words.
+    revision_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
+    instruction: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -1263,4 +1266,68 @@ class ConversationMessage(Base):
         CheckConstraint("role = 'user' OR (model_id IS NOT NULL AND prompt_version IS NOT NULL)",
                         name="ck_conversation_messages_assistant"),
         Index("ix_conversation_messages_conversation", "conversation_id", "created_at"),
+    )
+
+
+PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready", "failed")
+PREPARATION_TASKS = ("prepare", "generate", "revise")
+
+
+class ResumePreparation(Base):
+    """The AI's résumé work for one application (no row = not started). `task` is what the worker does when the row is
+    queued: prepare (ask questions once if they'd materially help, else generate), generate, or revise the current
+    draft with `instruction`. `draft_id` = the current résumé (restoring an earlier revision points here). Separate from
+    the application's own status; never submits anything."""
+
+    __tablename__ = "resume_preparations"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    task: Mapped[str] = mapped_column(String(12))
+    instruction: Mapped[str | None] = mapped_column(Text)
+    model_id: Mapped[str] = mapped_column(String(220))
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
+    questions_asked: Mapped[bool] = mapped_column(Boolean, default=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(String(500))  # safe, user-facing
+    runner: Mapped[str | None] = mapped_column(String(36))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint(f"status IN {PREPARATION_STATUSES}", name="ck_resume_preparations_status"),
+        CheckConstraint(f"task IN {PREPARATION_TASKS}", name="ck_resume_preparations_task"),
+        CheckConstraint("task <> 'revise' OR instruction IS NOT NULL", name="ck_resume_preparations_instruction"),
+        Index("ix_resume_preparations_queue", "status", "updated_at"),
+    )
+
+
+PROPOSAL_STATUSES = ("pending", "accepted", "dismissed", "undone")
+
+
+class ProfileProposal(Base):
+    """Something the applicant said in a conversation that would change their professional knowledge: an addition or a
+    correction of a statement. Validated by deterministic checks; `auto` = accepted without asking (clear, additive,
+    their own words, no duplicate or conflict); otherwise pending with `reason` until confirmed or dismissed. Accepted
+    ones point to the statement they created (which outlives the conversation)."""
+
+    __tablename__ = "profile_proposals"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    message_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversation_messages.id", ondelete="CASCADE"))
+    action: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(12))
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    reason: Mapped[str | None] = mapped_column(String(300))
+    statement_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profile_statements.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("action IN ('add', 'correct')", name="ck_profile_proposals_action"),
+        CheckConstraint(f"status IN {PROPOSAL_STATUSES}", name="ck_profile_proposals_status"),
+        Index("ix_profile_proposals_conversation", "conversation_id"),
     )

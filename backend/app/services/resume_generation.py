@@ -4,6 +4,7 @@ authoritative facts attached. Nothing is persisted here except the usage ledger 
 background execution and rendering come later. No prompt, evidence or output is logged."""
 
 import uuid
+from typing import Any
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -85,11 +86,13 @@ def generate_from_evidence(
     factory: Callable[[], Session], settings: GenerationSettings, model_id: str, evidence: ResumeEvidence,
     job: JobPosting, *, operation_id: uuid.UUID | None = None, catalog: pricing.PriceCatalog | None = None,
     provider: ModelProvider | None = None, now: datetime | None = None,
-    prompt_version: str = PROMPT_VERSION,
+    prompt_version: str = PROMPT_VERSION, revision: dict[str, Any] | None = None,
 ) -> ResumeGeneration:
-    """generate_resume from already-built evidence (a stored draft generates from the evidence it recorded)."""
+    """generate_resume from already-built evidence (a stored draft generates from the evidence it recorded).
+    `revision` (resume-revise-v1): the current resume, the request and recent conversation."""
     result = ai_usage.metered_completion(
-        factory, settings, model_id, build_messages(evidence, job.company, job.title, job.description, prompt_version), kind=KIND,
+        factory, settings, model_id, build_messages(evidence, job.company, job.title, job.description, prompt_version,
+                                                    revision), kind=KIND,
         response_format=response_format(prompt_version), operation_id=operation_id or uuid.uuid4(), job_id=job.id,
         catalog=catalog, provider=provider, now=now, validate=output_model(prompt_version).model_validate,
     )
