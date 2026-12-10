@@ -118,7 +118,8 @@ def test_details_without_a_clear_project_wait_once_for_a_choice(client: TestClie
     app_id = new_draft(client, "Example Health")
     model(answer("Which project was this?", remember=[fact("Implemented parallel test execution", about="general"),
                                                       fact("Implemented automated screenshot capture", about="general")]),
-          answer("Which one?", remember=[fact("Configured GitHub Actions for continuous integration", about="general")]))
+          answer("Which one?", remember=[fact("Configured GitHub Actions for continuous integration", about="general")]),
+          answer("Which one?", remember=[fact("Added Allure test reports", about="general")]))
     ok(send(client, app_id, "I implemented parallel test execution and automated screenshot capture."))
     pending = learned(client, app_id)
     assert [i["status"] for i in pending] == ["pending", "pending"]
@@ -141,6 +142,12 @@ def test_details_without_a_clear_project_wait_once_for_a_choice(client: TestClie
     ok(client.post(url(app_id, f"/learned/messages/{second}"),
                    json={"action": "confirm", "new_project": "Java Test Automation Framework"}))
     assert [s.text for s in framework(db_session).statements] == ["Configured GitHub Actions for continuous integration"]
+    ok(send(client, app_id, "I added Allure test reports."))  # the same project name typed again
+    third = learned(client, app_id)[-1]["message_id"]
+    ok(client.post(url(app_id, f"/learned/messages/{third}"),
+                   json={"action": "confirm", "new_project": "java test automation framework"}))
+    assert len(db_session.scalars(select(ApplicantProject)).all()) == 3  # reused, not a second framework
+    assert [s.text for s in framework(db_session).statements][-1] == "Added Allure test reports"
 
 
 def test_a_project_name_the_applicant_never_used_is_not_created(client: TestClient, db_session: Session, model: Any) -> None:  # noqa: F811

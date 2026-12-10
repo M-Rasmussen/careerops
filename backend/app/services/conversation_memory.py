@@ -413,6 +413,9 @@ def resolve(session: Session, conversation_id: uuid.UUID, message_id: uuid.UUID,
         if any(needs_record(p) == "projects" for p in needs):
             raise ProposalError("Choose the project these details belong to.", 422)
         raise ProposalError("Choose the job these details belong to.", 422)
+    if needs and project_id is None:  # a "new" name that's already a project in My Profile: that project
+        wanted = _norm(new_project or "")
+        project_id = next((r.id for r in session.scalars(select(ApplicantProject)) if _norm(r.name) == wanted), None)
     if needs:
         if project_id is None:
             planned = uuid.uuid4()
