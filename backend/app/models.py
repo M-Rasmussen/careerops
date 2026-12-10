@@ -682,6 +682,7 @@ class ApplicantProfile(_Timestamps, Base):
     notice_period: Mapped[str | None] = mapped_column(String(100))
     desired_compensation: Mapped[str | None] = mapped_column(String(100))
     preferred_locations: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    resume_preferences: Mapped[str | None] = mapped_column(Text)  # standing résumé-writing preferences (every application)
 
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_applicant_profiles_singleton"),
@@ -1125,6 +1126,7 @@ class DocumentDraft(Base):
     generated: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     content: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    verification: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # requested changes checked after generation
     error_type: Mapped[str | None] = mapped_column(String(40))
     error: Mapped[str | None] = mapped_column(String(500))  # a safe, user-facing message (never provider bodies)
     # A revision (resume-revise-v1): the draft it revised and the applicant's request, in their words.
@@ -1284,7 +1286,9 @@ class ResumePreparation(Base):
     application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
     status: Mapped[str] = mapped_column(String(20))
     task: Mapped[str] = mapped_column(String(12))
-    instruction: Mapped[str | None] = mapped_column(Text)
+    instruction: Mapped[str | None] = mapped_column(Text)  # the requests being worked on, for display
+    # Change requests waiting for a revision, oldest first: removed only when a revision including them succeeds.
+    requests: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     model_id: Mapped[str] = mapped_column(String(220))
     draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
     questions_asked: Mapped[bool] = mapped_column(Boolean, default=False)

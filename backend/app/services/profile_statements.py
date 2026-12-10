@@ -323,3 +323,34 @@ def list_statements(session: Session, history: bool = False) -> list[dict[str, A
             "supersedes_id": s.supersedes_id, "source": s.source, "source_detail": s.source_detail,
             "created_at": s.created_at, "updated_at": s.updated_at})
     return out
+
+
+def withdrawn_texts(session: Session, limit: int = 200) -> tuple[str, ...]:
+    """What the applicant corrected (superseded) or removed (retracted) from My Profile and that no active statement
+    still says (a line merely moved or re-saved isn't withdrawn): no longer true, so résumé writing must never state it
+    again. Newest first, at most `limit`."""
+    def norm(t: str) -> str:
+        return " ".join(t.split()).casefold()
+
+    active = {norm(t) for t in session.scalars(select(ProfileStatement.text).where(ProfileStatement.status == "active"))}
+    rows = session.scalars(select(ProfileStatement.text).where(ProfileStatement.status.in_(("superseded", "retracted")))
+                           .order_by(ProfileStatement.updated_at.desc()))
+    return tuple(dict.fromkeys(t for t in rows if norm(t) not in active))[:limit]
+
+
+def successors(session: Session) -> dict[str, str | None]:
+    """For every statement that is no longer active, as evidence sources ("statement:<id>"): the active statement that
+    now says it (following the chain of corrections), or None when it was withdrawn."""
+    rows = session.execute(select(ProfileStatement.id, ProfileStatement.status, ProfileStatement.supersedes_id)).all()
+    status = {r.id: r.status for r in rows}
+    successor = {r.supersedes_id: r.id for r in rows if r.supersedes_id is not None}
+    out: dict[str, str | None] = {}
+    for sid, st in status.items():
+        if st == "active":
+            continue
+        cur, seen = sid, set()
+        while cur in successor and cur not in seen and status.get(cur) != "active":
+            seen.add(cur)
+            cur = successor[cur]
+        out[f"statement:{sid}"] = f"statement:{cur}" if status.get(cur) == "active" else None
+    return out

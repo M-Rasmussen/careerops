@@ -24,7 +24,7 @@ from app.agent.resume_revision import readable
 from app.agent.resume_versions import assemble, parse
 from app.models import Application, Conversation, ConversationMessage, DocumentDraft, ProfileProposal, ResumePreparation
 from app.services import ai_usage, conversation_memory, profile_statements, resume_baseline
-from app.services.applicant_profile import get_profile, lock_profile
+from app.services.applicant_profile import get_profile, lock_profile, resume_preferences
 
 MAX_MESSAGE_CHARS = 20_000
 
@@ -72,7 +72,7 @@ def post_assistant(session: Session, application_id: uuid.UUID, content: str, mo
     return message
 
 
-CHAT_VERSIONS = ("assistant-chat-v1", assistant_chat.PROMPT_VERSION)
+CHAT_VERSIONS = assistant_chat.VERSIONS
 
 
 def unanswered(history: list[ConversationMessage]) -> int | None:
@@ -132,7 +132,8 @@ def prepare(session: Session, application_id: uuid.UUID, content: str | None) ->
     prompt = assistant_chat.build_messages(
         company=job.company, title=job.title, description=job.description, baseline=baseline, profile=profile,
         statements=statements, history=[(m.role, m.content) for m in history],
-        current_resume=current_resume(session, application_id), preparation=preparation)
+        current_resume=current_resume(session, application_id), preparation=preparation,
+        preferences=resume_preferences(session))
     turn = Turn(conversation.id, history[-1].id, history[-1].content, prompt, job.id,
                 assistant_chat.refs(profile, statements), statements, preparation,
                 [p.model_dump(mode="json") for p in profile.projects],
@@ -145,7 +146,7 @@ def prepare(session: Session, application_id: uuid.UUID, content: str | None) ->
 class Replied:
     messages: list[ConversationMessage]
     proposals: list[ProfileProposal]
-    resume_change: str | None
+    resume_change: dict[str, Any] | None  # a revision request: {verbatim, instruction, checklist, message_id, at}
     write_resume_now: bool
     answered_questions: bool  # the applicant answered while résumé preparation waited for them
 
@@ -183,6 +184,10 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
                                         created_at=datetime.now(UTC)))
         conversation.updated_at = datetime.now(UTC)
     session.commit()
-    return Replied(messages(session, conversation), proposals,
-                   (output.resume_change or "").strip() or None if answered else None,
+    change = None
+    if answered and output.resume_change is not None:
+        change = {"verbatim": turn.message, "instruction": output.resume_change.instruction.strip(),
+                  "checklist": [i.model_dump() for i in output.resume_change.checklist],
+                  "message_id": str(turn.answering), "at": datetime.now(UTC).isoformat()}
+    return Replied(messages(session, conversation), proposals, change,
                    output.write_resume_now and answered, answered and turn.preparation == "needs_attention")

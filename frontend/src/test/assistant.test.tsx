@@ -214,6 +214,32 @@ describe("Résumé assistant", () => {
   });
 });
 
+describe("Requested changes after a revision", () => {
+  it("says which requested changes were confirmed and which to check", async () => {
+    const verification = {
+      checked_at: "2026-12-10T11:00:00Z", retried: true, unrelated_kept: { unchanged: 5, of: 5 },
+      requests: [
+        { action: "remove" as const, where: "TIAA", old: "SQL", new: "", status: "applied" as const },
+        { action: "add" as const, where: "Java Test Automation Framework", old: "", new: "REST Assured", status: "not_applied" as const },
+        { action: "edit" as const, where: "summary", old: "", new: "", status: "unverified" as const }],
+    };
+    const drafts = [{ id: "d2", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m",
+      created_at: "2026-12-10T11:00:00Z", updated_at: "2026-12-10T11:00:00Z", error_type: null, error: null,
+      blocking_issues: 0, warnings: 0, revision_of: null, instruction: "Remove SQL from TIAA", verification }];
+    URL.createObjectURL = vi.fn(() => "blob:preview");
+    URL.revokeObjectURL = vi.fn();
+    const { adapter } = adapterWith(CLOUD, {
+      listDocumentDrafts: async () => drafts,
+      previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
+    }, { preparation: prep("ready", "d2") });
+    await open(adapter);
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    expect(await within(workspace).findByText(/Couldn't confirm this change/)).toBeInTheDocument();
+    expect(within(workspace).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
+    expect(within(workspace).getByText(/Others: 1 confirmed, 1 not checkable automatically/)).toBeInTheDocument();
+  });
+});
+
 describe("Applications: résumé preparation", () => {
   it("prepares a résumé per application and shows its status", async () => {
     const started: string[] = [];

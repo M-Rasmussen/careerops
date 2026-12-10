@@ -94,6 +94,11 @@ class ResumeEvidence:
     # resume-draft-v7: the applicant's original résumé (master résumé text, contact details removed) as the baseline;
     # "" when there is none or in evidence stored before v7.
     baseline: str = ""
+    # resume-draft-v8: the applicant's standing résumé preferences, and statements they corrected or withdrew (no
+    # longer true: never to reappear). Empty in evidence stored before v8.
+    preferences: str = ""
+    withdrawn: tuple[str, ...] = ()
+    stated: tuple[str, ...] = ()  # the applicant's requests for this draft, verbatim (their own explicit statements)
 
     def record(self, ref: str) -> RecordEvidence | None:
         return next((r for r in (*self.experience, *self.projects) if r.ref == ref), None)
@@ -376,6 +381,9 @@ def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
                        "field_of_study": e.field_of_study, "dates": e.dates} for e in ev.education],
         "skills": [{"name": s.name, "category": s.category} for s in ev.skills],
         **({"baseline_resume": ev.baseline} if ev.baseline else {}),
+        **({"preferences": ev.preferences} if ev.preferences else {}),
+        **({"withdrawn": list(ev.withdrawn)} if ev.withdrawn else {}),
+        **({"stated_requests": list(ev.stated)} if ev.stated else {}),
     }
 
 
@@ -395,4 +403,5 @@ def evidence_from_json(data: dict[str, Any]) -> ResumeEvidence:
                                         e["dates"]) for e in data["education"])
     skills = tuple(SkillEvidence(s["name"], s["category"]) for s in data["skills"])
     return ResumeEvidence(experience, projects, education, skills, {f.id: f for r in (*experience, *projects) for f in r.facts},
-                          data.get("baseline_resume") or "")
+                          data.get("baseline_resume") or "", data.get("preferences") or "",
+                          tuple(data.get("withdrawn") or ()), tuple(data.get("stated_requests") or ()))

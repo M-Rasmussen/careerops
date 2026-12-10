@@ -11,9 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.agent.resume_draft import _strip
 from app.agent.resume_facts import date_range
+from app.agent.revision_check import ChecklistItem
 from app.schemas import ApplicantProfileRead
 
-PROMPT_VERSION = "assistant-chat-v3"  # v1 (plain text), v2 (no projects) are recorded on earlier messages
+PROMPT_VERSION = "assistant-chat-v4"  # v1 (plain text), v2 (no projects), v3 (one-line resume_change) on earlier messages
+VERSIONS = ("assistant-chat-v1", "assistant-chat-v2", "assistant-chat-v3", PROMPT_VERSION)  # every chat reply
 MAX_JOB_CHARS = 30_000
 MAX_HISTORY_CHARS = 60_000  # the most recent turns that fit; older ones are left out (the model is told)
 
@@ -67,9 +69,19 @@ You answer with JSON:
   "remember" item with about = its key.
 - Never say you saved, noted or remembered anything: the app saves what passes its checks and shows it to the
   applicant under their message. You may say the details will be shown for them to check.
-- resume_change: when the applicant asks for a change to the resume (focus the summary, reword a bullet, add or remove
-  something, shorten, rewrite), their request as one clear instruction that names exactly which part, else null. The
-  change is then made for them and saved as a new revision: say in reply that you're updating it; never claim it's done.
+- resume_change: when the applicant's LATEST message asks for a change to the resume (focus the summary, reword a
+  bullet, add, remove or replace something, shorten, rewrite, polish), else null. The resume writer receives their exact
+  words; you add:
+  - instruction: the request as one clear sentence naming exactly which part.
+  - checklist: each concrete change as {action, where, old, new}: action "add", "remove", "replace" or "edit" (rewording,
+    tone, polish, review); where = the job, client, project, "summary" or "skills" it applies to, named as on the
+    resume (else ""); old = the exact text or term to remove or replace (else ""); new = what to add or the replacement,
+    in the applicant's terms (else ""). One item per change; "remove SQL from TIAA" is {"remove", "TIAA", "SQL", ""}.
+  The change is then made for them and saved as a new revision: say in reply that you're updating it; never claim it's
+  done. Never ask the applicant which experience to emphasize: the writer decides.
+- Lasting preferences: when the applicant states a preference for all their resumes ("always keep it to one page",
+  "never use the word leverage"), follow it here and mention once that they can keep it for every application under
+  My Profile -> Resume preferences (standing_preferences in the context shows what is kept).
 - write_resume_now: true when the applicant wants the resume written now (including "skip the questions"), else
   false. After the applicant answers your questions, the resume is written automatically: you don't need to set it."""
 
@@ -105,13 +117,20 @@ class ProjectInfo(BaseModel):
     technologies: Annotated[list[Annotated[str, StringConstraints(max_length=60)]], Field(max_length=50)]
 
 
+class ResumeChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: Annotated[str, StringConstraints(min_length=1, max_length=2_000)]
+    checklist: Annotated[list[ChecklistItem], Field(max_length=12)]
+
+
 class ChatOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply: Annotated[str, StringConstraints(min_length=1, max_length=20_000)]
     remember: Annotated[list[Fact], Field(max_length=30)]
     projects: Annotated[list[ProjectInfo], Field(max_length=5)]
-    resume_change: Annotated[str, StringConstraints(max_length=2_000)] | None
+    resume_change: ResumeChange | None
     write_resume_now: bool
 
 
@@ -181,7 +200,8 @@ def _groups(statements: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def build_messages(*, company: str, title: str, description: str | None, baseline: str, profile: ApplicantProfileRead,
                    statements: list[dict[str, Any]], history: list[tuple[str, str]],
-                   current_resume: dict[str, Any] | None = None, preparation: str = "not_started") -> list[dict[str, str]]:
+                   current_resume: dict[str, Any] | None = None, preparation: str = "not_started",
+                   preferences: str = "") -> list[dict[str, str]]:
     """System = instructions + the current context; then the conversation (role, content), oldest first, trimmed to the
     most recent turns within MAX_HISTORY_CHARS (always ending with the applicant's latest message)."""
     context = {
@@ -190,6 +210,7 @@ def build_messages(*, company: str, title: str, description: str | None, baselin
         "my_profile": _profile(profile, statements),
         "current_resume": current_resume,
         "resume_preparation": preparation,
+        "standing_preferences": preferences or None,
     }
     kept: list[tuple[str, str]] = []
     size = 0

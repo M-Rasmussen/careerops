@@ -12,13 +12,25 @@ from app.agent.resume_draft_v5 import GeneratedResumeV5
 from app.agent.resume_facts import ResumeEvidence
 
 
-def remap(old: ResumeEvidence, new: ResumeEvidence, content: dict[str, Any]) -> dict[str, Any]:
-    """`content` (v5-family output, as stored) with every fact id and record ref of `old` replaced by `new`'s."""
+def remap(old: ResumeEvidence, new: ResumeEvidence, content: dict[str, Any],
+          successors: dict[str, str | None] | None = None, authored: set[str] | frozenset[str] = frozenset(),
+          mark: bool = False) -> dict[str, Any]:
+    """`content` (v5-family output, as stored) with every fact id and record ref of `old` replaced by `new`'s.
+    `successors` (v8): a cited statement that was corrected maps to its current statement, and a withdrawn one is
+    dropped; with `mark`, such bullets carry "outdated": true and "now" (the current wording), and lines in `authored`
+    carry "written_by_applicant": true, for the writer."""
     by_source = {f.source: f.id for f in new.facts.values() if f.source}
     by_text = {(new.record(f.record).name, f.text): f.id for f in new.facts.values()}  # type: ignore[union-attr]
     facts: dict[str, str] = {}
+    changed: set[str] = set()  # old fact ids whose statement was corrected or withdrawn since
     for f in old.facts.values():
         target = by_source.get(f.source) if f.source else None
+        if target is None and successors and f.source in successors:
+            changed.add(f.id)
+            nxt = successors[f.source]
+            target = by_source.get(nxt) if nxt else None
+            if target is None and nxt is None:
+                continue  # withdrawn: the citation goes
         facts[f.id] = target or by_text.get((old.record(f.record).name, f.text), "")  # type: ignore[union-attr]
     facts = {k: v for k, v in facts.items() if v}
 
@@ -38,7 +50,16 @@ def remap(old: ResumeEvidence, new: ResumeEvidence, content: dict[str, Any]) -> 
             refs[e.ref] = same[0].ref
 
     def cited(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [{"text": i["text"], "facts": [facts[x] for x in i["facts"] if x in facts]} for i in items]
+        out = []
+        for i in items:
+            item: dict[str, Any] = {"text": i["text"], "facts": [facts[x] for x in i["facts"] if x in facts]}
+            if mark and i["text"] in authored:
+                item["written_by_applicant"] = True
+            if mark and changed & set(i["facts"]):
+                item["outdated"] = True
+                item["now"] = [new.facts[facts[x]].text for x in i["facts"] if x in changed and x in facts]
+            out.append(item)
+        return out
 
     def sections(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [{"ref": refs[s["ref"]], "bullets": cited(s["bullets"])} for s in items if s["ref"] in refs]

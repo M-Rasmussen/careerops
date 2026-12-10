@@ -41,8 +41,10 @@ export function groupOf(ev: DraftEvidence, kinds: Kinds, ref: string, b: CitedTe
   return kinds[first] === "heading" ? first : fact(ev, first)?.group ?? null;
 }
 
-/** Bullets of one section by group: no heading first, then headings in the applicant's order; the saved order within. */
-export function grouped(ev: DraftEvidence, kinds: Kinds, s: DraftSection): { key: string | null; items: { b: CitedText; j: number }[] }[] {
+/** Bullets of one section by group, as the server assembles them: resume-draft-v8 drafts in the order of their bullets
+ * (the writer leads with the most relevant client); earlier ones no heading first, then headings in the applicant's
+ * order. The saved order within each group. */
+export function grouped(ev: DraftEvidence, kinds: Kinds, s: DraftSection, inOrder = false): { key: string | null; items: { b: CitedText; j: number }[] }[] {
   const record = recordFor(ev, s.ref);
   const position = (key: string | null) => key === null ? -1 : record?.facts.findIndex((f) => f.id === key) ?? 0;
   const groups = new Map<string | null, { b: CitedText; j: number }[]>();
@@ -50,7 +52,8 @@ export function grouped(ev: DraftEvidence, kinds: Kinds, s: DraftSection): { key
     const key = groupOf(ev, kinds, s.ref, b);
     groups.set(key, [...(groups.get(key) ?? []), { b, j }]);
   });
-  return [...groups.entries()].sort(([a], [b]) => position(a) - position(b)).map(([key, items]) => ({ key, items }));
+  const entries = [...groups.entries()];
+  return (inOrder ? entries : entries.sort(([a], [b]) => position(a) - position(b))).map(([key, items]) => ({ key, items }));
 }
 
 // --- Edits (pure: each returns a new working copy) ---
@@ -170,6 +173,8 @@ export function availableProjects(c: ResumeDraftV5Content, ev: DraftEvidence): {
   return ev.projects.filter((r) => !included.has(r.ref)).map((record) => ({ record, listed: c.omitted.includes(record.ref) }));
 }
 
+const V8 = new Set(["resume-draft-v8", "resume-revise-v2"]); // client groups follow the order of the bullets
+
 export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
   draft: DocumentDraft; work: ResumeDraftV5Content; editable: boolean; dirty: boolean;
   onChange: (next: ResumeDraftV5Content) => void;
@@ -223,7 +228,7 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
           ))}</p>
         )}
         {issuesAt(`${part}[${i}]`).map((x, n) => <p key={n} className="error-text small">{x.message}</p>)}
-        {grouped(ev, kinds, s).map(({ key, items }) => (
+        {grouped(ev, kinds, s, V8.has(draft.prompt_version)).map(({ key, items }) => (
           <div key={key ?? "none"} className="draft-group" role="group" aria-label={key ? fact(ev, key)?.text : "Without a heading"}>
             {key && <h5 title="From your evidence, exactly as written (read-only)">{fact(ev, key)?.text}</h5>}
             <ul className="draft-lines">

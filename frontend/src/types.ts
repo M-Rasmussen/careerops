@@ -936,6 +936,8 @@ export interface DocumentDraftSummary {
   /** Written as a revision of this draft, on the applicant's request (conversation). */
   revision_of?: string | null;
   instruction?: string | null;
+  /** resume-draft-v8: the requested changes checked after the revision was written. */
+  verification?: DraftVerification | null;
 }
 export interface DocumentDraft extends DocumentDraftSummary {
   /** Send back with an edit; a stale version is refused (409). */
@@ -1006,6 +1008,21 @@ export interface ConversationMessage {
 
 /** The AI's résumé work for one application (separate from the application's own status). */
 export type ResumePreparationStatus = "not_started" | "queued" | "preparing" | "needs_attention" | "ready" | "failed";
+export interface VerifiedChange {
+  action: "add" | "remove" | "replace" | "edit";
+  where: string;
+  old: string;
+  new: string;
+  status: "applied" | "not_applied" | "unverified";
+}
+
+export interface DraftVerification {
+  checked_at: string;
+  requests: VerifiedChange[];
+  unrelated_kept: { unchanged: number; of: number } | null;
+  retried: boolean;
+}
+
 export interface ResumePreparation {
   application_id: string;
   status: ResumePreparationStatus;
@@ -1015,6 +1032,8 @@ export interface ResumePreparation {
   error: string | null;
   instruction: string | null;
   updated_at: string | null;
+  /** Change requests waiting for, or in, a revision (kept until a revision applies them). */
+  pending_requests?: number;
 }
 
 /** Something the assistant learned from the conversation: accepted = saved to My Profile's professional knowledge,
@@ -1103,6 +1122,9 @@ export interface DataAdapter {
   /** Adds the lead to Saved Jobs (idempotent). Never records an application. */
   saveDiscoveredJob(id: string): Promise<DiscoveredJob>;
   getApplicantProfile(): Promise<ApplicantProfile>;
+  /** Standing résumé-writing preferences, used for every application. */
+  getResumePreferences(): Promise<{ text: string }>;
+  saveResumePreferences(text: string): Promise<{ text: string }>;
   /** Partial update: omitted fields are unchanged, null clears. Returns the whole profile. */
   updateApplicantProfile(patch: Partial<ApplicantProfileFields>): Promise<ApplicantProfile>;
   createProfileRecord(collection: ProfileCollection, body: Record<string, unknown>): Promise<ProfileRecord>;

@@ -65,7 +65,7 @@ def test_preparation_asks_once_then_generates_after_the_answer(
     done = ok(client.get(prep_url(app_id)))
     assert done["status"] == "ready" and done["draft_id"]
     draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
-    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v7"
+    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v8"
     assert len(provider.calls) == 3  # one question call, one reply, one generation: never asked twice
 
 
@@ -210,12 +210,13 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     second = ok(client.get(prep_url(app_id)))
     assert second["status"] == "ready" and second["draft_id"] != first
     draft = db_session.get(DocumentDraft, uuid.UUID(second["draft_id"]))
-    assert draft.prompt_version == "resume-revise-v1" and str(draft.revision_of) == first
+    assert draft.prompt_version == "resume-revise-v2" and str(draft.revision_of) == first
     assert draft.instruction == "Mention documentation in the first bullet"
     revision_input = json.loads(provider.calls[3][1]["content"])
-    assert revision_input["revision_request"] == "Mention documentation in the first bullet"
+    # The writer gets the applicant's exact words (and the assistant's checklist).
+    assert revision_input["requests"] == [{"verbatim": "Can you mention documentation in the first bullet?", "checklist": []}]
     assert revision_input["current_resume"]["experience"][0]["bullets"][0]["text"] == "Maintained Python APIs"
-    assert "revised your résumé" in ok(client.get(url(app_id)))["messages"][-1]["content"]
+    assert "updated your résumé" in ok(client.get(url(app_id)))["messages"][-1]["content"]
     preview = client.get(f"/api/applications/{app_id}/document-drafts/{second['draft_id']}/preview")
     assert preview.status_code == 200  # rendered with the compact renderer like v7
     restored = ok(client.post(prep_url(app_id) + "/restore", json={"draft_id": first}))

@@ -2,10 +2,10 @@
 no authentication in CareerOps, so anyone who can reach the API can read this profile (it listens on 127.0.0.1)."""
 
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,25 @@ def get_profile(session: Session = Depends(get_db)) -> ApplicantProfileRead:
 def update_profile(payload: ApplicantProfileUpdate, session: Session = Depends(get_db)) -> ApplicantProfileRead:
     """Contact details and common answers. Omitted fields are unchanged; null clears a field."""
     return service.update_profile(session, payload)
+
+
+class ResumePreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[str, Field(max_length=service.MAX_PREFERENCES)]
+
+
+@router.get("/resume-preferences", response_model=ResumePreferences)
+def get_resume_preferences(session: Session = Depends(get_db)) -> ResumePreferences:
+    return ResumePreferences(text=service.resume_preferences(session))
+
+
+@router.put("/resume-preferences", response_model=ResumePreferences)
+def put_resume_preferences(payload: ResumePreferences, session: Session = Depends(get_db)) -> ResumePreferences:
+    """Standing résumé-writing preferences for every application (the writer follows them within its factual limits)."""
+    value = service.set_resume_preferences(session, payload.text)
+    session.commit()
+    return ResumePreferences(text=value)
 
 
 def _call(fn: Any) -> Any:

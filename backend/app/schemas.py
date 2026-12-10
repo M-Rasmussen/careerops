@@ -1324,6 +1324,7 @@ class DocumentDraftSummary(BaseModel):
     version: int = 1  # >1: edited by hand after generation (updated_at = the last edit)
     revision_of: uuid.UUID | None = None  # written as a revision of this draft, on the applicant's request:
     instruction: str | None = None
+    verification: dict[str, Any] | None = None  # requested changes checked after generation (v8)
     blocking_issues: int | None  # None until generated; 0 means no blocking finding, not "verified"
     warnings: int | None
 

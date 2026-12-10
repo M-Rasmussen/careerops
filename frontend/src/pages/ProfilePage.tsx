@@ -90,11 +90,55 @@ export function ProfilePage() {
       <RecordSection {...SPECS.projects} items={profile.projects} {...ops("projects")} />
       <RecordSection {...SPECS.skills} items={profile.skills} {...ops("skills")} />
 
+      <ResumePreferences onDirty={onDirty} />
+
       <section className="card" aria-labelledby="questions-h">
         <h2 id="questions-h">{SECTION_LABELS.questions}</h2>
         <p className="muted small">Answers employers often ask for. Nothing is assumed: leave a question as “Not answered” until you decide.</p>
         <FieldsForm key={formsVersion} id="questions" label="Common application questions" fields={QUESTION_FIELDS} initial={profile as unknown as Payload} onSave={saveFields} onDirty={onDirty} />
       </section>
     </>
+  );
+}
+
+/** Standing résumé-writing preferences: the writer follows them for every application, within its factual limits. */
+function ResumePreferences({ onDirty }: { onDirty: (id: string, dirty: boolean) => void }) {
+  const data = useData();
+  const saved = useAsync(() => data.getResumePreferences(), [data]);
+  const [text, setText] = useState<string | null>(null);
+  const [state, setState] = useState<"idle" | "saving" | "saved" | string>("idle");
+  const value = text ?? saved.data?.text ?? "";
+  const dirty = text !== null && text !== (saved.data?.text ?? "");
+  useEffect(() => onDirty("resume-preferences", dirty), [dirty, onDirty]);
+  const save = async () => {
+    setState("saving");
+    try {
+      const r = await data.saveResumePreferences(value);
+      setText(r.text);
+      saved.reload();
+      setState("saved");
+    } catch (e) {
+      setState((e as Error).message);
+    }
+  };
+  return (
+    <section className="card" aria-labelledby="resume-prefs-h">
+      <h2 id="resume-prefs-h">Résumé preferences</h2>
+      <p className="muted small">
+        Lasting instructions for every résumé the assistant writes, for example “Lead with test automation for QA roles” or
+        “Never use the word ‘leveraged’”. Your requests in a conversation take priority for that résumé, and nothing here
+        can add experience you haven't described.
+      </p>
+      <label htmlFor="resume-prefs" className="sr-only">Résumé preferences</label>
+      <textarea id="resume-prefs" rows={5} maxLength={4000} value={value} disabled={saved.loading}
+        onChange={(e) => { setText(e.target.value); setState("idle"); }} />
+      <div className="actions">
+        <button type="button" className="btn btn-primary btn-small" disabled={!dirty || state === "saving"} onClick={() => void save()}>
+          {state === "saving" ? "Saving…" : "Save preferences"}
+        </button>
+        {state === "saved" && <span className="muted small" role="status">Saved.</span>}
+        {!["idle", "saving", "saved"].includes(state) && <span className="error small" role="alert">{state}</span>}
+      </div>
+    </section>
   );
 }

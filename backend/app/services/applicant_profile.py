@@ -172,3 +172,24 @@ def reorder(session: Session, name: str, ids: list[uuid.UUID]) -> list[Any]:
         rows[record_id].position = position
     session.commit()
     return list_records(session, name)
+
+
+MAX_PREFERENCES = 4_000
+
+
+def resume_preferences(session: Session) -> str:
+    """The applicant's standing résumé-writing preferences ("" when none): sent with every résumé generation,
+    revision and assistant reply, for every application."""
+    return session.scalar(select(ApplicantProfile.resume_preferences).where(ApplicantProfile.id == PROFILE_ID)) or ""
+
+
+def set_resume_preferences(session: Session, text_: str) -> str:
+    """Replaces them (the applicant's own words, kept as written; surrounding whitespace dropped). Callers commit."""
+    value = text_.strip()
+    if len(value) > MAX_PREFERENCES:
+        raise ValueError(f"Résumé preferences can be at most {MAX_PREFERENCES:,} characters.")
+    lock_profile(session)
+    _ensure_profile(session)
+    row = session.scalar(select(ApplicantProfile).where(ApplicantProfile.id == PROFILE_ID).with_for_update())
+    row.resume_preferences = value or None  # type: ignore[union-attr]
+    return value

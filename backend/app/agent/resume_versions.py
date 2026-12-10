@@ -8,7 +8,7 @@ from app.agent import resume_draft as v4
 from app.agent import resume_draft_v5 as v5
 from app.agent.resume_facts import ResumeEvidence
 
-PROMPT_VERSION = v5.PROMPT_VERSION_V7  # new generations; v2-v6 drafts keep their own recorded version
+PROMPT_VERSION = v5.PROMPT_VERSION_V8  # new generations; earlier drafts keep their own recorded version
 SYSTEM_PROMPTS = {**v4.SYSTEM_PROMPTS, **v5.SYSTEM_PROMPTS}
 Output = v4.ResumeDraftOutput | v5.ResumeDraftOutputV5
 Generated = v4.GeneratedResume | v5.GeneratedResumeV5
@@ -49,9 +49,11 @@ def assemble(evidence: ResumeEvidence, output: Output, original: Output | None, 
     return v4.assemble(evidence, output, original, prompt_version)  # type: ignore[arg-type]
 
 
-def review(evidence: ResumeEvidence, content: Output, generated: Output | None) -> v4.ValidationReport:
-    """The advisory checks of saved content: v5-family lines and skills the applicant wrote are theirs (no claim checks)."""
+def review(evidence: ResumeEvidence, content: Output, generated: Output | None,
+           earlier: tuple[set[str], set[str]] = (set(), set())) -> v4.ValidationReport:
+    """The advisory checks of saved content: v5-family lines and skills the applicant wrote (here or in an earlier
+    revision, `earlier`) are theirs (no claim checks)."""
     report = check(evidence, content)
     if isinstance(content, v5.ResumeDraftOutputV5) and isinstance(generated, v5.ResumeDraftOutputV5):
-        return v5.user_authored(report, content, generated)
+        return v5.user_authored(report, content, generated, earlier)
     return report

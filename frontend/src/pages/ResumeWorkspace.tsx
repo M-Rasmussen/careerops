@@ -5,7 +5,7 @@ import { useData } from "../api/context";
 import { saveBlob } from "../components/ui";
 import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
-import type { DocumentDraftSummary, RenderFormat, ResumePreparation } from "../types";
+import type { DocumentDraftSummary, DraftVerification, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
 import { PREP_LABELS, isWorking, startPreparation } from "./resumePreparation";
 
@@ -102,6 +102,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
         <p className="muted" role="status">
           {prep?.task === "revise" ? `Applying “${prep.instruction ?? "your change"}”…` : "Writing your résumé…"} This
           continues if you leave the page.
+          {(prep?.pending_requests ?? 0) > 1 && <> Your {prep!.pending_requests} requests are kept in order and applied in turn.</>}
         </p>
       )}
       {status === "needs_attention" && <p className="muted">Waiting for your answers in the conversation (or skip them there).</p>}
@@ -136,6 +137,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
               {current.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}
             </p>
           )}
+          {current?.draft.verification && <ChangeChecks verification={current.draft.verification} />}
           {history.length > 1 && (
             <details className="revisions">
               <summary>Revision history ({history.length})</summary>
@@ -145,6 +147,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep }: {
                     <span className="list-main">
                       <span><strong>Revision {r.number}</strong> · {r.label}</span>
                       {r.draft.instruction && <span className="small">“{r.draft.instruction}”</span>}
+                      {r.draft.verification && <ChangeChecks verification={r.draft.verification} compact />}
                       <span className="muted small">
                         <time dateTime={r.draft.created_at}>{formatDateTime(r.draft.created_at)}</time>
                         {r.edited && <> · edited manually {formatDateTime(r.draft.updated_at)}</>}
@@ -192,4 +195,27 @@ export function revisionHistory(drafts: DocumentDraftSummary[], currentId: strin
     edited: (d.version ?? 1) > 1,
     restored: d.id === currentId && d.id !== newest,
   })).reverse();
+}
+
+/** What was checked after a revision: each requested change applied, not confirmed, or not checkable by the app. */
+export function ChangeChecks({ verification, compact = false }: { verification: DraftVerification; compact?: boolean }) {
+  const changes = verification.requests;
+  if (!changes.length) return null;
+  const missed = changes.filter((c) => c.status === "not_applied");
+  const applied = changes.filter((c) => c.status === "applied").length;
+  const unchecked = changes.length - applied - missed.length;
+  const label = (c: VerifiedChange) => `${c.action} ${c.new || c.old}`.trim() + (c.where ? ` (${c.where})` : "");
+  const counts = [applied && `${applied} confirmed`, unchecked && `${unchecked} not checkable automatically`]
+    .filter(Boolean).join(", ");
+  return (
+    <div className={`change-checks small${missed.length ? " warn-text" : ""}`}>
+      {missed.length ? (
+        <>
+          <span>Couldn't confirm {missed.length === 1 ? "this change" : "these changes"}: check the preview{compact ? "" : ", or ask again"}.</span>
+          <ul>{missed.map((c, i) => <li key={i}>{label(c)}</li>)}</ul>
+        </>
+      ) : <span>✓ Requested changes: {counts}.</span>}
+      {missed.length > 0 && counts && <span className="muted"> Others: {counts}.</span>}
+    </div>
+  );
 }

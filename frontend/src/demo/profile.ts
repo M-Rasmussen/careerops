@@ -15,7 +15,7 @@ export interface ApplicantState {
   projects: ProfileProject[];
 }
 
-type Methods = Pick<DataAdapter, "getApplicantProfile" | "updateApplicantProfile" | "createProfileRecord" | "updateProfileRecord" |
+type Methods = Pick<DataAdapter, "getApplicantProfile" | "updateApplicantProfile" | "getResumePreferences" | "saveResumePreferences" | "createProfileRecord" | "updateProfileRecord" |
   "deleteProfileRecord" | "reorderProfileRecords">;
 
 const AT = "2026-01-15T12:00:00Z";
@@ -114,6 +114,7 @@ export function checkRecord(c: ProfileCollection, r: Record<string, unknown>, ot
 
 export function profileMethods(get: () => ApplicantState, set: (s: ApplicantState) => void): Methods {
   const now = () => new Date().toISOString();
+  let preferences = ""; // demo: kept in memory for this visit
   const read = (): ApplicantProfile => {
     const s = get();
     const skills = [...s.skills].sort((a, b) => a.category.localeCompare(b.category) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
@@ -131,6 +132,12 @@ export function profileMethods(get: () => ApplicantState, set: (s: ApplicantStat
   };
 
   return {
+    async getResumePreferences() { return { text: preferences }; },
+    async saveResumePreferences(text) {
+      if (text.trim().length > 4000) throw new Error("Résumé preferences can be at most 4,000 characters.");
+      preferences = text.trim();
+      return { text: preferences };
+    },
     async getApplicantProfile() {
       return read();
     },

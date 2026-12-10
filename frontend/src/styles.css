@@ -425,3 +425,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .mark-applied { margin-top: 0.5rem; max-width: 26rem; }
 .mark-applied h3 { margin-top: 0; font-size: 1rem; }
 .mark-applied input[type="date"] { display: block; margin: 0.25rem 0 0.75rem; }
+
+.change-checks { margin: 0.25rem 0; }
+.change-checks ul { margin: 0.25rem 0 0 1.25rem; }
+#resume-prefs { width: 100%; }

@@ -25,6 +25,7 @@ class PreparationRead(BaseModel):
     draft_id: uuid.UUID | None
     error: str | None
     instruction: str | None
+    pending_requests: int = 0  # change requests waiting for (or in) a revision
     updated_at: datetime | None
 
 

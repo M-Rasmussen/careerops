@@ -128,3 +128,19 @@ describe("demo states saved before projects existed", () => {
     expect(after.snapshot.projects[0]).toMatchObject({ name: "Added later", source_id: null });
   });
 });
+
+describe("Résumé preferences", () => {
+  it("saves standing preferences for every résumé", async () => {
+    const adapter = spiedAdapter();
+    renderAt("/profile", adapter);
+    const section = await screen.findByRole("region", { name: "Résumé preferences" });
+    const box = within(section).getByLabelText("Résumé preferences");
+    const save = within(section).getByRole("button", { name: "Save preferences" });
+    expect(save).toBeDisabled();
+    await userEvent.type(box, "Lead with test automation for QA roles.");
+    await userEvent.click(save);
+    expect(await within(section).findByText("Saved.")).toBeInTheDocument();
+    expect(adapter.saveResumePreferences).toHaveBeenCalledWith("Lead with test automation for QA roles.");
+    expect((await adapter.getResumePreferences()).text).toBe("Lead with test automation for QA roles.");
+  });
+});

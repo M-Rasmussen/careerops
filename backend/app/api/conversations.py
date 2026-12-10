@@ -141,7 +141,7 @@ def _queue(session: Session, settings: GenerationSettings, application_id: uuid.
         return
     try:
         resume_preparation.request(session, settings, application_id, task=task, model_id=model,
-                                   instruction=replied.resume_change)
+                                   change=replied.resume_change)
         RESUME_WAKE.set()
     except (resume_preparation.PreparationError, ai_usage.UsageError):
         session.rollback()

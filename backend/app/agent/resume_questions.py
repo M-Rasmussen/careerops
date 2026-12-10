@@ -12,7 +12,7 @@ from app.agent import resume_draft_v5 as v5
 from app.agent.resume_draft import _strip
 from app.agent.resume_facts import ResumeEvidence
 
-PROMPT_VERSION = "resume-questions-v1"
+PROMPT_VERSION = "resume-questions-v2"  # v2: v8's context (standing preferences, withdrawn statements)
 MAX_QUESTIONS = 2
 
 SYSTEM_PROMPT = """You are an expert technical resume writer about to tailor the applicant's resume for one job. You
@@ -49,7 +49,7 @@ def response_format() -> dict[str, Any]:
 def build_messages(evidence: ResumeEvidence, company: str, title: str, description: str | None,
                    conversation: list[tuple[str, str]]) -> list[dict[str, str]]:
     """v7's context (the same job posting, original résumé and evidence generation will use) plus the conversation."""
-    payload = json.loads(v5.build_messages(evidence, company, title, description, v5.PROMPT_VERSION_V7)[1]["content"])
+    payload = json.loads(v5.build_messages(evidence, company, title, description, v5.PROMPT_VERSION_V8)[1]["content"])
     payload["conversation"] = [{"role": r, "content": c} for r, c in conversation[-20:]]
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
 

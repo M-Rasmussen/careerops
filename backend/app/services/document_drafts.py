@@ -31,7 +31,8 @@ from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import ValidationReport
 from app.agent.requirements import CLASSIFIER_VERSION, classify_gaps
-from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY, review_aids
+from app.agent.resume_draft_v5 import (BASELINE_VERSIONS, FAMILY as V5_FAMILY, V8_VERSIONS, authored_by_applicant,
+                                       review_aids)
 from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse, review
 from app.agent.resume_facts import ResumeEvidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
@@ -40,9 +41,9 @@ from app.models import (
     RenderedDocumentVersion,
 )
 from app.schemas import ApplicantSnapshot
-from app.services import ai_usage, profile_evidence, resume_baseline
+from app.services import ai_usage, profile_evidence, profile_statements, resume_baseline
 from app.services.applicant_info import snapshot_from_profile
-from app.services.applicant_profile import get_profile, lock_profile
+from app.services.applicant_profile import get_profile, lock_profile, resume_preferences
 from app.services.resume_generation import GenerationInputError, JobPosting, generate_from_evidence, require_evidence
 
 log = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ def expire_interrupted(session: Session, application_id: uuid.UUID | None = None
 
 def start(session: Session, settings: GenerationSettings, application_id: uuid.UUID, model_id: str,
           idempotency_key: uuid.UUID, *, prompt_version: str | None = None, revision_of: uuid.UUID | None = None,
-          instruction: str | None = None) -> Started:
+          instruction: str | None = None, stated: tuple[str, ...] = ()) -> Started:
     """Records a generating draft, or returns the draft an earlier request with this key created. Raises
     ai_usage.ModelNotAllowedError, DraftNotFoundError, DraftConflictError or GenerationInputError. A revision
     (resume-revise-v1) records the draft it revises and the applicant's request."""
@@ -125,6 +126,9 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
         # The latest saved My Profile, captured here, before the model is called: this draft's evidence never changes
         # afterwards, whatever happens to My Profile or the application's own (historical) applicant information.
         evidence = replace(require_evidence(profile_evidence.current_evidence(session)), baseline=baseline)
+        if version in V8_VERSIONS:  # v8: standing preferences, withdrawn statements and the requests, frozen too
+            evidence = replace(evidence, preferences=resume_preferences(session),
+                               withdrawn=profile_statements.withdrawn_texts(session), stated=stated)
         job = application.job
         posting = JobPosting(job.id, job.company, job.title, job.description)
         draft = DocumentDraft(
@@ -260,7 +264,7 @@ def edit(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, versi
         _check_sources(evidence, content)
         draft.content = content.model_dump(mode="json")
         generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
-        draft.report = review(evidence, content, generated).model_dump(mode="json")
+        draft.report = review(evidence, content, generated, earlier_authored(session, draft)).model_dump(mode="json")
         draft.version += 1
         session.commit()
     except Exception:
@@ -273,7 +277,6 @@ def remember(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, r
              facts: list[str]) -> bool:
     """Saves a line the applicant wrote on this résumé to My Profile, as their own statement of the job or project it's
     on (`ref`), in the client/context group of the facts it cites. False: My Profile already says exactly that."""
-    from app.services import profile_statements
     from app.models import ProfileContext, ProfileStatement
 
     draft = get(session, application_id, draft_id)[0]
@@ -388,7 +391,7 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
         content = parse(draft.prompt_version, draft.content)
         _check_sources(evidence, content)
         generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
-        report = review(evidence, content, generated)
+        report = review(evidence, content, generated, earlier_authored(session, draft))
         contact = contact_header(profile_snapshot(session))  # the header as My Profile has it now
         approval = DocumentDraftApproval(
             id=uuid.uuid4(), application_id=application_id, draft_id=draft.id, draft_version=draft.version,
@@ -473,6 +476,22 @@ def list_drafts(session: Session, application_id: uuid.UUID) -> list[DocumentDra
                                 .order_by(DocumentDraft.created_at.desc(), DocumentDraft.id)))
 
 
+def earlier_authored(session: Session, draft: DocumentDraft, depth: int = 100) -> tuple[set[str], set[str]]:
+    """Lines and skills the applicant wrote in the revisions this draft descends from (a revision keeps them verbatim,
+    so they're still theirs here, not the model's claims)."""
+    lines: set[str] = set()
+    skills: set[str] = set()
+    seen = {draft.id}
+    parent = session.get(DocumentDraft, draft.revision_of) if draft.revision_of else None
+    while parent is not None and parent.id not in seen and len(seen) < depth:
+        seen.add(parent.id)
+        mine = authored_by_applicant(parent.content, parent.generated)
+        lines |= mine[0]
+        skills |= mine[1]
+        parent = session.get(DocumentDraft, parent.revision_of) if parent.revision_of else None
+    return lines, skills
+
+
 def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, Any]:
     """The draft for the review screen: evidence (the applicant's own facts, no contact details), the generated
     original, the editable content assembled under the authoritative facts (edited text marked), the checks, usage."""
@@ -482,7 +501,7 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
     run = session.get(AgentRun, draft.run_id) if draft.run_id else None
     # The checks are deterministic and advisory: shown as today's checker reads the saved content (so a fixed false
     # finding disappears from existing drafts too); the stored report stays as it was at save time.
-    report = review(evidence, content, generated) if content and draft.status == "ready" else (
+    report = review(evidence, content, generated, earlier_authored(session, draft)) if content and draft.status == "ready" else (
         ValidationReport.model_validate(draft.report) if draft.report else None)
     return {
         **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,
@@ -508,7 +527,7 @@ def summary(draft: DocumentDraft) -> dict[str, Any]:
         "id": draft.id, "application_id": draft.application_id, "kind": draft.kind, "status": draft.status,
         "model_id": draft.model_id, "created_at": draft.created_at, "updated_at": draft.updated_at,
         "version": draft.version, "error_type": draft.error_type, "error": draft.error, "revision_of": draft.revision_of,
-        "instruction": draft.instruction,
+        "instruction": draft.instruction, "verification": draft.verification,
         "blocking_issues": sum(i["severity"] == "blocking" for i in issues) if draft.report else None,
         "warnings": sum(i["severity"] == "warning" for i in issues) if draft.report else None,
     }
