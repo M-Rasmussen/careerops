@@ -248,3 +248,30 @@ def test_a_directly_generated_draft_reads_as_the_ready_resume(client: TestClient
     assert shown["status"] == "ready" and shown["draft_id"] == draft["id"]
     assert [p["application_id"] for p in ok(client.get("/api/resume-preparations"))] == [app_id]
     assert ok(client.get(url(app_id)))["preparation"]["draft_id"] == draft["id"]
+
+
+def test_marking_a_prepared_application_applied_keeps_everything(
+        client: TestClient, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
+    """Mark as applied = the existing confirmed submission: the same record becomes Applied, nothing is lost."""
+    fill_profile(client)
+    app_id = new_draft(client, "Example Robotics")
+    provider = model(answer("Glad to help."), questions(), reply(V5))
+    ok(send(client, app_id, "Please focus on my API work."))
+    ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
+    work(factory, provider)
+    before = (ok(client.get(url(app_id)))["messages"], ok(client.get(prep_url(app_id))),
+              ok(client.get(f"/api/applications/{app_id}/document-drafts")))
+    job_id = ok(client.get(f"/api/applications/{app_id}"))["job_id"]
+
+    marked = ok(client.post("/api/applications", json={"job_id": job_id, "submission_confirmed": True,
+                                                       "applied_date": "2026-12-10"}), 201)
+    assert marked["id"] == app_id and marked["status"] == "applied" and marked["applied_date"] == "2026-12-10"
+    assert ok(client.get(url(app_id)))["messages"] == before[0]
+    assert ok(client.get(prep_url(app_id)))["draft_id"] == before[1]["draft_id"]
+    drafts = ok(client.get(f"/api/applications/{app_id}/document-drafts"))
+    assert [d["id"] for d in drafts] == [d["id"] for d in before[2]]
+    # No second record, and the counts see it as applied.
+    again = client.post("/api/applications", json={"job_id": job_id, "submission_confirmed": True, "applied_date": "2026-12-10"})
+    assert again.status_code == 409
+    assert [a["id"] for a in ok(client.get("/api/applications"))] == [app_id]
+    assert ok(client.get("/api/applications", params={"status": "preparing"})) == []

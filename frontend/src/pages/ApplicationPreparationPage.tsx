@@ -8,6 +8,7 @@ import { formatTimestamp } from "../dates";
 import type { ApplicationPreparation } from "../types";
 import { WORKPLACE_LABELS, salaryText } from "./DiscoveryPage";
 import { ResumeDraftSection } from "./ResumeDraftSection";
+import { MarkApplied } from "./MarkApplied";
 import { ResumeWorkspace } from "./ResumeWorkspace";
 
 const ATS = ["greenhouse", "lever", "lever_eu", "ashby"];
@@ -73,7 +74,10 @@ export function ApplicationPreparationPage() {
       </div>
 
       {prep.status === "preparing" ? (
-        <p className="notice">This application hasn't been submitted. Opening the employer's site doesn't change that; record it on the Applications page once you've actually applied.</p>
+        <div className="notice">
+          <p>This application hasn't been submitted. Opening the employer's site doesn't change that; mark it as applied once you've actually applied.</p>
+          <MarkApplied jobId={prep.job_id} title={`${job.title} at ${job.company}`} onDone={reload} />
+        </div>
       ) : (
         <p className="notice">This application is recorded as submitted. Manage it on the <Link to="/applications">Applications</Link> page.</p>
       )}

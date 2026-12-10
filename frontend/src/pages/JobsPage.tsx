@@ -5,6 +5,7 @@ import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading, PostingLink, StatusBadge } from "../components/ui";
 import { formatTimestamp } from "../dates";
+import { MarkApplied } from "./MarkApplied";
 import type { Job, JobCreate } from "../types";
 
 const EMPTY_JOB = { company: "", title: "", location: "", posting_url: "", description: "", notes: "" };
@@ -140,6 +141,7 @@ export function JobsPage() {
                           <span className="actions">
                             <StatusBadge status="preparing" />
                             <Link className="btn btn-small btn-primary" to={`/applications/drafts/${draft.id}`}>Continue application{label}</Link>
+                            <MarkApplied jobId={j.id} title={`${j.title} at ${j.company}`} onDone={reload} />
                           </span>
                         ) : (
                           <span className="actions">

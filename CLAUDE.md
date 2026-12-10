@@ -367,6 +367,12 @@ applicant wrote (text not in the draft's generated output) get no claim checks (
 applicant's own saved lines. Memory: uncertainty is judged on the fact's own sentences (`conversation_memory.unsure`);
 the chat prompt asks for facts stated inside corrections and change requests too.
 
+**Mark as applied (no backend change):** `pages/MarkApplied.tsx` on Preparing drafts in Saved Jobs and on the
+Preparation page: an inline confirmation (`role="dialog"`) with the application date (today by default; not in the
+future) calls the existing confirmed submission `POST /api/applications {job_id, submission_confirmed: true,
+applied_date}`, which turns the draft row into the Applied record (same id; résumé drafts, conversation, preparation,
+documents kept and read-only; a second submission is 409). No résumé or AI step is required.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
