@@ -1,16 +1,24 @@
-// The career assistant on the Preparation page (Stage 2): a conversation about this application, saved on the server.
-// Each reply is one model call with the job posting, the original resume and My Profile; nothing changes My Profile.
+// The career assistant (Stages 2-4): a conversation about this application, saved on the server. Each reply is one
+// model call with the job posting, the original resume, My Profile and the current résumé. Facts the applicant states
+// are checked on the server and saved to My Profile (shown under the message, with Undo) or wait for confirmation;
+// change requests revise the résumé in the background. Polls while résumé work is queued or running.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
-import type { ConversationMessage } from "../types";
+import type { Conversation, ConversationMessage, LearnedItem, ResumePreparation } from "../types";
 
-export function ApplicationAssistant({ applicationId }: { applicationId: string }) {
+const POLL_MS = 4000;
+
+export function ApplicationAssistant({ applicationId, onPreparation }: {
+  applicationId: string; onPreparation?: (p: ResumePreparation) => void;
+}) {
   const data = useData();
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
   const loaded = useAsync(() => data.getConversation(applicationId), [data, applicationId]);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [learned, setLearned] = useState<LearnedItem[]>([]);
+  const [preparation, setPreparation] = useState<ResumePreparation | null>(null);
   const [text, setText] = useState("");
   const [model, setModel] = useState("");
   const [waiting, setWaiting] = useState<string | null>(null); // the message being answered
@@ -18,7 +26,19 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
   const [confirmed, setConfirmed] = useState(false);
   const log = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { if (loaded.data) setMessages(loaded.data.messages); }, [loaded.data]);
+  const show = (c: Conversation) => {
+    setMessages(c.messages);
+    setLearned(c.learned);
+    setPreparation(c.preparation);
+    onPreparation?.(c.preparation);
+  };
+  useEffect(() => { if (loaded.data) show(loaded.data); }, [loaded.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const busy = preparation?.status === "queued" || preparation?.status === "preparing";
+  useEffect(() => {
+    if (!busy || waiting !== null) return;
+    const t = window.setInterval(() => { data.getConversation(applicationId).then(show).catch(() => undefined); }, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [busy, waiting, applicationId, data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { log.current?.scrollTo?.({ top: log.current.scrollHeight }); }, [messages, waiting]);
 
   const status = generation.data;
@@ -37,7 +57,7 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
     setWaiting(content ?? "");
     if (content !== null) setText("");
     try {
-      setMessages((await data.sendConversationMessage(applicationId, chosen.id, content)).messages);
+      show(await data.sendConversationMessage(applicationId, chosen.id, content));
     } catch (e) {
       // The server keeps a message whose reply failed; reload to show it, or give the text back if it wasn't saved.
       const now = await data.getConversation(applicationId).then((c) => c.messages).catch(() => messages);
@@ -47,6 +67,26 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
       setError({ message: (e as Error).message, retry: saved });
     } finally {
       setWaiting(null);
+    }
+  };
+
+  const act = async (item: LearnedItem, action: "confirm" | "dismiss" | "undo") => {
+    setError(null);
+    try {
+      show(await data.updateLearned(applicationId, item.id, action));
+    } catch (e) {
+      setError({ message: (e as Error).message, retry: false });
+    }
+  };
+
+  const writeNow = async () => {
+    setError(null);
+    try {
+      const p = await data.startResumePreparation(applicationId, "generate");
+      setPreparation(p);
+      onPreparation?.(p);
+    } catch (e) {
+      setError({ message: (e as Error).message, retry: false });
     }
   };
 
@@ -88,6 +128,9 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
             <div key={m.id} className={`chat-message chat-${m.role}`}>
               <span className="chat-author">{m.role === "user" ? "You" : "Assistant"}</span>
               <div className="chat-text">{m.content}</div>
+              {learned.filter((l) => l.message_id === m.id && l.status !== "dismissed").map((l) => (
+                <LearnedNote key={l.id} item={l} onAct={(a) => void act(l, a)} />
+              ))}
             </div>
           ))}
           {waiting !== null && (
@@ -102,6 +145,18 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
             </>
           )}
         </div>
+        {preparation?.status === "needs_attention" && (
+          <p className="notice notice-warn" role="note">
+            Answer the questions above to strengthen your résumé, or{" "}
+            <button type="button" className="btn btn-small" onClick={() => void writeNow()}>Skip and write it now</button>
+          </p>
+        )}
+        {busy && (
+          <p className="muted small" role="status">
+            {preparation?.task === "revise" ? "Updating your résumé…" : "Preparing your résumé…"} You can keep chatting
+            or leave this page; it continues in the background.
+          </p>
+        )}
         {error && (
           <div className="error" role="alert">
             <span>{error.message}</span>{" "}
@@ -138,7 +193,8 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
           {chosen?.local ? `Replies come from ${chosen.model}, running locally.` :
             `Replies come from ${chosen?.model} through OpenRouter.`}{" "}
           The assistant sees this job, your original resume and <Link to="/profile">My Profile</Link> (no contact
-          details). What you tell it stays in this conversation; it doesn't change My Profile.
+          details). Experience you describe is saved to My Profile for every application (shown under your message,
+          with Undo); corrections and anything unclear wait for you to confirm.
         </p>
       </>
     );
@@ -149,5 +205,34 @@ export function ApplicationAssistant({ applicationId }: { applicationId: string 
       <h2 id="assistant-h">Career assistant</h2>
       {body}
     </section>
+  );
+}
+
+const NATURE: Record<string, string> = {
+  experience: "experience", project: "project", familiarity: "familiarity", learning: "currently learning",
+};
+
+/** One thing learned from the message above: saved (Undo), or waiting for the applicant (Save / Not now). */
+function LearnedNote({ item, onAct }: { item: LearnedItem; onAct: (action: "confirm" | "dismiss" | "undo") => void }) {
+  const what = item.action === "correct" ? "Correction" : NATURE[item.payload.nature] ?? "fact";
+  if (item.status === "pending") {
+    return (
+      <div className="learned learned-pending">
+        <span>Save to My Profile ({what})? “{item.payload.text}”</span>
+        {item.reason && <span className="muted small"> {item.reason}</span>}{" "}
+        <button type="button" className="btn btn-small" onClick={() => onAct("confirm")}>Save</button>{" "}
+        <button type="button" className="btn btn-small" onClick={() => onAct("dismiss")}>Not now</button>
+      </div>
+    );
+  }
+  return (
+    <div className="learned muted small">
+      {item.status === "undone" ? <s>Saved to My Profile: “{item.payload.text}”</s> : (
+        <>
+          ✓ Saved to My Profile ({what}): “{item.payload.text}”{" "}
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => onAct("undo")}>Undo</button>
+        </>
+      )}
+    </div>
   );
 }

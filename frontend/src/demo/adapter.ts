@@ -2,7 +2,7 @@
 // network request is for its own static sample workbook. AI matching replays recorded, fictional
 // assessments: no AI provider is ever contacted. Job discovery and the company directory are simulated over
 // fictional employers (see ./discovery.ts): no job board or provider is contacted.
-import type { Application, ApplicationFilters, Assessment, CandidateProfile, DataAdapter, Job, JobMatch, OverallMatch } from "../types";
+import type { Application, ApplicationFilters, Assessment, CandidateProfile, DataAdapter, Job, JobMatch, OverallMatch, ResumePreparation } from "../types";
 import { STATUSES } from "../types";
 import { addDays, today } from "../dates";
 import seed from "./seed.json";
@@ -331,9 +331,13 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {
       getApp(id);
-      return { messages: [] };
+      return { messages: [], learned: [], preparation: notStarted(id) };
     },
     async sendConversationMessage() { throw new ApiError(400, "The demo doesn't contact an AI provider."); },
+    async updateLearned() { throw new ApiError(404, "Not found"); },
+    async listResumePreparations() { return []; },
+    async startResumePreparation() { throw new ApiError(400, "The demo doesn't prepare résumés: no AI provider is contacted."); },
+    async restoreResumeRevision() { throw new ApiError(404, "That résumé revision isn't available."); },
     async listDocumentDrafts(id) {
       getApp(id);
       return [];
@@ -364,4 +368,9 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       commit();
     },
   };
+}
+
+function notStarted(applicationId: string): ResumePreparation {
+  return { application_id: applicationId, status: "not_started", task: null, draft_id: null, error: null,
+    instruction: null, updated_at: null };
 }

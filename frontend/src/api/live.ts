@@ -159,6 +159,13 @@ export const liveAdapter: DataAdapter = {
   sendConversationMessage: (id, model, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,
       send("POST", content === null ? { model } : { model, content })),
+  updateLearned: (id, itemId, action) =>
+    json(`/api/applications/${encodeURIComponent(id)}/conversation/learned/${encodeURIComponent(itemId)}/${action}`, send("POST", {})),
+  listResumePreparations: () => json("/api/resume-preparations"),
+  startResumePreparation: (id, task) =>
+    json(`/api/applications/${encodeURIComponent(id)}/resume-preparation`, send("POST", { task })),
+  restoreResumeRevision: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/restore`, send("POST", { draft_id: draftId })),
   listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
   getDocumentDraft: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),

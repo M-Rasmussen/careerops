@@ -306,7 +306,43 @@ not started):
   state, errors with Try again (saved message) or the text given back (not saved), model picker when several, cloud
   confirm once per visit with the privacy disclosure. Demo: no assistant. Nothing changes My Profile, drafts or documents.
 
-Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
+**Career assistant, Stages 3-4 — AI résumé assistant** (migration 0032):
+- **Background preparation:** `resume_preparations` (one row per application; no row = not started; statuses
+  queued / preparing / needs_attention / ready / failed, separate from the application's status; `task` prepare /
+  generate / revise; `draft_id` = the current résumé). `services/resume_preparation`: `request` (never duplicates queued
+  or running work), `ResumeWorker` threads in the API process (`RESUME_WORKER_ENABLED`, `RESUME_CONCURRENCY` default 2;
+  `RESUME_WAKE` starts them at once) claim with SKIP LOCKED; rows of a gone process or past `LEASE` (20 min) are queued
+  again, failed after `MAX_ATTEMPTS` (3); a worker that lost its claim stores nothing. Model = the request's, else
+  `GENERATION_DEFAULT_MODEL`, else the first allowlisted. Every call is `metered_completion`.
+- **Prepare** asks at most two questions once (`agent/resume_questions.py`, `resume-questions-v1`, v7's context + the
+  conversation; usually none), posted as an assistant note (`conversations.post_assistant`, prompt_version
+  `resume-preparation-v1`) with status needs_attention; else it generates with `document_drafts.start/run` (v7). An answer
+  in the chat, "write it now" or Skip (`task: generate`) continues; missing qualifications never block.
+- **Chat replies are structured** (`assistant-chat-v2`: `reply`, `remember`, `resume_change`, `write_resume_now`; the
+  context adds statement refs X/P/E/S, `current_resume` (`resume_revision.readable`) and the preparation status).
+  Replies are stored only if no chat reply already answered that message (worker notes don't count). After commit, a
+  change request queues `revise`; "write now" or an answer to the questions queues `generate`.
+- **Memory** (`services/conversation_memory.py`, `profile_proposals`): `assess` drops facts whose numbers or ≥30% of
+  content words aren't in the applicant's message, and exact/near (≥0.9) duplicates; auto-saves clear additions;
+  corrections, conflicts (similar statement, other numbers), uncertain wording, unknown record/client group wait for
+  confirmation. Saved = `profile_statements` source `conversation` (`source_detail`: conversation/message/application
+  ids, `nature` experience/project/familiarity/learning, `quote`); familiarity/learning = kind `learning` (general or
+  education). Confirm / dismiss / undo (`POST …/conversation/learned/{id}/{action}`; undo retracts, or restores the
+  corrected statement). Statements outlive the conversation and application.
+- **Revisions:** `resume-revise-v1` (v5 family, baseline version, render-v3): v7's prompt + current résumé + request +
+  recent conversation, written against the current My Profile; `resume_revision.remap` carries citations onto the new
+  evidence (statement source, else record + text). New draft with `document_drafts.revision_of` / `instruction`.
+  `POST …/resume-preparation/restore {draft_id}` makes an earlier ready draft current (nothing deleted).
+- **API:** `GET /api/resume-preparations`, `GET|POST /api/applications/{id}/resume-preparation {task, model?}` (202),
+  `…/restore`; the conversation response adds `learned` and `preparation`.
+- **UI:** Applications → Preparing: per-row Prepare résumé / Queued / Preparing / ! Needs your attention / Résumé ready
+  (links to `/applications/drafts/{id}#workspace`) / Failed + Retry, Prepare all, polls every 5 s while work runs; one
+  cloud confirmation per browser session (`pages/resumePreparation.ts`). Preparation page: `ResumeWorkspace` (chat
+  left, PDF preview right, stacked under 1100 px; downloads, revision history with Restore; preview follows the current
+  revision; manual editing stays in Resume draft below). Learned items under the applicant's message (Undo / Save / Not
+  now). Demo: no preparation.
+
+Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 

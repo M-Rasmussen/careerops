@@ -24,13 +24,14 @@ const STATUS_LABELS: Record<DocumentDraftSummary["status"], string> = {
  * recorded when it was generated (this application's applicant information at the time, never My Profile), the
  * model's original output and the editable version. A draft is not a document: nothing here saves it to Documents or
  * selects it for the application. */
-export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated }: {
+export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated, currentDraftId }: {
   applicationId: string; preparing: boolean; onDocumentCreated?: () => void;
+  currentDraftId?: string | null; // the résumé workspace's current revision: shown first
 }) {
   const data = useData();
   const drafts = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId]);
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(currentDraftId ?? null);
 
   const list = drafts.data ?? [];
   // The chosen draft, else the newest active one, else the newest (a discarded draft stays viewable, read-only).

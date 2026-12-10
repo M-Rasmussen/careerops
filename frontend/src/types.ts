@@ -931,6 +931,9 @@ export interface DocumentDraftSummary {
   error: string | null;
   blocking_issues: number | null;
   warnings: number | null;
+  /** Written as a revision of this draft, on the applicant's request (conversation). */
+  revision_of?: string | null;
+  instruction?: string | null;
 }
 export interface DocumentDraft extends DocumentDraftSummary {
   /** Send back with an edit; a stale version is refused (409). */
@@ -999,8 +1002,36 @@ export interface ConversationMessage {
   created_at: string;
 }
 
+/** The AI's résumé work for one application (separate from the application's own status). */
+export type ResumePreparationStatus = "not_started" | "queued" | "preparing" | "needs_attention" | "ready" | "failed";
+export interface ResumePreparation {
+  application_id: string;
+  status: ResumePreparationStatus;
+  task: "prepare" | "generate" | "revise" | null;
+  /** The current résumé (a ready draft). */
+  draft_id: string | null;
+  error: string | null;
+  instruction: string | null;
+  updated_at: string | null;
+}
+
+/** Something the assistant learned from the conversation: accepted = saved to My Profile's professional knowledge,
+ * pending = waits for the applicant to confirm. */
+export interface LearnedItem {
+  id: string;
+  message_id: string;
+  action: "add" | "correct";
+  status: "pending" | "accepted" | "dismissed" | "undone";
+  auto: boolean;
+  payload: { text: string; nature: string; old_text?: string; context?: string | null };
+  reason: string | null;
+  created_at: string;
+}
+
 export interface Conversation {
   messages: ConversationMessage[];
+  learned: LearnedItem[];
+  preparation: ResumePreparation;
 }
 
 export interface DataAdapter {
@@ -1116,6 +1147,14 @@ export interface DataAdapter {
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */
   sendConversationMessage(applicationId: string, model: string, content: string | null): Promise<Conversation>;
+  /** confirm / dismiss a pending item, or undo a saved one. */
+  updateLearned(applicationId: string, itemId: string, action: "confirm" | "dismiss" | "undo"): Promise<Conversation>;
+  listResumePreparations(): Promise<ResumePreparation[]>;
+  /** Queues résumé work (prepare: may ask up to two questions first; generate: write it now). May cost money with a
+   * cloud model: only from a deliberate user action. Already queued or running: that work is returned. */
+  startResumePreparation(applicationId: string, task: "prepare" | "generate"): Promise<ResumePreparation>;
+  /** Makes an earlier ready revision the current résumé again. */
+  restoreResumeRevision(applicationId: string, draftId: string): Promise<ResumePreparation>;
   listDocumentDrafts(applicationId: string): Promise<DocumentDraftSummary[]>; // newest first
   getDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */

@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
-import type { Conversation, DataAdapter, GenerationStatus } from "../types";
+import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 
 const OFF: GenerationStatus = {
@@ -16,13 +16,17 @@ const CLOUD: GenerationStatus = { ...OFF, cloud_configured: true, default_model:
 const msg = (id: string, role: "user" | "assistant", content: string) =>
   ({ id, role, content, model_id: role === "assistant" ? CLOUD.default_model : null, created_at: "2026-12-10T10:00:00Z" });
 
+const prep = (status: ResumePreparation["status"], draft: string | null = null): ResumePreparation =>
+  ({ application_id: "x", status, task: "prepare", draft_id: draft, error: null, instruction: null, updated_at: null });
+
 /** A live-mode adapter whose conversation endpoints keep messages in memory; `fail` makes the next reply fail. */
-function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}) {
-  const convo: Conversation = { messages: [] };
+function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}, start: Partial<Conversation> = {}) {
+  const convo: Conversation = { messages: [], learned: [], preparation: prep("not_started"), ...start };
   const state = { fail: false };
+  const snapshot = () => ({ ...convo, messages: [...convo.messages], learned: [...convo.learned] });
   const adapter = spiedAdapter({
     getGenerationStatus: async () => status,
-    getConversation: async () => ({ messages: [...convo.messages] }),
+    getConversation: async () => snapshot(),
     sendConversationMessage: async (_id, _model, content) => {
       if (content) convo.messages.push(msg(`u${convo.messages.length}`, "user", content));
       if (state.fail) {
@@ -30,7 +34,12 @@ function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}) 
         throw new ApiError(502, "The assistant couldn't reply: The provider is rate limiting requests. Your message is saved; try again.");
       }
       convo.messages.push(msg(`a${convo.messages.length}`, "assistant", "Lead with your API work.\n- Mention the mentoring."));
-      return { messages: [...convo.messages] };
+      return snapshot();
+    },
+    updateLearned: async (_id, itemId, action) => {
+      convo.learned = convo.learned.map((l) => l.id !== itemId ? l :
+        { ...l, status: action === "confirm" ? "accepted" : action === "dismiss" ? "dismissed" : "undone" });
+      return snapshot();
     },
     ...over,
   });
@@ -44,7 +53,7 @@ async function open(adapter: DataAdapter) {
 }
 
 let confirm: ReturnType<typeof vi.fn>;
-beforeEach(() => { confirm = vi.fn(() => true); vi.stubGlobal("confirm", confirm); });
+beforeEach(() => { confirm = vi.fn(() => true); vi.stubGlobal("confirm", confirm); sessionStorage.clear(); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("Career assistant", () => {
@@ -92,5 +101,96 @@ describe("Career assistant", () => {
     expect(await within(section).findByRole("alert")).toHaveTextContent("budget is used up");
     expect(box).toHaveValue("Hello");
     expect(within(section).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+});
+
+const learned = (id: string, status: LearnedItem["status"], text: string, reason: string | null = null): LearnedItem =>
+  ({ id, message_id: "u0", action: "add", status, auto: status === "accepted", payload: { text, nature: "experience" },
+     reason, created_at: "2026-12-10T10:00:00Z" });
+
+describe("Résumé assistant", () => {
+  it("shows what it learned under the message, with Undo, and asks before saving unclear facts", async () => {
+    const { adapter } = adapterWith(CLOUD, {}, {
+      messages: [msg("u0", "user", "I migrated 3 services to Kubernetes."), msg("a1", "assistant", "Great.")],
+      learned: [learned("l1", "accepted", "Migrated 3 services to Kubernetes"),
+                learned("l2", "pending", "Built a Kafka consumer", "You sounded unsure, so I didn't save it automatically.")],
+    });
+    const { id, section } = await open(adapter);
+    expect(await within(section).findByText(/Saved to My Profile \(experience\): “Migrated 3 services/)).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Undo" }));
+    expect(adapter.updateLearned).toHaveBeenCalledWith(id, "l1", "undo");
+    expect(within(section).getByText(/You sounded unsure/)).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Save" }));
+    expect(adapter.updateLearned).toHaveBeenCalledWith(id, "l2", "confirm");
+  });
+
+  it("asks for answers when preparation needs attention, and Skip writes the résumé now", async () => {
+    const { adapter } = adapterWith(CLOUD, {
+      startResumePreparation: async () => prep("queued"),
+    }, { messages: [msg("a0", "assistant", "Before I write your résumé, a quick question")], preparation: prep("needs_attention") });
+    const { id } = await open(adapter);
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    expect(await within(workspace).findAllByText(/Needs your attention|Waiting for your answers/)).not.toHaveLength(0);
+    await userEvent.click(within(workspace).getByRole("button", { name: "Skip and write it now" }));
+    expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, "generate");
+  });
+
+  it("shows the current résumé beside the conversation with downloads and revision history", async () => {
+    const drafts = [
+      { id: "d2", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T11:00:00Z",
+        updated_at: "2026-12-10T11:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0,
+        revision_of: "d1", instruction: "Shorten the summary" },
+      { id: "d1", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T10:00:00Z",
+        updated_at: "2026-12-10T10:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0 },
+    ];
+    URL.createObjectURL = vi.fn(() => "blob:preview");
+    URL.revokeObjectURL = vi.fn();
+    const { adapter } = adapterWith(CLOUD, {
+      listDocumentDrafts: async () => drafts,
+      previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
+      restoreResumeRevision: async () => prep("ready", "d1"),
+    }, { preparation: prep("ready", "d2") });
+    const { id } = await open(adapter);
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    expect(await within(workspace).findByTitle("Résumé preview")).toHaveAttribute("src", "blob:preview");
+    expect(within(workspace).getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
+    expect(within(workspace).getByText("One page.")).toBeInTheDocument();
+    expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d2");
+    expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
+    await userEvent.click(within(workspace).getByRole("button", { name: "Restore" }));
+    expect(adapter.restoreResumeRevision).toHaveBeenCalledWith(id, "d1");
+    await waitFor(() => expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d1"));
+  });
+});
+
+describe("Applications: résumé preparation", () => {
+  it("prepares a résumé per application and shows its status", async () => {
+    const started: string[] = [];
+    const adapter = spiedAdapter({
+      getGenerationStatus: async () => CLOUD,
+      listResumePreparations: async () => [],
+      startResumePreparation: async (id) => { started.push(id); return { ...prep("queued"), application_id: id }; },
+    });
+    renderAt("/applications", adapter);
+    const card = await screen.findByRole("region", { name: "Preparing" });
+    const buttons = await within(card).findAllByRole("button", { name: /^Prepare résumé/ });
+    await userEvent.click(buttons[0]);
+    expect(await within(card).findByText("Queued…")).toBeInTheDocument();
+    expect(started).toHaveLength(1);
+    expect(confirm).toHaveBeenCalledTimes(1); // cloud model: confirmed once per session
+  });
+
+  it("links to the workspace when answers are needed or the résumé is ready", async () => {
+    const adapter = spiedAdapter({ getGenerationStatus: async () => CLOUD });
+    const apps = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    adapter.listResumePreparations = vi.fn(async () => [
+      { ...prep("needs_attention"), application_id: apps[0].id },
+      ...(apps[1] ? [{ ...prep("ready", "d1"), application_id: apps[1].id }] : []),
+    ]);
+    renderAt("/applications", adapter);
+    const card = await screen.findByRole("region", { name: "Preparing" });
+    const attention = await within(card).findByRole("link", { name: /Needs your attention/ });
+    expect(attention).toHaveAttribute("href", `/applications/drafts/${apps[0].id}#workspace`);
+    if (apps[1]) expect(within(card).getByRole("link", { name: /Résumé ready/ })).toBeInTheDocument();
   });
 });
