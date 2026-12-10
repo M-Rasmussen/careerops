@@ -16,10 +16,11 @@ from sqlalchemy.orm import Session
 
 from app.agent.requirements import classify, dated_months
 from app.agent.resume_facts import build_evidence, evidence_from_json, evidence_to_json
-from app.models import ApplicantEvidenceEntry, ApplicantExperience, ApplicantProfile, DocumentDraft
+from app.models import ApplicantEvidenceEntry, ApplicantExperience, ApplicantProfile, DocumentDraft, ProfileStatement
 from app.schemas import ApplicantSnapshot
 from app.services import document_drafts as service
 from app.services import profile_evidence as evidence
+from app.services import profile_statements as ps
 from app.services.applicant_profile import PROFILE_ID, PROFILE_LOCK
 from tests.test_applicant_info import PROFILE, ok
 from tests.test_document_drafts import GOOD, app_id, model, post, reply, url  # noqa: F401 (fixtures)
@@ -201,7 +202,11 @@ def test_a_long_multi_paragraph_description_is_kept_whole(client: TestClient, jo
         LONG.rstrip(), "Client: Northwind", "Exports finish overnight", "user_provided")
     assert entry["context"] == "Mostly 2022-2023.\nPart-time on this client." and entry["technologies"] == ["PostgreSQL"]
     assert entry["requirement"] == "Experience performing code reviews"
-    assert ok(client.get(f"{PROFILE}/experience"))[0]["description"] == CONSULTING  # the bullet list is untouched
+    # The statements join the record (end of the Northwind group); every original line is kept, in order.
+    desc = ok(client.get(f"{PROFILE}/experience"))[0]["description"]
+    added = set(preview["statements"])
+    assert [p.text for p in ps.parse(desc, True) if p.text not in added] == [p.text for p in ps.parse(CONSULTING, True)]
+    assert desc.index("- Fixed batch report failures") < desc.index(f"- {preview['statements'][0]}") < desc.index("Client: Harbor")
     assert ok(client.get(f"{PROFILE}/skills"))[0]["name"] == "Java" and len(ok(client.get(f"{PROFILE}/skills"))) == 1
 
 
@@ -212,21 +217,26 @@ def test_entries_become_attributable_statements_under_their_client(client: TestC
     saved(client, body(job, body="Mentored two new hires on the deployment checklist."))
     ev = evidence.current_evidence(db_session)
     [x] = ev.experience
-    added = [f for f in x.facts if f.source]
+    new = ("Built the intake API.", "It used Celery jobs.", "Mentored two new hires on the deployment checklist.")
+    added = [f for f in x.facts if f.text in new]
+    # Grouped: the end of their group; ungrouped: before the first group, so the description reads it as ungrouped.
     assert [(f.id, f.text, f.group) for f in added] == [
-        ("X1.7", "Built the intake API.", "X1.5"), ("X1.8", "It used Celery jobs.", "X1.5"),
-        ("X1.9", "Mentored two new hires on the deployment checklist.", None)]
-    assert x.facts[4].text == "Client: Harbor" and [f.id for f in x.facts] == [f"X1.{n}" for n in range(1, 10)]
-    assert added[0].source.startswith("entry:") and added[0].source.endswith(":1") and "Celery" in x.technologies
+        ("X1.2", "Mentored two new hires on the deployment checklist.", None),
+        ("X1.8", "Built the intake API.", "X1.6"), ("X1.9", "It used Celery jobs.", "X1.6")]
+    assert x.facts[5].text == "Client: Harbor" and [f.id for f in x.facts] == [f"X1.{n}" for n in range(1, 10)]
+    assert all(f.source and f.source.startswith("statement:") for f in added) and "Celery" in x.technologies
     assert evidence_from_json(evidence_to_json(ev)) == ev  # stored with the draft as-is
 
 
-def test_a_renamed_heading_never_moves_an_entry_to_another_client(client: TestClient, job: dict[str, Any],
-                                                                 db_session: Session) -> None:
+def test_a_renamed_heading_keeps_its_statements_and_never_moves_them_to_another_client(
+        client: TestClient, job: dict[str, Any], db_session: Session) -> None:
     saved(client, body(job, group="Client: Harbor", body="Built the intake API."))
-    ok(client.patch(f"{PROFILE}/experience/{job['id']}", json={"description": CONSULTING.replace("Client: Harbor", "Client: Harbour")}))
+    desc = ok(client.get(f"{PROFILE}/experience"))[0]["description"]
+    ok(client.patch(f"{PROFILE}/experience/{job['id']}", json={"description": desc.replace("Client: Harbor", "Client: Harbour")}))
     [x] = evidence.current_evidence(db_session).experience
-    assert [(f.text, f.group) for f in x.facts if f.source] == [("Built the intake API.", None)]
+    [fact] = [f for f in x.facts if f.text == "Built the intake API."]
+    assert next(f.text for f in x.facts if f.id == fact.group) == "Client: Harbour"
+    assert [f.text for f in x.facts if f.group == fact.group] == ["Built React intake forms", "Built the intake API."]
 
 
 def test_project_evidence_keeps_skills_separate(client: TestClient) -> None:
@@ -344,8 +354,9 @@ def test_a_concurrent_profile_edit_makes_the_save_wait_then_refuses_it(engine: E
         with engine.connect() as writer:
             tx = writer.begin()
             writer.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": PROFILE_LOCK})
-            writer.execute(ApplicantExperience.__table__.update().where(ApplicantExperience.id == record_id)
-                           .values(description=CONSULTING + "\n- Wrote runbooks"))
+            writer.execute(ProfileStatement.__table__.insert().values(  # an edit adding a line to the record
+                id=uuid.uuid4(), profile_id=PROFILE_ID, experience_id=record_id, kind="accomplishment",
+                text="Wrote runbooks", position=100, status="active", source="profile"))
             thread = threading.Thread(target=save)
             thread.start()
             time.sleep(0.5)

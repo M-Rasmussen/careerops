@@ -12,7 +12,7 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from app.models import ApplicantProject, ApplicationApplicantInfo, DocumentDraft
+from app.models import ApplicantProject, ApplicationApplicantInfo, DocumentDraft, ProfileStatement
 from app.services import document_drafts as service
 from app.services.applicant_profile import PROFILE_ID, PROFILE_LOCK
 from tests.test_ai_usage import CHEAP, SETTINGS, factory  # noqa: F401 (fixture)
@@ -55,9 +55,13 @@ def test_the_capture_waits_for_a_profile_edit_and_sees_all_of_it(engine: Engine)
             tx = writer.begin()
             writer.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": PROFILE_LOCK})
             for n in (1, 2):  # a two-part edit, not yet committed
+                project_id = uuid.uuid4()
                 writer.execute(ApplicantProject.__table__.insert().values(
-                    id=uuid.uuid4(), profile_id=PROFILE_ID, position=n, name=f"Sample Project {n}", is_ongoing=False,
-                    description="- Built the export job", technologies=[]))
+                    id=project_id, profile_id=PROFILE_ID, position=n, name=f"Sample Project {n}", is_ongoing=False,
+                    technologies=[]))
+                writer.execute(ProfileStatement.__table__.insert().values(
+                    id=uuid.uuid4(), profile_id=PROFILE_ID, project_id=project_id, kind="accomplishment",
+                    text="Built the export job", position=1, status="active", source="profile"))
             thread = threading.Thread(target=lambda: done.update(started=_start(engine, f["app"], uuid.uuid4())))
             thread.start()
             time.sleep(0.5)

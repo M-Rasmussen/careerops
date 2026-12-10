@@ -33,7 +33,9 @@ class Fact:
     kind: FactKind
     text: str  # the source line, bullet marker removed, otherwise verbatim
     group: str | None = None  # employment accomplishments: id of the heading (context fact) they fall under, if any
-    source: str | None = None  # a statement of a detailed entry: "entry:<entry id>:<n>" (stable across snapshots)
+    # stable across snapshots: "statement:<id>" / "context:<id>" (My Profile statements), "entry:<entry id>:<n>" (a
+    # detailed entry, in evidence stored before statements existed)
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +169,35 @@ def split_facts(ref: str, description: str | None, grouped: bool = False) -> tup
 
 
 @dataclass(frozen=True)
+class Item:
+    """One active line of a My Profile job or project, from its professional statements (`profile_statements`):
+    a client/context group heading, a context line or an accomplishment, with its stable id."""
+
+    id: UUID
+    kind: Literal["heading", "context", "accomplishment"]
+    text: str
+    context_id: UUID | None = None  # accomplishments: their group (a heading item's id)
+    technologies: tuple[str, ...] = ()  # named explicitly by the statement's source
+
+
+def _item_facts(ref: str, items: tuple[Item, ...], grouped: bool) -> tuple[Fact, ...]:
+    """Facts from statements: the same ids, kinds, texts and groups as `split_facts` gives for the description they
+    render as, plus a stable `source` ("context:<id>" / "statement:<id>")."""
+    facts: list[Fact] = []
+    heads: dict[UUID, str] = {}
+    for it in items:
+        fid = f"{ref}.{len(facts) + 1}"
+        if it.kind == "heading":
+            heads[it.id] = fid
+            facts.append(Fact(fid, ref, "context", it.text, None, f"context:{it.id}"))
+        else:
+            group = heads.get(it.context_id) if grouped and it.kind == "accomplishment" and it.context_id else None
+            facts.append(Fact(fid, ref, "context" if it.kind == "context" else "accomplishment", it.text, group,
+                              f"statement:{it.id}"))
+    return tuple(facts)
+
+
+@dataclass(frozen=True)
 class Entry:
     """Detailed experience the applicant wrote for one record (Stage 2D.8A), in their own words. `record_id` is the My
     Profile record id (a snapshot record's `source_id`); `group` a heading line of that job's description, as written."""
@@ -244,19 +275,35 @@ def chronological(records: tuple[RecordEvidence, ...]) -> list[RecordEvidence]:
     return [r for _, r in sorted(enumerate(records), key=key)]
 
 
-def build_evidence(snapshot: ApplicantSnapshot, entries: tuple[Entry, ...] = ()) -> ResumeEvidence:
+def build_evidence(snapshot: ApplicantSnapshot, entries: tuple[Entry, ...] = (),
+                   items: dict[UUID, tuple[Item, ...]] | None = None) -> ResumeEvidence:
     """Works for schema_version 1 (no projects) and 2. Optional fields may be missing; nothing is inferred. `entries`
     (My Profile's detailed experience) attach to the record whose `source_id` they name; their technologies join that
-    record's list (which only helps read ambiguous names, never supports a claim on its own)."""
+    record's list (which only helps read ambiguous names, never supports a claim on its own). `items` (My Profile's
+    statements by record id, the live profile) replace the snapshot's description text and entries: same facts, with
+    stable sources; their explicit technologies join the record's list the same way."""
     def mine(r: Any) -> list[Entry]:
         return [e for e in entries if r.source_id is not None and e.record_id == r.source_id]
+
+    def facts(ref: str, r: Any, grouped: bool) -> tuple[Fact, ...]:
+        if items is not None:
+            return _item_facts(ref, items.get(r.source_id, ()), grouped)
+        return _entry_facts(ref, split_facts(ref, r.description, grouped=grouped), mine(r))
+
+    def technologies(r: Any) -> tuple[str, ...]:
+        if items is not None:
+            out = list(r.technologies)
+            for t in (t for it in items.get(r.source_id, ()) for t in it.technologies):
+                if t.casefold() not in {n.casefold() for n in out}:
+                    out.append(t)
+            return tuple(out)
+        return _with_entry_technologies(r.technologies, mine(r))
 
     experience = tuple(
         RecordEvidence(
             ref=f"X{i}", record_id=r.id, name=r.employer, title=r.title,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_current, "Present"),
-            location=r.location, technologies=_with_entry_technologies(r.technologies, mine(r)),
-            facts=_entry_facts(f"X{i}", split_facts(f"X{i}", r.description, grouped=True), mine(r)),
+            location=r.location, technologies=technologies(r), facts=facts(f"X{i}", r, True),
             period=_period(r, r.is_current),
         )
         for i, r in enumerate(snapshot.experience, start=1)
@@ -265,8 +312,7 @@ def build_evidence(snapshot: ApplicantSnapshot, entries: tuple[Entry, ...] = ())
         RecordEvidence(
             ref=f"P{i}", record_id=r.id, name=r.name, title=r.role,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_ongoing, "Ongoing"),
-            location=None, technologies=_with_entry_technologies(r.technologies, mine(r)),
-            facts=_entry_facts(f"P{i}", split_facts(f"P{i}", r.description), mine(r)),
+            location=None, technologies=technologies(r), facts=facts(f"P{i}", r, False),
             period=_period(r, r.is_ongoing), links=_project_links(r),
         )
         for i, r in enumerate(snapshot.projects, start=1)

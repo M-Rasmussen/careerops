@@ -259,6 +259,31 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
     - Built on v2's `layout`/`_pdf`/`_docx` with a `Style` preset. v2's defaults are unchanged and its output is
       byte-identical, so v5/v6 drafts and stored documents keep v2.
 
+**Career assistant, Stage 1 — professional knowledge foundation** (branch `feature/professional-knowledge`, migration
+0030; Stages 2-4 = application conversations, hybrid conversational memory, conversational résumé revision: not started):
+- **Statements are the source.** `profile_statements`: one row per accomplishment/context line of a job or project, or
+  something learned (`kind` learning; education or no owner = general familiarity). Stable id, `position`, `status`
+  active/superseded/retracted, `supersedes_id`, `source` (profile / resume_import / detailed_experience / conversation)
+  + `source_detail` JSONB (e.g. entry id, part, requirement), explicit `technologies`. `profile_contexts`: a job's
+  client/context groups (statements point to them; one position sequence with the job's statements; inactive = removed).
+- **`description` is a view.** The columns are dropped; `ApplicantExperience/Project.description` (`models._Described`)
+  renders active items (accomplishments as "- " bullets) and an assigned text becomes statement changes at flush
+  (`before_flush` → `profile_statements.sync`: difflib in order; equal lines keep their statement, a similar replaced
+  line (ratio ≥ 0.6) supersedes, others retract/create; headings matched by name). So My Profile's editor, the resume
+  import (`session.info["statement_source"]`), tests and fixtures work unchanged. Description limit now 100,000.
+- **Changes one at a time** (`profile_statements.add / supersede / retract / restore`; callers commit; profile lock):
+  `add` puts a grouped statement at the end of its group and an ungrouped one before the first group; `restore` undoes
+  a retraction or a whole correction chain. "Add my experience" keeps writing the entry (the text as written) and adds
+  its sentences as `detailed_experience` statements. `GET /api/applicant-profile/statements[?history=true]` (owner,
+  group, derived `skills` = explicit + named in the text). No UI for history yet.
+- **Evidence:** `current_evidence` = snapshot identity fields + `evidence_items` (`build_evidence(..., items=)`): the same
+  fact ids/kinds/texts/groups as parsing the rendered text, with `source` "statement:<id>" / "context:<id>". Learning
+  and education statements are stored but not resume or matching evidence yet. Stored drafts, approvals, documents and
+  application snapshots are unchanged. Migration 0030 parses descriptions with the same rules (the first migration that
+  imports app code: `parse`, `split_statements`, `render_items`), adds entry statements at the end of their group
+  (exact duplicates skipped), and was checked on a restored copy and live: evidence and matching fingerprint identical,
+  downgrade/upgrade round trip identical.
+
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

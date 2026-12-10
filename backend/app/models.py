@@ -9,10 +9,10 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, Numeric, String,
-    Text, UniqueConstraint, func, text,
+    Text, UniqueConstraint, event, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, object_session, relationship
 
 from app.db import Base
 
@@ -735,7 +735,29 @@ class ApplicantEducation(_Timestamps, Base):
     __table_args__ = (*_date_checks("applicant_education"), Index("ix_applicant_education_profile", "profile_id"))
 
 
-class ApplicantExperience(_Timestamps, Base):
+class _Described:
+    """`description` of an employment record or project is a view of its professional statements (and, for a job, its
+    client/context groups): reading renders the active ones in order; assigning text (My Profile's editor, the resume
+    import, tests) is applied at the next flush as statement changes - unchanged lines keep their statement, edited
+    lines supersede it, removed lines are retracted (`services.profile_statements.sync`). The statements are the only
+    source; nothing stores the text."""
+
+    @property
+    def description(self) -> str | None:
+        if "_pending_description" in self.__dict__:
+            return self.__dict__["_pending_description"]
+        from app.services.profile_statements import render  # the service imports these models
+        return render(self)
+
+    @description.setter
+    def description(self, value: str | None) -> None:
+        self.__dict__["_pending_description"] = value
+        session = object_session(self)
+        if session is not None:  # new objects are found in session.new at flush
+            session.info.setdefault("pending_descriptions", set()).add(self)
+
+
+class ApplicantExperience(_Described, _Timestamps, Base):
     """One employment record. Dates may overlap other records (concurrent jobs, contracts)."""
 
     __tablename__ = "applicant_experience"
@@ -753,8 +775,12 @@ class ApplicantExperience(_Timestamps, Base):
     is_current: Mapped[bool] = mapped_column(Boolean, default=False)
     location: Mapped[str | None] = mapped_column(String(200))
     workplace_type: Mapped[str | None] = mapped_column(String(10))
-    description: Mapped[str | None] = mapped_column(Text)  # responsibilities and accomplishments, multiline
     technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    statements: Mapped[list["ProfileStatement"]] = relationship(
+        lazy="selectin", order_by="ProfileStatement.position", passive_deletes=True,
+        primaryjoin="ApplicantExperience.id == ProfileStatement.experience_id", cascade="save-update, merge, delete")
+    contexts: Mapped[list["ProfileContext"]] = relationship(lazy="selectin", order_by="ProfileContext.position",
+                                                            passive_deletes=True, cascade="save-update, merge, delete")
 
     __table_args__ = (
         *_date_checks("applicant_experience"),
@@ -764,7 +790,7 @@ class ApplicantExperience(_Timestamps, Base):
     )
 
 
-class ApplicantProject(_Timestamps, Base):
+class ApplicantProject(_Described, _Timestamps, Base):
     """One project. `technologies` are those used on this project (attributable evidence); dates are optional."""
 
     __tablename__ = "applicant_projects"
@@ -782,8 +808,11 @@ class ApplicantProject(_Timestamps, Base):
     end_year: Mapped[int | None] = mapped_column(Integer)
     end_month: Mapped[int | None] = mapped_column(Integer)
     is_ongoing: Mapped[bool] = mapped_column(Boolean, default=False)
-    description: Mapped[str | None] = mapped_column(Text)  # what it does and accomplishments, multiline
     technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    statements: Mapped[list["ProfileStatement"]] = relationship(
+        lazy="selectin", order_by="ProfileStatement.position", passive_deletes=True,
+        primaryjoin="ApplicantProject.id == ProfileStatement.project_id", cascade="save-update, merge, delete")
+    contexts: list["ProfileContext"] = []  # projects are never grouped
 
     __table_args__ = (
         *_date_checks("applicant_projects"),
@@ -824,6 +853,96 @@ class ApplicantEvidenceEntry(_Timestamps, Base):
         Index("ix_applicant_evidence_experience", "experience_id"),
         Index("ix_applicant_evidence_project", "project_id"),
     )
+
+
+STATEMENT_KINDS = ("accomplishment", "context", "learning")
+STATEMENT_STATUSES = ("active", "superseded", "retracted")
+STATEMENT_SOURCES = ("profile", "resume_import", "detailed_experience", "conversation")
+
+
+class ProfileContext(_Timestamps, Base):
+    """A client or context group of one employment record ("Client: Example Bank"), as the applicant named it. Its
+    statements point to it; `position` shares one order with the record's statements. Inactive = removed (kept, so
+    statements that once belonged to it still say so)."""
+
+    __tablename__ = "profile_contexts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    experience_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applicant_experience.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    source: Mapped[str] = mapped_column(String(30), default="profile")
+
+    __table_args__ = (
+        CheckConstraint("char_length(btrim(name)) > 0 AND strpos(name, E'\\n') = 0", name="ck_profile_contexts_name"),
+        CheckConstraint(f"source IN {STATEMENT_SOURCES}", name="ck_profile_contexts_source"),
+        Index("ix_profile_contexts_experience", "experience_id"),
+    )
+
+
+class ProfileStatement(_Timestamps, Base):
+    """One piece of professional knowledge in the applicant's words, with a stable id: an accomplishment or context line
+    of an employment record or project, or something learned (education, or general familiarity: no record). Never
+    rewritten: a correction is a new statement that `supersedes` the old one (status superseded), a removal is a
+    retraction, and both can be undone. `source` + `source_detail` say where it came from (e.g. the detailed entry or,
+    later, the conversation message). `technologies` are the ones the source named explicitly; the ones its text shows
+    are derived when read."""
+
+    __tablename__ = "profile_statements"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    experience_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_experience.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_projects.id", ondelete="CASCADE"))
+    education_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_education.id", ondelete="CASCADE"))
+    context_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profile_contexts.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(20), default="accomplishment")
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profile_statements.id", ondelete="SET NULL"))
+    source: Mapped[str] = mapped_column(String(30), default="profile")
+    source_detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    context: Mapped[ProfileContext | None] = relationship(lazy="selectin")
+    text: Mapped[str] = mapped_column(Text)  # declared last: the name shadows sqlalchemy.text in this class body
+
+    __table_args__ = (
+        CheckConstraint("num_nonnulls(experience_id, project_id, education_id) <= 1", name="ck_profile_statements_owner"),
+        CheckConstraint("context_id IS NULL OR experience_id IS NOT NULL", name="ck_profile_statements_context_job"),
+        CheckConstraint("kind <> 'context' OR num_nonnulls(experience_id, project_id) = 1",
+                        name="ck_profile_statements_context_kind"),
+        CheckConstraint(f"kind IN {STATEMENT_KINDS}", name="ck_profile_statements_kind"),
+        CheckConstraint(f"status IN {STATEMENT_STATUSES}", name="ck_profile_statements_status"),
+        CheckConstraint(f"source IN {STATEMENT_SOURCES}", name="ck_profile_statements_source"),
+        CheckConstraint("char_length(btrim(text)) BETWEEN 1 AND 20000 AND strpos(text, E'\\n') = 0",
+                        name="ck_profile_statements_text"),
+        Index("ix_profile_statements_experience", "experience_id"),
+        Index("ix_profile_statements_project", "project_id"),
+        Index("ix_profile_statements_education", "education_id"),
+        Index("ix_profile_statements_supersedes", "supersedes_id"),
+    )
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _forget_descriptions(session: Session, _previous: Any) -> None:
+    for record in session.info.pop("pending_descriptions", set()):
+        record.__dict__.pop("_pending_description", None)
+
+
+@event.listens_for(Session, "before_flush")
+def _apply_descriptions(session: Session, _context: Any, _instances: Any) -> None:
+    """Description text assigned to a job or project becomes statement changes (see `_Described`)."""
+    pending = session.info.pop("pending_descriptions", set()) | {
+        o for o in session.new if isinstance(o, _Described) and "_pending_description" in o.__dict__}
+    if not pending:
+        return
+    from app.services.profile_statements import sync
+    with session.no_autoflush:
+        for record in pending:
+            if "_pending_description" in record.__dict__ and record not in session.deleted:
+                sync(session, record, record.__dict__.pop("_pending_description"))
 
 
 class ApplicantSkill(_Timestamps, Base):

@@ -1,8 +1,9 @@
 """Detailed experience from "Requirements to Verify" (Stage 2D.7A, long-form since 2D.8A): the applicant's own account of
 work they did, attached to an existing employment record (optionally one of its client/context headings) or project of
 My Profile, stored whole in `applicant_evidence_entries` (never rewritten, never verified: provenance
-`user_provided`). Deterministic, no model call. Resume generation and matching read it as attributable statements
-(`resume_facts.build_evidence(..., entries)`); existing drafts keep the evidence they copied.
+`user_provided`). Deterministic, no model call. Saving also adds its statements (sentences) to the record as
+professional statements (`profile_statements`, source "detailed_experience", end of the chosen group), which is what
+resume generation and matching read; the entry keeps the text as written. Existing drafts keep the evidence they copied.
 
 Concurrency without extra state: the preview returns a fingerprint of the record's description and entries
 (`base_sha256`); saving needs it unchanged (else 409: review again). Every save carries an idempotency key, so a
@@ -24,6 +25,7 @@ from app.agent.requirements import stem
 from app.agent.resume_facts import Entry, ResumeEvidence, build_evidence, canonical, is_group_heading, split_facts, split_statements
 from app.models import ApplicantEvidenceEntry, ApplicantExperience, ApplicantProject
 from app.services.applicant_info import snapshot_from_profile
+from app.services import profile_statements
 from app.services.applicant_profile import PROFILE_ID, _ensure_profile, get_profile, lock_profile
 
 MAX_BODY = 20_000
@@ -105,6 +107,11 @@ def groups(description: str | None) -> list[str]:
     return [f.text for f in split_facts("X", description, grouped=True) if f.kind == "context" and is_group_heading(f.text)]
 
 
+def record_groups(row: Any) -> list[str]:
+    """A job's active client/context groups, in order."""
+    return [c.name for c in sorted(row.contexts, key=lambda c: c.position) if c.active]
+
+
 def _record(session: Session, source: Source, record_id: uuid.UUID, lock: bool = False) -> Any:
     model = ApplicantExperience if source == "experience" else ApplicantProject
     row = session.get(model, record_id, with_for_update=lock)
@@ -135,7 +142,7 @@ def preview(session: Session, data: EntryInput) -> Preview:
     def issue(severity: str, code: str, message: str) -> None:
         issues.append({"severity": severity, "code": code, "message": message})
 
-    known = groups(row.description) if job else []
+    known = record_groups(row) if job else []
     if data.group is not None and data.group not in known:
         raise TargetError("That client or context group isn't in this record any more. Reload and choose again.")
     body = values["body"]
@@ -148,7 +155,7 @@ def preview(session: Session, data: EntryInput) -> Preview:
         elif _similar(body, data.requirement) >= 0.6:
             issue("warning", "close_to_requirement", "This is very close to the job requirement's wording. Make sure it "
                   "describes what you actually did.")
-    lines = [f.text for f in split_facts("X", row.description)]
+    lines = [st.text for st in row.statements if st.status == "active"]
     if any(_norm(e.body) == _norm(body) for e in existing) or _norm(body) in {_norm(t) for t in lines}:
         issue("blocking", "duplicate", f"{name} already has this.")
     else:
@@ -196,14 +203,19 @@ def save(session: Session, data: EntrySave) -> tuple[bool, ApplicantEvidenceEntr
         experience_id=data.record_id if data.source == "experience" else None,
         project_id=data.record_id if data.source == "projects" else None, **_clean(data))
     session.add(entry)
+    # The entry keeps what was written; its statements are the knowledge (end of the chosen group).
+    for n, text in enumerate(result.statements, start=1):
+        profile_statements.add(session, text=text, source="detailed_experience", owner=(data.source, data.record_id),
+                               context=data.group, technologies=entry.technologies,
+                               source_detail={"entry_id": str(entry.id), "part": n,
+                                              **({"requirement": entry.requirement} if entry.requirement else {})})
     session.commit()
     session.refresh(entry)
     return True, entry
 
 
 def entries(session: Session) -> tuple[Entry, ...]:
-    """Every entry, as evidence input (oldest first). Callers that need it consistent with the profile hold the profile
-    lock (generation and matching take it shared)."""
+    """Every entry as written (oldest first). Evidence reads their statements instead (`profile_statements`)."""
     rows = session.scalars(select(ApplicantEvidenceEntry).order_by(ApplicantEvidenceEntry.created_at, ApplicantEvidenceEntry.id))
     return tuple(Entry(r.id, r.experience_id or r.project_id, r.group_heading, r.body, tuple(r.technologies), r.result,
                        r.context) for r in rows)
@@ -213,7 +225,7 @@ def current_evidence(session: Session) -> ResumeEvidence:
     """My Profile as evidence now (records, then their detailed entries), read under the shared profile lock so a
     concurrent profile write is wholly in or wholly out. The one source for resume generation and job matching."""
     lock_profile(session, shared=True)
-    return build_evidence(snapshot_from_profile(get_profile(session)), entries(session))
+    return build_evidence(snapshot_from_profile(get_profile(session)), items=profile_statements.evidence_items(session))
 
 
 def entry_read(e: ApplicantEvidenceEntry) -> dict[str, Any]:
@@ -225,6 +237,7 @@ def entry_read(e: ApplicantEvidenceEntry) -> dict[str, Any]:
 def targets(session: Session) -> list[dict[str, Any]]:
     """My Profile's employment and project records, with each employment record's client/context groups."""
     p = get_profile(session)
-    return [{"source": "experience", "id": r.id, "name": r.employer, "title": r.title, "groups": groups(r.description)}
+    rows = {r.id: r for r in session.scalars(select(ApplicantExperience))}
+    return [{"source": "experience", "id": r.id, "name": r.employer, "title": r.title, "groups": record_groups(rows[r.id])}
             for r in p.experience] + \
         [{"source": "projects", "id": r.id, "name": r.name, "title": r.role, "groups": []} for r in p.projects]

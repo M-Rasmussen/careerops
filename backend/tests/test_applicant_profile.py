@@ -139,7 +139,8 @@ def test_employment_records_overlap_current_and_multiline(client: TestClient) ->
                     is_current=True, workplace_type="hybrid", description=description, technologies=["Python", "python", "FastAPI"])
     contract = add(client, "experience", employer="Sample Consulting", title="Contract Developer", employment_type="Contract",
                    start_year=2021, end_year=2022, end_month=3)  # overlaps the job above
-    assert full_time["description"] == description and full_time["technologies"] == ["Python", "FastAPI"]
+    # Every line is kept (as statements); the text reads back with each accomplishment as a "- " bullet.
+    assert full_time["description"] == "- " + description and full_time["technologies"] == ["Python", "FastAPI"]
     assert full_time["is_current"] is True and full_time["end_year"] is None
     assert len(ok(client.get(P))["experience"]) == 2
     # A current position can't have an end date; ending it clears "current" in the same edit.

@@ -91,7 +91,8 @@ def test_requirement_to_profile_to_resume_and_matching(client: TestClient, db_se
     second = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
     [x3] = [r for r in second["evidence"]["experience"] if r["name"] == "Fictional Consulting Group"]
     heading = next(f["id"] for f in x3["facts"] if f["text"] == "Client: Harbor Retirement")
-    added = [f for f in x3["facts"] if f.get("source")]
+    [before] = [r for r in first["evidence"]["experience"] if r["name"] == "Fictional Consulting Group"]
+    added = [f for f in x3["facts"] if f["text"] not in {b["text"] for b in before["facts"]}]
     assert [f["group"] for f in added] == [heading] * 2 and added[0]["text"].startswith("On the Harbor Retirement engagement")
 
     # 10. The earlier assessment is kept and labelled stale; 9. discovery shows the same.

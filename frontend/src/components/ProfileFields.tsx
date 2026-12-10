@@ -220,7 +220,7 @@ export const EXPERIENCE_FIELDS: Field[] = [
   { key: "end_month", label: "End month", type: "month" }, { key: "end_year", label: "End year", type: "year" },
   { key: "is_current", label: "I currently work here", type: "checkbox" },
   { key: "location", label: "Location", max: 200, wide: true },
-  { key: "description", label: "Responsibilities and accomplishments", type: "textarea", max: 20000 },
+  { key: "description", label: "Responsibilities and accomplishments", type: "textarea", max: 100000 },
   { key: "technologies", label: "Technologies used", type: "tags" },
 ];
 
@@ -233,7 +233,7 @@ export const PROJECT_FIELDS: Field[] = [
   { key: "start_month", label: "Start month", type: "month" }, { key: "start_year", label: "Start year", type: "year" },
   { key: "end_month", label: "End month", type: "month" }, { key: "end_year", label: "End year", type: "year" },
   { key: "is_ongoing", label: "Ongoing", type: "checkbox" },
-  { key: "description", label: "Description and accomplishments", type: "textarea", max: 20000 },
+  { key: "description", label: "Description and accomplishments", type: "textarea", max: 100000 },
   { key: "technologies", label: "Technologies used on this project", type: "tags" },
 ];
 export const PROJECT_DATE_ERROR = "An ongoing project has no end date. Clear the end date or untick “Ongoing”.";

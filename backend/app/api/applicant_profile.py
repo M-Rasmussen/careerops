@@ -17,6 +17,7 @@ from app.schemas import (
 )
 from app.services import applicant_profile as service
 from app.services import profile_evidence as evidence
+from app.services import profile_statements
 
 router = APIRouter(prefix="/api/applicant-profile", tags=["applicant profile"])
 
@@ -79,6 +80,13 @@ for _name, _update in (("links", ApplicantLinkUpdate), ("education", ApplicantEd
                        ("experience", ApplicantExperienceUpdate), ("skills", ApplicantSkillUpdate),
                        ("projects", ApplicantProjectUpdate)):
     _register(_name, _update)
+
+
+@router.get("/statements", name="list_statements")
+def list_statements(history: bool = False, session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Professional statements (active; with `history`, superseded and retracted ones too): owner, client/context
+    group, the skills each shows, provenance. Read-only."""
+    return profile_statements.list_statements(session, history)
 
 
 # --- Requirements to Verify: detailed experience in the applicant's own words (2D.7A; long-form since 2D.8A) ---

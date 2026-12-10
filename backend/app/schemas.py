@@ -791,7 +791,7 @@ class ApplicantExperienceCreate(_Dated):
     is_current: bool = False
     location: _text(200) = None
     workplace_type: WorkplaceType | None = None
-    description: Annotated[OptionalStr | None, Field(max_length=20_000), AfterValidator(_empty_to_none)] = None
+    description: Annotated[OptionalStr | None, Field(max_length=100_000), AfterValidator(_empty_to_none)] = None
     technologies: _str_list(50, 60) = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -816,7 +816,7 @@ class ApplicantProjectCreate(_Dated):
     repository_url: Annotated[HttpUrl, Field(max_length=2048), AfterValidator(_github_repository)] | None = None
     demo_url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # live demo, http(s) only
     is_ongoing: bool = False
-    description: Annotated[OptionalStr | None, Field(max_length=20_000), AfterValidator(_empty_to_none)] = None
+    description: Annotated[OptionalStr | None, Field(max_length=100_000), AfterValidator(_empty_to_none)] = None
     technologies: _str_list(50, 60) = Field(default_factory=list)
 
     @model_validator(mode="after")

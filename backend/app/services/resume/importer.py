@@ -209,6 +209,7 @@ def import_resume(session: Session, req: ResumeImportRequest) -> ResumeImportRes
             raise ImportConflict("This import was already confirmed with different selections. Start the import again.")
         return ResumeImportResult(**done.summary, replayed=True, profile=get_profile(session))
 
+    session.info["statement_source"] = "resume_import"  # descriptions written here become statements from the import
     try:
         lock_profile(session)
         _ensure_profile(session)
@@ -261,5 +262,7 @@ def import_resume(session: Session, req: ResumeImportRequest) -> ResumeImportRes
     except Exception:
         session.rollback()
         raise
+    finally:
+        session.info.pop("statement_source", None)
     session.expire_all()
     return ResumeImportResult(**summary, replayed=False, profile=get_profile(session))

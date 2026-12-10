@@ -101,7 +101,9 @@ def test_generate_poll_and_read_a_ready_draft(client: TestClient, db_session: Se
     x1 = draft["resume"]["experience"][0]
     assert (x1["name"], x1["title"]) == ("Fictional Analytics Co.", "Software Engineer")  # from the snapshot
     assert x1["bullets"] == [{"text": "Maintained Python APIs", "facts": ["X1.1"], "edited": False}]
-    assert draft["evidence"]["experience"][0]["facts"] == [{"id": "X1.1", "kind": "accomplishment", "text": "Maintained APIs"}]
+    [fact] = draft["evidence"]["experience"][0]["facts"]
+    assert fact.pop("source").startswith("statement:")  # the stable id of the My Profile statement
+    assert fact == {"id": "X1.1", "kind": "accomplishment", "text": "Maintained APIs"}
     assert draft["usage"]["cost_status"] == "reported" and draft["usage"]["reported_cost_usd"] == "0.001200"
     assert draft["report"] == {"issues": []} and draft["snapshot_version"] == 0  # 0: generated from My Profile (2D.6B)
     for private in ("jordan.sample@example.com", "+1 555", "Springfield", "Negotiable"):
