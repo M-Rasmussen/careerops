@@ -336,6 +336,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async sendConversationMessage() { throw new ApiError(400, "The demo doesn't contact an AI provider."); },
     async updateLearned() { throw new ApiError(404, "Not found"); },
     async updateLearnedGroup() { throw new ApiError(404, "Not found"); },
+    async rememberDraftLine() { throw new ApiError(400, "The demo doesn't change My Profile from a résumé."); },
     async listResumePreparations() { return []; },
     async startResumePreparation() { throw new ApiError(400, "The demo doesn't prepare résumés: no AI provider is contacted."); },
     async restoreResumeRevision() { throw new ApiError(404, "That résumé revision isn't available."); },

@@ -1162,6 +1162,10 @@ export interface DataAdapter {
   /** Everything learned from one message at once; confirm may name the project for details that need one. */
   updateLearnedGroup(applicationId: string, messageId: string,
     body: { action: "confirm" | "dismiss" | "undo"; project_id?: string; new_project?: string }): Promise<Conversation>;
+  /** Saves a résumé line the applicant wrote to My Profile, under the job/project (and client group) it's on.
+   * `added` false: My Profile already says exactly that. */
+  rememberDraftLine(applicationId: string, draftId: string, line: { ref: string; text: string; facts: string[] }):
+    Promise<{ added: boolean }>;
   listResumePreparations(): Promise<ResumePreparation[]>;
   /** Queues résumé work (prepare: may ask up to two questions first; generate: write it now). May cost money with a
    * cloud model: only from a deliberate user action. Already queued or running: that work is returned. */

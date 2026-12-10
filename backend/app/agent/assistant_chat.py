@@ -44,7 +44,9 @@ You answer with JSON:
 - reply: your message to the applicant. Plain text only: short paragraphs and "- " lists; no markdown headings, bold or
   tables. Concise, warm and direct.
 - remember: facts about the applicant's own professional background that they clearly stated as true in their LATEST
-  message and that aren't already in my_profile (empty list otherwise; most messages have none). One item per fact:
+  message and that aren't already in my_profile (empty list otherwise; most messages have none), including facts
+  stated inside a correction or a resume change request ("add my experience writing test plans at AT&T"). Every
+  distinct fact gets its own item:
   - text: the fact as one standalone statement, keeping the applicant's own words, numbers and technologies (drop
     "I"; never add, strengthen or generalize anything).
   - about: the ref of the job (X..) or project (P..) it happened in, the key of a project in "projects" below (N..),

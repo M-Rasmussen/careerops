@@ -32,7 +32,7 @@ from app.agent.provider import ModelProvider, ProviderError
 from app.agent.resume_draft import ValidationReport
 from app.agent.requirements import CLASSIFIER_VERSION, classify_gaps
 from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY, review_aids
-from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse
+from app.agent.resume_versions import PROMPT_VERSION, Output, assemble, check, output_model, parse, review
 from app.agent.resume_facts import ResumeEvidence, evidence_from_json, evidence_to_json
 from app.config import GenerationSettings
 from app.models import (
@@ -259,13 +259,64 @@ def edit(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, versi
         evidence = evidence_from_json(draft.evidence)
         _check_sources(evidence, content)
         draft.content = content.model_dump(mode="json")
-        draft.report = check(evidence, content).model_dump(mode="json")
+        generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
+        draft.report = review(evidence, content, generated).model_dump(mode="json")
         draft.version += 1
         session.commit()
     except Exception:
         session.rollback()
         raise
     return draft
+
+
+def remember(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ref: str, text: str,
+             facts: list[str]) -> bool:
+    """Saves a line the applicant wrote on this résumé to My Profile, as their own statement of the job or project it's
+    on (`ref`), in the client/context group of the facts it cites. False: My Profile already says exactly that."""
+    from app.services import profile_statements
+    from app.models import ProfileContext, ProfileStatement
+
+    draft = get(session, application_id, draft_id)[0]
+    evidence = evidence_from_json(draft.evidence)
+    record = evidence.record(ref) if ref[:1] in ("X", "P") else None
+    if record is None:
+        raise DraftEditError("That line isn't on a job or project of this résumé.")
+    group = next((g for f in facts if (fact := evidence.facts.get(f)) and fact.record == ref
+                  and (g := fact.id if fact.kind == "context" else fact.group)), None)
+    heading = evidence.facts.get(group) if group else None
+    context = None
+    if heading is not None and (heading.source or "").startswith("context:"):
+        row = session.get(ProfileContext, uuid.UUID(heading.source.split(":", 1)[1]))
+        context = row.name if row is not None and row.active else None
+    from app.models import ApplicantExperience, ApplicantProject
+    # The evidence holds a snapshot's record ids: find My Profile's record through its statements, else by name.
+    model_ = ApplicantExperience if ref.startswith("X") else ApplicantProject
+    column = ProfileStatement.experience_id if ref.startswith("X") else ProfileStatement.project_id
+    sources = [uuid.UUID(f.source.split(":", 1)[1]) for f in record.facts if (f.source or "").startswith("statement:")]
+    record_id = session.scalar(select(column).where(ProfileStatement.id.in_(sources), column.isnot(None)).limit(1)) \
+        if sources else None
+    if record_id is None:
+        named = model_.employer if ref.startswith("X") else model_.name
+        matches = list(session.scalars(select(model_.id).where(named == record.name)))
+        record_id = matches[0] if len(matches) == 1 else None
+    if record_id is None:
+        raise DraftEditError("That job or project isn't in My Profile anymore.")
+    owner = ("experience" if ref.startswith("X") else "projects", record_id)
+    clean = " ".join(text.split())
+    lock_profile(session)
+    if any(" ".join(t.split()).casefold() == clean.casefold() for t in session.scalars(
+            select(ProfileStatement.text).where(column == record_id, ProfileStatement.status == "active"))):
+        session.commit()
+        return False
+    try:
+        profile_statements.add(session, text=clean, source="profile", owner=owner, context=context,
+                               source_detail={"via": "resume_edit", "application_id": str(application_id),
+                                              "draft_id": str(draft_id)})
+        session.commit()
+    except profile_statements.StatementError as exc:
+        session.rollback()
+        raise DraftEditError(str(exc)) from None
+    return True
 
 
 def discard(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> DocumentDraft:
@@ -336,9 +387,9 @@ def approve(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, ve
         evidence = evidence_from_json(draft.evidence)
         content = parse(draft.prompt_version, draft.content)
         _check_sources(evidence, content)
-        report = check(evidence, content)
-        contact = contact_header(profile_snapshot(session))  # the header as My Profile has it now
         generated = parse(draft.prompt_version, draft.generated) if draft.generated else None
+        report = review(evidence, content, generated)
+        contact = contact_header(profile_snapshot(session))  # the header as My Profile has it now
         approval = DocumentDraftApproval(
             id=uuid.uuid4(), application_id=application_id, draft_id=draft.id, draft_version=draft.version,
             model_id=draft.model_id, prompt_version=draft.prompt_version, snapshot_version=draft.snapshot_version,
@@ -431,7 +482,7 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
     run = session.get(AgentRun, draft.run_id) if draft.run_id else None
     # The checks are deterministic and advisory: shown as today's checker reads the saved content (so a fixed false
     # finding disappears from existing drafts too); the stored report stays as it was at save time.
-    report = check(evidence, content) if content and draft.status == "ready" else (
+    report = review(evidence, content, generated) if content and draft.status == "ready" else (
         ValidationReport.model_validate(draft.report) if draft.report else None)
     return {
         **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,

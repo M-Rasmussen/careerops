@@ -185,9 +185,17 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
     const match = source?.find((x) => factKey(x) === factKey(b));
     return match?.text;
   };
+  // Lines the applicant wrote (not the generated output's wording) can be kept in My Profile once saved.
+  const written = new Set([...(generated?.summary ?? []), ...(generated?.experience ?? []), ...(generated?.projects ?? [])]
+    .flatMap((x) => "bullets" in x ? x.bullets.map((b) => b.text) : [x.text]));
+  const mine = (ref: string, item: CitedText) => draft.status === "ready" && !dirty && ref !== "summary" && !!generated
+    && !written.has(item.text);
   const line = (at: string, ref: string, item: CitedText, tools?: ReactNode, canEdit = editable) => (
     <DraftLine key={at} at={at} item={item} evidence={ev} edited={undefined} original={originalOf(ref, item)} kinds={kinds}
-      issues={issuesAt(at)} editable={canEdit} onEdit={(where, text) => onChange(editText(work, where, text))}>{tools}</DraftLine>
+      issues={issuesAt(at)} editable={canEdit} onEdit={(where, text) => onChange(editText(work, where, text))}>
+      {tools}
+      {mine(ref, item) && <RememberLine draft={draft} refId={ref} item={item} />}
+    </DraftLine>
   );
   // Employers newest first, as the server orders them (refs it didn't place, e.g. just restored, go last).
   const order = (draft.resume?.experience ?? []).map((s) => s.ref);
@@ -463,5 +471,30 @@ function NoProjectsNotice() {
         : <>My Profile had no projects when this draft was generated. Add them in <Link to="/profile">My Profile</Link>, then
             generate a new draft.</>}
     </p>
+  );
+}
+
+/** "Remember in My Profile" for a line the applicant wrote: saved as their own statement of that job or project. */
+function RememberLine({ draft, refId, item }: { draft: DocumentDraft; refId: string; item: CitedText }) {
+  const data = useData();
+  const [state, setState] = useState<"idle" | "busy" | "added" | "known" | string>("idle");
+  const save = async () => {
+    setState("busy");
+    try {
+      const r = await data.rememberDraftLine(draft.application_id, draft.id, { ref: refId, text: item.text, facts: item.facts });
+      setState(r.added ? "added" : "known");
+    } catch (e) {
+      setState((e as Error).message);
+    }
+  };
+  if (state === "added") return <span className="muted small" role="status"> ✓ Saved to My Profile</span>;
+  if (state === "known") return <span className="muted small" role="status"> Already in My Profile</span>;
+  return (
+    <>
+      <button type="button" className="btn btn-ghost btn-small" disabled={state === "busy"} onClick={() => void save()}>
+        Remember in My Profile
+      </button>
+      {state !== "idle" && state !== "busy" && <span className="error small" role="alert"> {state}</span>}
+    </>
   );
 }

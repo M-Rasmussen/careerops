@@ -355,6 +355,18 @@ not started):
   revision; manual editing stays in Resume draft below). Learned items under the applicant's message (Undo / Save / Not
   now). Demo: no preparation.
 
+**Résumé evidence review (no migration):** vocabulary aliases Selenium WebDriver/WebDriver -> Selenium, Cucumber BDD ->
+Cucumber, RestAssured -> REST Assured, Java 8/11/17/21 -> Java; new TestNG, Maven, Allure (Cucumber/Allure/Maven
+ambiguous: exact case in running text). v5-family checks read a bullet against its whole context: a project's facts and
+its own technology list, or all facts of the cited client/context group of a job (a job's technology list alone and
+other groups/projects still don't count); skills may come from any record's technology list. Lines and skills the
+applicant wrote (text not in the draft's generated output) get no claim checks (`resume_draft_v5.user_authored`,
+`resume_versions.review`; structural findings stay), applied on read, edit and approval. `POST
+…/document-drafts/{id}/remember {ref, text, facts}` saves such a line to My Profile (source `profile`, `source_detail.via`
+`resume_edit`) in the cited fact's client group (201; 200 if already there); UI "Remember in My Profile" on the
+applicant's own saved lines. Memory: uncertainty is judged on the fact's own sentences (`conversation_memory.unsure`);
+the chat prompt asks for facts stated inside corrections and change requests too.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

@@ -47,3 +47,11 @@ def assemble(evidence: ResumeEvidence, output: Output, original: Output | None, 
     if isinstance(output, v5.ResumeDraftOutputV5):
         return v5.assemble(evidence, output, original, prompt_version)  # type: ignore[arg-type]
     return v4.assemble(evidence, output, original, prompt_version)  # type: ignore[arg-type]
+
+
+def review(evidence: ResumeEvidence, content: Output, generated: Output | None) -> v4.ValidationReport:
+    """The advisory checks of saved content: v5-family lines and skills the applicant wrote are theirs (no claim checks)."""
+    report = check(evidence, content)
+    if isinstance(content, v5.ResumeDraftOutputV5) and isinstance(generated, v5.ResumeDraftOutputV5):
+        return v5.user_authored(report, content, generated)
+    return report

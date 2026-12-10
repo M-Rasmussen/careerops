@@ -164,6 +164,9 @@ export const liveAdapter: DataAdapter = {
   updateLearnedGroup: (id, messageId, body) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/learned/messages/${encodeURIComponent(messageId)}`,
       send("POST", body)),
+  rememberDraftLine: (id, draftId, line) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/remember`,
+      send("POST", line)),
   listResumePreparations: () => json("/api/resume-preparations"),
   startResumePreparation: (id, task) =>
     json(`/api/applications/${encodeURIComponent(id)}/resume-preparation`, send("POST", { task })),

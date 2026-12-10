@@ -466,3 +466,18 @@ describe("Requirements to Verify", () => {
     expect(verify().getByRole("link", { name: "Add one in My Profile" })).toHaveAttribute("href", "/profile");
   });
 });
+
+describe("Lines the applicant wrote", () => {
+  it("offers to remember only the applicant's own lines in My Profile", async () => {
+    const mine = { text: "Wrote test plans so testers knew how to verify each change", facts: ["X1.1"] };
+    const content = { ...CONTENT, experience: [CONTENT.experience[0], { ref: "X1", bullets: [...CONTENT.experience[1].bullets, mine] }] };
+    const adapter = adapterWith(makeDraft({ content }), { rememberDraftLine: async () => ({ added: true }) });
+    await open(adapter);
+    const buttons = draftArea().getAllByRole("button", { name: "Remember in My Profile" });
+    expect(buttons).toHaveLength(1); // generated lines aren't offered
+    await userEvent.click(buttons[0]);
+    expect(adapter.rememberDraftLine).toHaveBeenCalledWith(expect.any(String), expect.any(String),
+      { ref: "X1", text: mine.text, facts: ["X1.1"] });
+    expect(await draftArea().findByText(/Saved to My Profile/)).toBeInTheDocument();
+  });
+});

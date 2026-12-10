@@ -223,6 +223,23 @@ def edit_draft(application_id: uuid.UUID, draft_id: uuid.UUID, payload: Document
     return _read(session, draft, editable=True)
 
 
+class RememberLine(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ref: Annotated[str, Field(min_length=2, max_length=10)]  # the job (X..) or project (P..) the line is on
+    text: Annotated[str, Field(min_length=1, max_length=2_000)]
+    facts: Annotated[list[Annotated[str, Field(max_length=20)]], Field(max_length=12)] = []
+
+
+@router.post("/{draft_id}/remember")
+def remember_line(application_id: uuid.UUID, draft_id: uuid.UUID, payload: RememberLine, response: Response,
+                  session: Session = Depends(get_db)) -> dict[str, bool]:
+    """Saves a line the applicant wrote to My Profile (201), or 200 when My Profile already says exactly that."""
+    added = _errors(lambda: service.remember(session, application_id, draft_id, payload.ref, payload.text, payload.facts))
+    response.status_code = status.HTTP_201_CREATED if added else status.HTTP_200_OK
+    return {"added": added}
+
+
 @router.post("/{draft_id}/discard", response_model=DocumentDraftRead)
 def discard_draft(application_id: uuid.UUID, draft_id: uuid.UUID, session: Session = Depends(get_db)) -> DocumentDraftRead:
     return _read(session, _errors(lambda: service.discard(session, application_id, draft_id)), editable=False)

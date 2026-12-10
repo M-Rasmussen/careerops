@@ -508,11 +508,20 @@ def _check_bullets(evidence: ResumeEvidence, record: RecordEvidence, section: An
         if unsupported:
             add("blocking", "unsupported_technology", at,
                 f"Names {', '.join(sorted(unsupported))}, which {record.name}'s description and technologies don't mention.")
-        loose = (named & allowed_tech) - evidenced(f"{cited_text}\n{title if own else ''}", vocab, candidates)
-        if loose:  # v4: a warning. v5: a technology list alone never shows what this task used.
+        # The evidence of a bullet is the whole context it belongs to: a project (its facts and its own technology list),
+        # or the cited client/context group of a job (all its facts), not only the facts it happens to cite.
+        context_text = cited_text
+        if own and record.ref.startswith("P"):
+            context_text = "\n".join((record.text, *record.technologies))
+        elif own:
+            context_text = "\n".join(f.text for f in record.facts if group_key(record, f) in groups)
+        loose = (named & allowed_tech) - evidenced(f"{context_text}\n{title if own else ''}", vocab, candidates)
+        if record.ref.startswith("P"):
+            loose -= {canonical(t) for t in record.technologies}
+        if loose:  # v4: a warning. v5: a job's technology list alone never shows what a task used.
             add("blocking", "technology_not_in_cited_facts", at,
-                f"Names {', '.join(sorted(loose))}, which the cited facts don't mention (only {record.name}'s technology "
-                "list or other facts do). Cite the fact that shows it, or leave it out of this bullet.")
+                f"Names {', '.join(sorted(loose))}, which this client or context's facts don't mention (only "
+                f"{record.name}'s technology list or another group does).")
         first = _FIRST_WORD.match(bullet.text)
         family = LEADING_VERBS.get(first.group(1).casefold()) if first else None
         if family and own and not re.search(_FAMILIES[family], f"{cited_text}\n{title}", re.IGNORECASE):
@@ -565,8 +574,9 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
         if any(mine and len(mine & (theirs := _words(b))) / len(mine | theirs) >= 0.7 for b in bullets):
             add("warning", "summary_repeats_bullet", f"summary[{i}]", "Repeats a bullet almost word for word.")
 
-    # Skills: the applicant's own skills, or technologies a record's facts show being used (not a list alone).
-    own = {canonical(s.name) for s in evidence.skills}
+    # Skills: the applicant's own skills, technologies a record's facts show being used, or a record's own list.
+    own = {canonical(s.name) for s in evidence.skills} | {
+        canonical(t) for r in (*evidence.experience, *evidence.projects) for t in r.technologies}
     shown = {t for r in (*evidence.experience, *evidence.projects) for t in evidenced(r.text, vocab, _candidates(evidence, r))}
     seen: dict[str, str] = {}
     for g, group in enumerate(output.skill_groups):
@@ -574,7 +584,7 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
             at, key = f"skill_groups[{g}].skills[{i}]", canonical(name)
             if key not in own and key not in shown and not _written_in_facts(name, evidence):
                 add("blocking", "unsupported_skill", at,
-                    f"“{name}” isn't one of the applicant's skills, and no record's facts show it being used.")
+                    f"“{name}” isn't one of the applicant's skills, and no job or project lists or shows it.")
             elif key in seen:
                 add("warning", "duplicate_skill", at, f"“{name}” is already listed under {seen[key]}.")
             seen.setdefault(key, group.category)
@@ -585,6 +595,35 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
 
     _check_education(evidence, output, add)
     return ValidationReport(issues=issues)
+
+
+# Checks that verify an AI-written claim against the evidence; they don't apply to text the applicant wrote.
+STRUCTURAL = {"unknown_fact", "wrong_record", "unknown_ref", "duplicate_ref", "empty_draft"}
+
+
+def user_authored(report: ValidationReport, content: ResumeDraftOutputV5,
+                  generated: ResumeDraftOutputV5 | None) -> ValidationReport:
+    """The report without claim checks on lines and skills the applicant wrote or changed themselves (not in the
+    generated output): their own wording is theirs, not a model's claim. Structural findings stay."""
+    if generated is None:
+        return report
+    mine: set[str] = set()
+    written = {b.text for s in (*generated.experience, *generated.projects) for b in s.bullets}
+    written |= {x.text for x in generated.summary}
+    for i, x in enumerate(content.summary):
+        if x.text not in written:
+            mine.add(f"summary[{i}]")
+    for part in ("experience", "projects"):
+        for i, section in enumerate(getattr(content, part)):
+            for j, b in enumerate(section.bullets):
+                if b.text not in written:
+                    mine.add(f"{part}[{i}].bullets[{j}]")
+    skills = {canonical(n) for g in generated.skill_groups for n in g.skills}
+    for g, group in enumerate(content.skill_groups):
+        for i, name in enumerate(group.skills):
+            if canonical(name) not in skills:
+                mine.add(f"skill_groups[{g}].skills[{i}]")
+    return ValidationReport(issues=[x for x in report.issues if x.location not in mine or x.code in STRUCTURAL])
 
 
 # --- Assembly ---

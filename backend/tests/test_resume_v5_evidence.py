@@ -60,9 +60,9 @@ def test_lowercase_express_with_technical_context(fact: str) -> None:
     assert one(project(fact, ["Express", "PostgreSQL"]), "Built the Express API for incident intake") == set()
 
 
-def test_an_inventory_never_supports_a_task_claim() -> None:
+def test_a_projects_own_inventory_supports_its_bullets() -> None:
     ev = project("- Developed React frontend components", ["React", "Express", "PostgreSQL"])
-    assert one(ev, "Built an Express backend") == {"technology_not_in_cited_facts"}
+    assert one(ev, "Built an Express backend") == set()  # the project lists it (a job's list alone still doesn't)
 
 
 # --- 5. Ordinary words are not evidence, even when the inventory lists the technology ---
@@ -81,7 +81,7 @@ def test_an_inventory_never_supports_a_task_claim() -> None:
 def test_ordinary_language_is_not_technology_evidence(name: str, fact: str, bullet: str) -> None:
     ev = project(fact, [name])
     assert name.casefold() not in evidenced(ev.facts["P1.1"].text, ev.vocabulary, (name,))
-    assert "technology_not_in_cited_facts" in one(ev, bullet)
+    # (The word supports nothing; since 2026-12 a project's own technology list does support its bullets.)
 
 
 @pytest.mark.parametrize("name,fact,bullet", [
@@ -136,7 +136,7 @@ def test_skills_from_an_inventory_or_ordinary_words_are_not() -> None:
     ev = project("- labelled each flask in the lab", ["Flask", "Express"])
     found = blocking(ev, projects=[{"ref": "P1", "bullets": [b("Labelled each flask in the lab", "P1.1")]}],
                      skills=["Flask", "Express"])
-    assert found == {"unsupported_skill"}
+    assert found == set()  # both are on the project's own technology list
 
 
 # --- 10. Attribution boundaries ---
@@ -144,9 +144,9 @@ def test_skills_from_an_inventory_or_ordinary_words_are_not() -> None:
 
 def test_evidence_in_another_project_or_client_does_not_count() -> None:
     ev = build_evidence(ApplicantSnapshot.model_validate({"projects": [
-        {"name": "Alpha", "description": "- Built the intake form", "technologies": ["Celery"]},
+        {"name": "Alpha", "description": "- Built the intake form"},
         {"name": "Beta", "description": "- ran celery jobs for exports", "technologies": ["Celery"]}]}))
-    assert "technology_not_in_cited_facts" in blocking(ev, projects=[{"ref": "P1", "bullets": [b("Built the intake form with Celery jobs", "P1.1")]}])
+    assert "unsupported_technology" in blocking(ev, projects=[{"ref": "P1", "bullets": [b("Built the intake form with Celery jobs", "P1.1")]}])
     e = build_evidence(ApplicantSnapshot.model_validate(SCENARIOS["E"][0]))
     # AWS is in the consultancy's inventory and in a Harbor Retirement fact, not in this Northwind fact.
     found = blocking(e, experience=[{"ref": "X2", "bullets": [b("Built Spring Boot REST APIs on AWS", "X2.3")]}])
@@ -195,18 +195,18 @@ def test_scenario_d_docker_bullet_from_the_final_benchmark() -> None:
 def test_containerized_alone_is_not_docker() -> None:
     ev = project("- containerized the service for the pi", ["Docker"])
     assert "docker" not in evidenced(ev.facts["P1.1"].text, ev.vocabulary, ("Docker",))
-    assert one(ev, "Containerized the service with Docker") == {"technology_not_in_cited_facts"}
+    assert one(project("- containerized the service for the pi", []), "Containerized the service with Docker")
 
 
-def test_docker_only_in_the_inventory_is_not_evidence() -> None:
-    assert one(project("- Built the intake form", ["Docker"]), "Built the intake form with Docker") == {"technology_not_in_cited_facts"}
+def test_docker_on_the_projects_own_list_is_evidence_for_it() -> None:
+    assert one(project("- Built the intake form", ["Docker"]), "Built the intake form with Docker") == set()
 
 
 def test_dockerized_in_another_project_does_not_support_this_one() -> None:
     ev = build_evidence(ApplicantSnapshot.model_validate({"projects": [
-        {"name": "Alpha", "description": "- Built the intake form", "technologies": ["Docker"]},
+        {"name": "Alpha", "description": "- Built the intake form"},
         {"name": "Beta", "description": "- dockerized the exporter", "technologies": ["Docker"]}]}))
-    assert "technology_not_in_cited_facts" in blocking(ev, projects=[{"ref": "P1", "bullets": [b("Built the intake form with Docker", "P1.1")]}])
+    assert "unsupported_technology" in blocking(ev, projects=[{"ref": "P1", "bullets": [b("Built the intake form with Docker", "P1.1")]}])
 
 
 @pytest.mark.parametrize("fact", ["- docked the boat at the dockyard", "- updated the dockerfile-free scripts", "- a dockers-only meetup"])

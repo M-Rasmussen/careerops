@@ -211,9 +211,9 @@ def project_output(text: str, skills: list[str] | None = None) -> ResumeDraftOut
         "gaps": []})
 
 
-def test_a_technology_list_alone_does_not_support_a_task_claim() -> None:
+def test_a_projects_own_technology_list_supports_its_bullets() -> None:
     ev = evidence_with_project("- Built the React front end", ["React", "Express"])
-    assert ("technology_not_in_cited_facts", "projects[0].bullets[0]") in issues(project_output("Built the Express backend"), ev)
+    assert ("technology_not_in_cited_facts", "projects[0].bullets[0]") not in issues(project_output("Built the Express backend"), ev)
     # v4 accepted it (the record's list was enough); v5 is stricter only for v5 drafts.
     v4 = ResumeDraftOutput.model_validate({"summary": [], "experience": [], "skills": [], "education": [], "omitted": [],
                                            "gaps": [], "projects": [{"ref": "P1", "bullets": [b("Built the Express backend", "P1.1")]}]})
@@ -280,8 +280,8 @@ def test_skills_must_be_the_applicants_or_shown_in_their_facts() -> None:
     assert issues(skills(("Databases", ["Postgres"]), ("Backend", ["Express"]),  # alias of a skill; used in P1's facts
                          ("Platforms & Tools", ["Internal Fictional Tool"]))) == []  # uncategorized skill: kept
     unsupported = issues(skills(("Backend", ["Node.js"]), ("Data & AI", ["Kafka"]), ("Frontend", ["Swift"])))
-    # Node.js and Swift are only in project technology lists; Kafka only in the job posting.
-    assert unsupported == [("unsupported_skill", f"skill_groups[{i}].skills[0]") for i in range(3)]
+    # Node.js and Swift are in project technology lists (the applicant's own); Kafka only in the job posting.
+    assert unsupported == [("unsupported_skill", "skill_groups[1].skills[0]")]
 
 
 def test_duplicate_skills_and_categories_are_flagged_not_dropped() -> None:

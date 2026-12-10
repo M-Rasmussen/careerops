@@ -57,6 +57,14 @@ def _words(text: str) -> set[str]:
             if len(w) > 2 and w not in STOPWORDS}
 
 
+def unsure(text: str, message: str) -> bool:
+    """Uncertainty in the sentences this fact comes from ("not sure how many" next to another fact doesn't count)."""
+    words = _words(text)
+    sentences = [x for x in re.split(r"(?<=[.!?])\s+|\n+", message) if x.strip()]
+    source = [x for x in sentences if words and len(words & _words(x)) >= 0.5 * len(words)] or [message]
+    return any(UNSURE.search(x) for x in source)
+
+
 def _norm(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold()))
 
@@ -98,7 +106,7 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
         if context is None:
             reasons.append(f"“{fact.client_or_context}” isn't one of this job's client groups, so it would be saved "
                            "without one.")
-    if UNSURE.search(message):
+    if unsure(text, message):
         reasons.append("You sounded unsure, so I didn't save it automatically.")
     same_owner = [s for s in statements if s["owner"]["record_id"] == (owner[1] if owner else None)]
     for s in statements:

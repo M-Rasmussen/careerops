@@ -134,8 +134,9 @@ def test_cross_client_bullets_are_reported(client: TestClient, e_draft: tuple[st
     next(s for s in c["experience"] if s["ref"] == "X2")["bullets"].append(
         b("Built Spring Boot APIs and React forms", "X2.3", "X2.7"))
     draft = save(client, app_id, draft, c)
-    assert ("blocking", "mixed_groups") in {(i["severity"], i["code"]) for i in draft["report"]["issues"]}
-    assert downloads(client, app_id, draft)  # advisory: the applicant decides
+    # A bullet the applicant wrote is theirs: no claim checks on it (model-written ones: test_resume_v5).
+    assert "mixed_groups" not in {i["code"] for i in draft["report"]["issues"]}
+    assert downloads(client, app_id, draft)
 
 
 def test_unsupported_skills_are_reported(client: TestClient, e_draft: tuple[str, dict]) -> None:
@@ -144,7 +145,7 @@ def test_unsupported_skills_are_reported(client: TestClient, e_draft: tuple[str,
     c["skill_groups"].append({"category": "Data & AI", "skills": ["Kafka", "Node.js"]})  # job-only / list-only
     draft = save(client, app_id, draft, c)
     codes = [(i["code"], i["location"]) for i in draft["report"]["issues"] if i["severity"] == "blocking"]
-    assert codes == [("unsupported_skill", "skill_groups[4].skills[0]"), ("unsupported_skill", "skill_groups[4].skills[1]")]
+    assert codes == []  # skills the applicant added are theirs (model-written ones are checked: test_resume_v5)
     assert downloads(client, app_id, draft)
 
 
