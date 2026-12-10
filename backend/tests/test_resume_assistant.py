@@ -234,3 +234,16 @@ def test_remap_carries_a_resume_onto_newer_evidence(client: TestClient, db_sessi
                                                             .evidence_to_json(old)))), new, V5)
     x1 = next(f for f in new.facts.values() if f.text == "Maintained APIs" and new.record(f.record).ref == "X1")
     assert mapped["experience"][0]["bullets"][0]["facts"] == [x1.id] and x1.id == "X1.2"
+
+
+def test_a_directly_generated_draft_reads_as_the_ready_resume(client: TestClient, model: Any) -> None:  # noqa: F811
+    from tests.test_document_drafts import post, url as drafts_url
+    fill_profile(client)
+    app_id = new_draft(client, "Example Robotics")
+    model(reply(V5))
+    draft = ok(post(client, app_id), 202)
+    assert ok(client.get(drafts_url(app_id, f"/{draft['id']}")))["status"] == "ready"
+    shown = ok(client.get(prep_url(app_id)))
+    assert shown["status"] == "ready" and shown["draft_id"] == draft["id"]
+    assert [p["application_id"] for p in ok(client.get("/api/resume-preparations"))] == [app_id]
+    assert ok(client.get(url(app_id)))["preparation"]["draft_id"] == draft["id"]

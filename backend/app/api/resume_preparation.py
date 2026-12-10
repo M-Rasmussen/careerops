@@ -50,12 +50,12 @@ def _refuse(exc: Exception) -> HTTPException:
 
 @router.get("/api/resume-preparations", response_model=list[PreparationRead])
 def list_preparations(session: Session = Depends(get_db)) -> list[PreparationRead]:
-    return [PreparationRead(**service.read(p, p.application_id)) for p in service.list_all(session)]
+    return [PreparationRead(**p) for p in service.list_all(session)]
 
 
 @router.get("/api/applications/{application_id}/resume-preparation", response_model=PreparationRead)
 def get_preparation(application_id: uuid.UUID, session: Session = Depends(get_db)) -> PreparationRead:
-    return PreparationRead(**service.read(service.get(session, application_id), application_id))
+    return PreparationRead(**service.view(session, application_id))
 
 
 @router.post("/api/applications/{application_id}/resume-preparation", response_model=PreparationRead,

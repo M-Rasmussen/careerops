@@ -57,8 +57,22 @@ def get(session: Session, application_id: uuid.UUID) -> ResumePreparation | None
     return session.get(ResumePreparation, application_id)
 
 
-def list_all(session: Session) -> list[ResumePreparation]:
-    return list(session.scalars(select(ResumePreparation)))
+def list_all(session: Session) -> list[dict[str, Any]]:
+    """Every application with résumé work, including ones with a ready draft from direct generation (no row)."""
+    rows = {p.application_id: read(p, p.application_id) for p in session.scalars(select(ResumePreparation))}
+    for application_id in session.scalars(select(DocumentDraft.application_id).where(DocumentDraft.status == "ready")
+                                          .distinct()):
+        if application_id not in rows:
+            rows[application_id] = view(session, application_id)
+    return list(rows.values())
+
+
+def view(session: Session, application_id: uuid.UUID) -> dict[str, Any]:
+    """The preparation as shown: no row but a ready draft (generated directly) reads as ready with that draft."""
+    prep = session.get(ResumePreparation, application_id)
+    if prep is None and (draft := current_draft(session, application_id)) is not None:
+        return {**read(None, application_id), "status": "ready", "draft_id": draft.id}
+    return read(prep, application_id)
 
 
 def request(session: Session, settings: GenerationSettings, application_id: uuid.UUID, *, task: str = "prepare",

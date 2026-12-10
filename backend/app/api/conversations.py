@@ -76,8 +76,7 @@ def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> Con
         messages=[MessageRead.model_validate(m) for m in service.messages(session, conversation)],
         learned=[ProposalRead.model_validate(p) for p in
                  (conversation_memory.for_conversation(session, conversation.id) if conversation else [])],
-        preparation=PreparationRead(**resume_preparation.read(resume_preparation.get(session, application_id),
-                                                              application_id)))
+        preparation=PreparationRead(**resume_preparation.view(session, application_id)))
 
 
 @router.post("/messages", response_model=ConversationRead)
