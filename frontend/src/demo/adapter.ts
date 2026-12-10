@@ -328,6 +328,12 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
         privacy: { data_collection: "deny", zdr_required: false, disclosure: "The demo doesn't send anything to an AI provider." },
       };
     },
+    // The demo has no assistant: nothing is sent to an AI provider.
+    async getConversation(id) {
+      getApp(id);
+      return { messages: [] };
+    },
+    async sendConversationMessage() { throw new ApiError(400, "The demo doesn't contact an AI provider."); },
     async listDocumentDrafts(id) {
       getApp(id);
       return [];

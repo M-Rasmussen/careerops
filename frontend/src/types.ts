@@ -990,6 +990,19 @@ export interface GenerationStatus {
   privacy: { data_collection: "deny"; zdr_required: boolean; disclosure: string };
 }
 
+/** The career assistant's conversation about one application (Stage 2). */
+export interface ConversationMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  model_id: string | null;
+  created_at: string;
+}
+
+export interface Conversation {
+  messages: ConversationMessage[];
+}
+
 export interface DataAdapter {
   mode: "live" | "demo";
   listJobs(limit: number, offset: number): Promise<Job[]>;
@@ -1099,6 +1112,10 @@ export interface DataAdapter {
   deleteApplicationDocument(applicationId: string, documentId: string): Promise<void>;
   /** Which generation models the server allows (none = generation is off). */
   getGenerationStatus(): Promise<GenerationStatus>;
+  getConversation(applicationId: string): Promise<Conversation>;
+  /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
+   * latest unanswered message. */
+  sendConversationMessage(applicationId: string, model: string, content: string | null): Promise<Conversation>;
   listDocumentDrafts(applicationId: string): Promise<DocumentDraftSummary[]>; // newest first
   getDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */

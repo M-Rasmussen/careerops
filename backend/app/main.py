@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import
+from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
 from app.services.worker import MatchWorker, SyncWorker
@@ -100,6 +100,7 @@ app.include_router(applicant_profile.router)
 app.include_router(applicant_info.router)
 app.include_router(application_documents.router)
 app.include_router(document_drafts.router)
+app.include_router(conversations.router)
 app.include_router(resume_import.router)
 app.include_router(documents.router)
 

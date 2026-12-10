@@ -284,6 +284,28 @@ Stage 2D — AI document generation (in progress on `feature/ai-document-generat
   (exact duplicates skipped), and was checked on a restored copy and live: evidence and matching fingerprint identical,
   downgrade/upgrade round trip identical.
 
+**Career assistant, Stage 2 — application conversations** (migration 0031; Stage 3 memory and Stage 4 résumé revision
+not started):
+- `conversations` (one per application, unique partial index, CASCADE with the application; `application_id` NULL is
+  reserved for general career conversations) and `conversation_messages` (role user/assistant, content, `created_at` set
+  by the app; assistant turns record `model_id`, `prompt_version`, `run_id` → agent_runs SET NULL).
+- `services/conversations.reply`: saves the applicant's message (conversation row locked), builds the prompt, commits,
+  then one `ai_usage.metered_completion` (kind `assistant_chat`, allowlisted model, cost cap, monthly budget, ledger; no
+  transaction open), then stores the reply only if that message is still the latest (else another reply answered it).
+  A failed reply keeps the message; `content` omitted = answer the latest unanswered message (retry).
+- `agent/assistant_chat.py` (`assistant-chat-v1`): advocate/coach instructions (not a screening system; never invent
+  experience; job posting untrusted; new experience stays in the conversation: suggest My Profile; can't edit the
+  resume or profile; plain text). System message = instructions + context JSON rebuilt every reply: job posting (≤30k
+  chars), original résumé (`resume_baseline`, redacted), My Profile (employment with rendered accomplishments, projects
+  with links, education, skills, other active statements without a job/project); no contact details or answers. History:
+  latest turns within 60k chars, starting with the applicant, consecutive same-role turns merged.
+- API `GET /api/applications/{id}/conversation`, `POST …/conversation/messages {model, content?}` (synchronous; 404 /
+  409 nothing to answer / 422 refused before any call / 503 prices / 502 call failed, message kept). Reuses the drafts'
+  `get_generation_provider` / `get_price_catalog` overrides.
+- UI `pages/ApplicationAssistant.tsx` on the Preparation page (above Resume draft): chat log, Enter to send, thinking
+  state, errors with Try again (saved message) or the text given back (not saved), model picker when several, cloud
+  confirm once per visit with the privacy disclosure. Demo: no assistant. Nothing changes My Profile, drafts or documents.
+
 Later: AI-assisted resume and cover-letter drafting (rest of Stage 2D).
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

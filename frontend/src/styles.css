@@ -385,3 +385,15 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .draft-download { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0 1rem; }
 .draft-download .error { flex-basis: 100%; margin: 0; }
 .draft-checks > summary, .draft-offpage > summary { cursor: pointer; font-weight: 500; }
+
+/* Career assistant (Preparation page) */
+.chat-log { max-height: 32rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.75rem; margin-bottom: 0.75rem; }
+.chat-message { max-width: 85%; padding: 0.625rem 0.875rem; border-radius: var(--radius); border: 1px solid var(--border); }
+.chat-user { align-self: flex-end; background: var(--primary-soft); }
+.chat-assistant { align-self: flex-start; background: var(--surface); }
+.chat-author { display: block; font-size: 0.75rem; font-weight: 600; color: var(--muted); margin-bottom: 0.25rem; }
+.chat-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-form { display: flex; flex-direction: column; gap: 0.5rem; }
+.chat-input { display: flex; flex-direction: column; gap: 0.25rem; }
+.chat-input textarea { width: 100%; resize: vertical; }
+.chat-actions { display: flex; gap: 0.75rem; align-items: flex-end; justify-content: flex-end; }

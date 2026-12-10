@@ -1222,3 +1222,45 @@ class RenderedDocumentVersion(Base):
         CheckConstraint("approval_sha256 ~ '^[0-9a-f]{64}$'", name="ck_rendered_document_versions_sha256"),
         UniqueConstraint("approval_id", "format", "renderer_version", name="uq_rendered_document_versions_render"),
     )
+
+
+class Conversation(Base):
+    """A conversation with the career assistant (Stage 2). `application_id` set = about that application (at most one
+    each, deleted with it); NULL = a general career conversation (later). Messages never change professional
+    knowledge by themselves."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("uq_conversations_application", "application_id", unique=True,
+              postgresql_where=text("application_id IS NOT NULL")),
+    )
+
+
+class ConversationMessage(Base):
+    """One turn, in order of `created_at` (set by the application, so turns saved in one transaction stay ordered). An
+    assistant turn records the model, the instructions' version and its usage-ledger run."""
+
+    __tablename__ = "conversation_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(12))
+    content: Mapped[str] = mapped_column(Text)
+    model_id: Mapped[str | None] = mapped_column(String(220))
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_conversation_messages_role"),
+        CheckConstraint("char_length(btrim(content)) BETWEEN 1 AND 100000", name="ck_conversation_messages_content"),
+        CheckConstraint("role = 'user' OR (model_id IS NOT NULL AND prompt_version IS NOT NULL)",
+                        name="ck_conversation_messages_assistant"),
+        Index("ix_conversation_messages_conversation", "conversation_id", "created_at"),
+    )

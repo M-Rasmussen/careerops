@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
+import { ApplicationAssistant } from "./ApplicationAssistant";
 import { ApplicationDocumentsSection } from "./ApplicationDocumentsSection";
 import { ErrorBox, ExternalLink, Loading, StatusBadge, safeExternalUrl } from "../components/ui";
 import { formatTimestamp } from "../dates";
@@ -103,6 +104,8 @@ export function ApplicationPreparationPage() {
         <p className="muted">Using your latest saved My Profile information. Each new resume draft reads it when you generate.</p>
         <Link className="btn" to="/profile">View My Profile</Link>
       </section>
+
+      <ApplicationAssistant applicationId={prep.id} />
 
       <ResumeDraftSection applicationId={prep.id} preparing={prep.status === "preparing"}
         onDocumentCreated={() => setDocumentsShown((n) => n + 1)} />

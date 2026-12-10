@@ -155,6 +155,10 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
   },
   getGenerationStatus: () => json("/api/ai/generation"),
+  getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
+  sendConversationMessage: (id, model, content) =>
+    json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,
+      send("POST", content === null ? { model } : { model, content })),
   listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
   getDocumentDraft: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),
