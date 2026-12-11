@@ -22,7 +22,7 @@ from tests.test_resume_assistant import V5, prep_url, questions, work
 FIRST = ("In April and May 2026, I developed a personal Java Test Automation Framework using Selenium WebDriver, TestNG, "
          "Maven, Cucumber for BDD, REST Assured for API testing, and Allure for test reporting. I implemented parallel "
          "test execution and automated screenshot capture.")
-LINK = "https://github.com/M-Rasmussen/SeleniumTestProject"
+LINK = "https://github.com/example-dev/selenium-demo"
 DETAILS = ("Yes, I implemented both parallel test execution and automated screenshot capture on test failures. The "
            "framework tested authentication functionality on The Internet demonstration web application, including "
            "successful login, invalid credentials, error-message validation and secure-area verification. I also "

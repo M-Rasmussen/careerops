@@ -14,7 +14,7 @@ from tests.test_applicant_info import PROFILE, new_draft, ok
 from tests.test_conversations import answer, send, url
 from tests.test_document_drafts import model, reply  # noqa: F401 (fixture)
 
-SCENARIO_A = ("I primarily worked with Apex at Accenture on the AT&T engagement. I also developed a custom LWC component "
+SCENARIO_A = ("I primarily worked with Apex at Example Consulting on the AT&T engagement. I also developed a custom LWC component "
               "using JavaScript and tested it in Chrome and Edge. I used React and Vite on my CareerOps personal project. "
               "I do not have confirmed experience with GraphQL or Webpack.")
 
@@ -22,7 +22,7 @@ SCENARIO_A = ("I primarily worked with Apex at Accenture on the AT&T engagement.
 def profile(client: TestClient) -> None:
     ok(client.patch(PROFILE, json={"first_name": "Jordan", "last_name": "Sample"}))
     ok(client.post(f"{PROFILE}/experience", json={
-        "employer": "Accenture", "title": "Software Engineer", "start_year": 2021,
+        "employer": "Example Consulting", "title": "Software Engineer", "start_year": 2021,
         "description": "Client: AT&T\n- Maintained Apex triggers\nClient: TIAA\n- Worked with SQL"}), 201)
     for name in ("CareerOps", "Incident Monitor"):
         ok(client.post(f"{PROFILE}/projects", json={"name": name, "description": "- Built a FastAPI backend"}), 201)
@@ -77,9 +77,9 @@ def test_scenario_a_mixed_job_and_project_experience(client: TestClient, db_sess
     assert all(i["status"] == "accepted" for i in convo["learned"])
     # The applicant sees where each detail went (never one record's label for the whole message).
     where = {i["payload"]["text"]: i["payload"]["where"] for i in convo["learned"]}
-    assert where["Tested the component in Chrome and Edge"] == "Accenture — Software Engineer · Client: AT&T"
+    assert where["Tested the component in Chrome and Edge"] == "Example Consulting — Software Engineer · Client: AT&T"
     assert where["Used React and Vite on the CareerOps personal project"] == "CareerOps"
-    assert [j["name"] for j in convo["jobs"]] == ["Accenture — Software Engineer"]
+    assert [j["name"] for j in convo["jobs"]] == ["Example Consulting — Software Engineer"]
 
 
 def test_scenario_b_unclear_owner_can_be_saved_to_a_job_or_project(
@@ -107,7 +107,7 @@ def test_scenario_b_unclear_owner_can_be_saved_to_a_job_or_project(
     assert second["payload"]["needs_record"] == "experience"
     done = ok(client.post(url(app_id, f"/learned/messages/{second['message_id']}"),
                           json={"action": "confirm", "experience_id": str(job)}))
-    assert done["learned"][-1]["payload"]["where"] == "Accenture — Software Engineer"
+    assert done["learned"][-1]["payload"]["where"] == "Example Consulting — Software Engineer"
     assert ("Wrote browser test plans", None) in texts(db_session, experience_id=job)
 
 
