@@ -18,11 +18,16 @@ from app.schemas import (
     ApplicantProfileUpdate, ResumeContactSuggestion, ResumeFileInfo, ResumeImportRequest, ResumeImportResult,
     ResumePreview, ResumeRecordMatch, ResumeRecordSuggestion, ResumeUnrecognized,
 )
-from app.services.applicant_profile import COLLECTIONS, PROFILE_ID, DuplicateRecordError, _ensure_profile, get_profile
+from app.services.applicant_profile import (
+    COLLECTIONS, PROFILE_ID, DuplicateRecordError, _ensure_profile, get_profile, lock_profile,
+)
 from app.services.resume.files import ExtractedText
 from app.services.resume.parser import ParsedResume, Suggestion, link_key
 
 DATE_FIELDS = ("start_year", "start_month", "end_year", "end_month")
+# Collections a resume import can fill. Projects are entered manually (no extraction yet); their text stays in the
+# preview's unrecognized sections for reference.
+IMPORTED = {c: COLLECTIONS[c] for c in ("links", "education", "experience", "skills")}
 OPEN_FLAG = {"education": "currently_attending", "experience": "is_current"}
 EMPTY: tuple[Any, ...] = (None, "", [], False)
 
@@ -139,7 +144,7 @@ def build_preview(session: Session, parsed: ParsedResume, doc: ExtractedText, si
         parser=parser,
         file=ResumeFileInfo(kind=doc.kind, size_bytes=size, pages=doc.pages, characters=len(doc.text)),
         text=doc.text, warnings=parsed.warnings, contact=contact,
-        **{c: [record(c, i, s) for i, s in enumerate(getattr(parsed, c))] for c in COLLECTIONS},
+        **{c: [record(c, i, s) for i, s in enumerate(getattr(parsed, c))] for c in IMPORTED},
         unrecognized=[ResumeUnrecognized(section=a, text=b) for a, b in parsed.unrecognized],
     )
 
@@ -161,8 +166,8 @@ def _validate(req: ResumeImportRequest) -> tuple[ApplicantProfileUpdate, dict[st
         contact = ApplicantProfileUpdate.model_validate(req.contact)
     except ValidationError as exc:
         collect(exc, ["contact"])
-    records: dict[str, list[tuple[Any, Any]]] = {c: [] for c in COLLECTIONS}
-    for c, spec in COLLECTIONS.items():
+    records: dict[str, list[tuple[Any, Any]]] = {c: [] for c in IMPORTED}
+    for c, spec in IMPORTED.items():
         for i, item in enumerate(getattr(req, c)):
             try:
                 records[c].append((item, spec.create.model_validate(item.record)))
@@ -204,17 +209,19 @@ def import_resume(session: Session, req: ResumeImportRequest) -> ResumeImportRes
             raise ImportConflict("This import was already confirmed with different selections. Start the import again.")
         return ResumeImportResult(**done.summary, replayed=True, profile=get_profile(session))
 
+    session.info["statement_source"] = "resume_import"  # descriptions written here become statements from the import
     try:
+        lock_profile(session)
         _ensure_profile(session)
         profile = session.scalar(select(ApplicantProfile).where(ApplicantProfile.id == PROFILE_ID).with_for_update())
         # An empty value never clears a saved field: an import only adds or replaces.
         contact_values = {k: v for k, v in contact.model_dump(exclude_unset=True).items() if v is not None}
         for name, value in contact_values.items():
             setattr(profile, name, value)
-        added = dict.fromkeys(COLLECTIONS, 0)
-        updated = dict.fromkeys(COLLECTIONS, 0)
-        skipped = dict.fromkeys(COLLECTIONS, 0)
-        for c, spec in COLLECTIONS.items():
+        added = dict.fromkeys(IMPORTED, 0)
+        updated = dict.fromkeys(IMPORTED, 0)
+        skipped = dict.fromkeys(IMPORTED, 0)
+        for c, spec in IMPORTED.items():
             m: Any = spec.model
             rows = {r.id: r for r in session.scalars(select(m).where(m.profile_id == PROFILE_ID).with_for_update())}
             keys = {duplicate_key(c, r) for r in rows.values()}
@@ -255,5 +262,7 @@ def import_resume(session: Session, req: ResumeImportRequest) -> ResumeImportRes
     except Exception:
         session.rollback()
         raise
+    finally:
+        session.info.pop("statement_source", None)
     session.expire_all()
     return ResumeImportResult(**summary, replayed=False, profile=get_profile(session))

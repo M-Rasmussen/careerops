@@ -5,7 +5,8 @@ import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading, PostingLink, StatusBadge, saveBlob, statusLabel } from "../components/ui";
 import { addDays, formatDate, today } from "../dates";
-import { STATUSES, type Application, type ApplicationFilters, type ApplicationStatus } from "../types";
+import { STATUSES, type Application, type ApplicationFilters, type ApplicationStatus, type ResumePreparation } from "../types";
+import { isWorking, startPreparation, stateLabel } from "./resumePreparation";
 
 const PAGE_SIZE = 20;
 const NO_FILTERS: ApplicationFilters = { status: "", company: "", applied_from: "", applied_to: "" };
@@ -35,6 +36,32 @@ export function ApplicationsPage() {
     [data, filters, page],
   );
   const drafts = useAsync(() => fetchAll((l, o) => data.listApplications({ status: "preparing" }, l, o)), [data]);
+  const generation = useAsync(() => data.getGenerationStatus(), [data]);
+  const [preps, setPreps] = useState<Record<string, ResumePreparation>>({});
+  const [prepError, setPrepError] = useState<string | null>(null);
+  const loadPreps = () => data.listResumePreparations()
+    .then((list) => setPreps(Object.fromEntries(list.map((p) => [p.application_id, p])))).catch(() => undefined);
+  useEffect(() => { void loadPreps(); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const working = Object.values(preps).some(isWorking);
+  useEffect(() => { // résumé work runs in the background: follow it while any is queued or running
+    if (!working) return;
+    const t = window.setInterval(() => void loadPreps(), 5000);
+    return () => window.clearInterval(t);
+  }, [working]); // eslint-disable-line react-hooks/exhaustive-deps
+  const canPrepare = data.mode !== "demo" && !!generation.data?.models.some((m) => m.available);
+  const prepare = async (ids: string[]) => {
+    setPrepError(null);
+    try {
+      for (const id of ids) {
+        const p = await startPreparation(data, generation.data, id);
+        if (!p) return;
+        setPreps((all) => ({ ...all, [id]: p }));
+      }
+    } catch (e) {
+      setPrepError((e as Error).message);
+    }
+  };
+  const notPrepared = (drafts.data ?? []).filter((d) => !preps[d.id] || preps[d.id].status === "failed").map((d) => d.id);
   const hasNext = (rows?.length ?? 0) > PAGE_SIZE;
   const apps = rows?.slice(0, PAGE_SIZE) ?? [];
   const filtersActive = Object.values(filters).some(Boolean);
@@ -105,14 +132,27 @@ export function ApplicationsPage() {
       {drafts.error ? <ErrorBox message={`Couldn't load drafts: ${drafts.error}`} onRetry={drafts.reload} /> :
         drafts.data && drafts.data.length > 0 && (
           <section className="card" aria-labelledby="preparing-h">
-            <div className="card-head"><h2 id="preparing-h">Preparing</h2></div>
-            <p className="muted small">Applications you've started preparing. They aren't submitted and aren't counted below.</p>
+            <div className="card-head">
+              <h2 id="preparing-h">Preparing</h2>
+              {canPrepare && notPrepared.length > 1 && (
+                <button type="button" className="btn btn-small" onClick={() => void prepare(notPrepared)}>
+                  Prepare all résumés ({notPrepared.length})
+                </button>
+              )}
+            </div>
+            <p className="muted small">
+              Applications you've started preparing. They aren't submitted and aren't counted below. Résumés are prepared
+              in the background: keep working while the AI writes them.
+            </p>
+            {prepError && <p className="error small" role="alert">{prepError}</p>}
             <ul className="list">
               {drafts.data.map((d) => (
                 <li key={d.id}>
                   <span className="list-main"><strong>{d.job.company}</strong><span className="muted">{d.job.title}</span></span>
                   <span className="list-meta">
                     <StatusBadge status={d.status} />
+                    <PrepAction id={d.id} prep={preps[d.id]} canPrepare={canPrepare} label={`${d.job.title} at ${d.job.company}`}
+                      onPrepare={() => void prepare([d.id])} />
                     <Link className="btn btn-small" to={`/applications/drafts/${d.id}`}>
                       Continue application<span className="sr-only"> for {d.job.title} at {d.job.company}</span>
                     </Link>
@@ -336,4 +376,34 @@ function CreateApplicationForm(props: { initialJobId: string; onCreated: () => v
         )}
     </form>
   );
+}
+
+/** The résumé status of one Preparing application and the one action that fits it. */
+function PrepAction({ id, prep, canPrepare, label, onPrepare }: {
+  id: string; prep: ResumePreparation | undefined; canPrepare: boolean; label: string; onPrepare: () => void;
+}) {
+  const status = prep?.status ?? "not_started";
+  const workspace = `/applications/drafts/${id}#workspace`;
+  const sr = <span className="sr-only"> for {label}</span>;
+  if (status === "not_started") {
+    return canPrepare ? <button type="button" className="btn btn-small btn-primary" onClick={onPrepare}>Prepare résumé{sr}</button> : null;
+  }
+  if (status === "failed") {
+    return (
+      <span className="prep-status prep-failed">
+        Generation failed{" "}{canPrepare && <button type="button" className="btn btn-small" onClick={onPrepare}>Retry{sr}</button>}
+      </span>
+    );
+  }
+  if (status === "needs_attention") {
+    return (
+      <Link className="btn btn-small prep-status prep-needs_attention" to={workspace}>
+        <span aria-hidden="true">! </span>Consulting: answer the questions{sr}
+      </Link>
+    );
+  }
+  if (status === "ready_to_generate" || status === "ready") {
+    return <Link className={`btn btn-small prep-status prep-${status}`} to={workspace}>{stateLabel(prep)}{sr}</Link>;
+  }
+  return <span className={`prep-status prep-${status}`} role="status">{stateLabel(prep)}…</span>;
 }

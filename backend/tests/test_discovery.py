@@ -47,7 +47,8 @@ def run(client: TestClient) -> dict:
 
 
 def jobs(client: TestClient, **params: Any) -> list[dict]:
-    response = client.get("/api/discovery/jobs", params={"limit": 200, **params})
+    # Every occupation: these tests cover persistence and preference filters (occupations have their own tests).
+    response = client.get("/api/discovery/jobs", params={"limit": 200, "occupations": "all", **params})
     assert response.status_code == 200
     return response.json()
 
@@ -190,8 +191,12 @@ def test_list_filtering_and_pagination(client: TestClient, routes: dict) -> None
     assert len(jobs(client, provider="lever")) == 2
     assert [j["title"] for j in jobs(client, q="marketing")] == ["Marketing Manager"]
     assert len(client.get("/api/discovery/jobs", params={"limit": 2}).json()) == 2
-    page = client.get("/api/discovery/jobs", params={"limit": 2, "offset": 4}).json()
-    assert len(page) == 1
+    # By default the excluded occupation (Marketing Manager) is left out before paging, and counted the same way.
+    page = client.get("/api/discovery/jobs", params={"limit": 2, "offset": 2}).json()
+    assert len(page) == 2 and "Marketing Manager" not in [j["title"] for j in page]
+    assert client.get("/api/discovery/jobs", params={"limit": 2, "offset": 4}).json() == []
+    counts = client.get("/api/discovery/jobs/summary").json()
+    assert (counts["matching"], counts["excluded_occupations"]) == (4, 1)
     assert client.get("/api/discovery/jobs", params={"limit": 0}).status_code == 422
     assert client.get("/api/discovery/jobs", params={"review_status": "bogus"}).status_code == 422
 

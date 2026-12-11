@@ -187,3 +187,41 @@ describe("live adapter drafts", () => {
     expect(fetch).toHaveBeenLastCalledWith("/api/applications/d1/preparation", expect.anything());
   });
 });
+
+describe("Mark as applied", () => {
+  it("marks a Preparing draft applied from Saved Jobs, on the date chosen, without a second record", async () => {
+    const adapter = spiedAdapter();
+    renderAt("/jobs", adapter);
+    await screen.findByText("Quarry Lane Studio", { selector: "strong" });
+    await userEvent.click(within(row("Quarry Lane Studio")).getByRole("button", { name: /Mark as applied for Junior Developer/ }));
+    const dialog = screen.getByRole("dialog", { name: /Mark “Junior Developer at Quarry Lane Studio” as applied/ });
+    const date = within(dialog).getByLabelText("Application date") as HTMLInputElement;
+    expect(date.value).toBe(new Date().toLocaleDateString("en-CA")); // today, local
+    await userEvent.clear(date);
+    await userEvent.type(date, "2026-12-01");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm applied" }));
+    await waitFor(() => expect(within(row("Quarry Lane Studio")).getByText("Applied", { selector: ".badge" })).toBeInTheDocument());
+    expect(within(row("Quarry Lane Studio")).queryByRole("button", { name: /Mark as applied/ })).not.toBeInTheDocument();
+    const apps = await adapter.listApplications({ status: "", company: "Quarry Lane", applied_from: "", applied_to: "" }, 50, 0);
+    expect(apps.map((a) => [a.status, a.applied_date])).toEqual([["applied", "2026-12-01"]]);
+    expect(await adapter.listApplications({ status: "preparing" } as never, 50, 0)).not.toContainEqual(
+      expect.objectContaining({ company: "Quarry Lane Studio" }));
+  });
+
+  it("marks it applied from the application workspace, and Cancel changes nothing", async () => {
+    const base = createDemoAdapter();
+    const id = await atsDraft(base);
+    const adapter = spiedAdapter();
+    renderAt(`/applications/drafts/${id}`, adapter);
+    await screen.findByRole("heading", { name: "Backend Developer (Python)" });
+    await userEvent.click(screen.getByRole("button", { name: /Mark as applied/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(adapter.createApplication).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /Mark as applied/ }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm applied" }));
+    expect(await screen.findByText(/recorded as submitted. Manage it on the/)).toBeInTheDocument();
+    expect(screen.getByText(/its drafts are read-only/)).toBeInTheDocument(); // résumé drafts kept, as for any submission
+    expect(screen.queryByRole("button", { name: /Mark as applied/ })).not.toBeInTheDocument();
+    expect((await adapter.getApplicationPreparation(id))).toMatchObject({ id, status: "applied" });
+  });
+});

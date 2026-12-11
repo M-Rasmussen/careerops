@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -20,18 +20,17 @@ from sqlalchemy.orm import Session, aliased
 
 from app.config import DiscoverySettingsEnv
 from app.models import (
-    CandidateProfile,
     Company,
     DiscoveredJob,
     DiscoveryGeneration,
     DiscoveryRun,
     DiscoverySettings,
     Job,
-    JobMatch,
     JobSource,
     ProviderRequest,
 )
 from app.schemas import (
+    CLASSIFICATION_RANK,
     DiscoveryRunRead,
     DiscoveredJobDetail,
     DiscoveredJobRead,
@@ -43,10 +42,17 @@ from app.schemas import (
     JobSourceUpdate,
     PostingLink,
 )
+from app.services import matching, role_eligibility
 from app.services.aggregators import BudgetExceeded, fetch_himalayas, fetch_jsearch, jsearch_queries, query_key
 from app.services.companies import ConflictError, NotFoundError, Resolver, known_board, needs_verification, record_verification, touch_companies
 from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate
-from app.services.job_insights import non_vacancy_reason, required_experience, requirements, technologies
+from app.services.job_insights import (
+    experience_requirements,
+    non_vacancy_reason,
+    required_experience,
+    requirements,
+    technologies,
+)
 from app.services.job_sources import (
     JOB_COLUMNS,
     PROVIDERS,
@@ -160,8 +166,33 @@ def save_filters(session: Session, filters: DiscoveryFilters) -> DiscoveryFilter
     # shortcut: loads every discovered job into memory; fine for one person's leads, batch with yield_per past ~50k rows.
     for job in session.scalars(select(DiscoveredJob)):
         job.filter_result, job.filter_reasons = evaluate(job, criteria)
+        _set_role(job, role_eligibility.classify(job.title, job.department, job.description, criteria))  # role preferences
     session.commit()
     return filters
+
+
+def _set_role(job: DiscoveredJob, role: "role_eligibility.RoleResult") -> None:
+    job.role_eligibility, job.role_family, job.role_reasons = role.eligibility, role.family, role.reasons
+    job.role_version = role_eligibility.CLASSIFIER_VERSION
+
+
+def reclassify_roles(session: Session, apply: bool) -> list[tuple[DiscoveredJob, str | None, "role_eligibility.RoleResult"]]:
+    """Career-role eligibility for every stored posting (archived ones too) with the current preferences. Returns the
+    postings whose stored result would change (eligibility, family, reasons or version); writes only with apply=True.
+    Idempotent: a second run finds nothing to change. Touches only the role columns."""
+    criteria = get_filters(session).model_dump()
+    changes = []
+    # shortcut: loads every posting; fine for one person's data, batch with yield_per past ~50k rows.
+    for job in session.scalars(select(DiscoveredJob).order_by(DiscoveredJob.first_seen_at, DiscoveredJob.id)):
+        role = role_eligibility.classify(job.title, job.department, job.description, criteria)
+        if (job.role_eligibility, job.role_family, job.role_reasons, job.role_version) != \
+                (role.eligibility, role.family, role.reasons, role_eligibility.CLASSIFIER_VERSION):
+            changes.append((job, job.role_eligibility, role))
+            if apply:
+                _set_role(job, role)
+    if apply:
+        session.commit()
+    return changes
 
 
 # --- Runs ---------------------------------------------------------------------------------------
@@ -199,6 +230,25 @@ def _flag_duplicates(session: Session, inserted_ids: list[uuid.UUID]) -> int:
     return sum(1 for (dup,) in flagged if dup is not None)
 
 
+def _inherit_review(session: Session, inserted_ids: list[uuid.UUID]) -> None:
+    """A new posting that is a possible duplicate of one already saved, ignored or put off takes that decision, so the
+    same job never comes back to Needs Review through another source or a re-posting. Logged in its review history."""
+    if not inserted_ids:
+        return
+    d, original = DiscoveredJob, aliased(DiscoveredJob)
+    rows = session.execute(
+        select(d, original.review_status, original.saved_job_id).join(original, original.id == d.duplicate_of_id)
+        .where(d.id.in_(inserted_ids), d.review_status == "new", original.review_status.in_(("saved", "skipped", "later")))
+    ).all()
+    for job, status, saved_job_id in rows:
+        job.review_status = status
+        if status == "saved":
+            job.saved_job_id = saved_job_id  # the same saved job (a saved posting always has one)
+        job.review_history = [*(job.review_history or []), {"action": status, "at": datetime.now(timezone.utc).isoformat(),
+                                                            "via": "duplicate"}]
+    session.flush()
+
+
 def persist_jobs(
     session: Session, jobs: list[NormalizedJob], criteria: dict[str, Any],
     source_id: uuid.UUID | None, board_company_id: uuid.UUID | None, generation: int, via: str,
@@ -230,6 +280,7 @@ def persist_jobs(
             if ref and source_id is None:
                 candidates.setdefault((ref.provider, ref.board.lower()), (ref, company_id, next(u for u in job.ats_urls if parse_ats_url(u))))
             result, reasons = evaluate(job, criteria)
+            role = role_eligibility.classify(job.title, job.department, job.description, criteria)
             stats["matched"] += result == "match"
             stats["unknown"] += result == "unknown"
             rows.append({**{k: getattr(job, k) for k in JOB_COLUMNS}, "id": uuid.uuid4(), "source_id": source_id,
@@ -238,6 +289,9 @@ def persist_jobs(
                          # Recomputed from the posting on every sync: same text, same result.
                          "non_vacancy_reason": non_vacancy_reason(job.title, job.description, job.company),
                          "missing_count": 0, "closed_at": None,  # listed again: open
+                         # Career-role eligibility: recomputed from the posting like preference fit.
+                         "role_eligibility": role.eligibility, "role_family": role.family, "role_reasons": role.reasons,
+                         "role_version": role_eligibility.CLASSIFIER_VERSION,
                          "appearances": [{"generation": generation, "via": via, "provider": job.provider,
                                           "source_id": str(source_id) if source_id else None, "first_seen_at": now}]})
         stmt = pg_insert(DiscoveredJob).values(rows)
@@ -257,6 +311,7 @@ def persist_jobs(
     stats["inserted"] = len(inserted_ids)
     stats["updated"] = len(unique) - len(inserted_ids)
     stats["duplicates"] += _flag_duplicates(session, inserted_ids)
+    _inherit_review(session, inserted_ids)
     stats["companies_created"] = resolver.created
     touch_companies(session, seen_companies)
     return stats, list(candidates.values())
@@ -434,7 +489,9 @@ class JobQuery:
     posted_within_days: int | None = None
     saved_state: str | None = None  # saved | unsaved | never
     employment_types: tuple[str, ...] = ()  # any of EMPLOYMENT_TYPES and/or "unknown"; empty = no filter
-    sort: str = "discovered"
+    sort: str = "discovered"  # or "experience" (best experience fit)
+    experience_fit: str | None = None  # one of FIT_FILTERS
+    occupations: str = "relevant"  # relevant (excluded occupations hidden) | excluded | all
 
 
 def _words_regex(words: tuple[str, ...]) -> str:
@@ -497,6 +554,11 @@ def _conditions(q: JobQuery, include_result: bool = True) -> list[Any]:
         if "unknown" in q.employment_types:
             either.append(d.employment_type.is_(None))  # missing type is shown only when "Unknown" is selected
         out.append(or_(*either))
+    # Career-role eligibility: excluded occupations are hidden by default; unclear and not yet classified jobs stay.
+    if q.occupations == "relevant":
+        out.append(or_(d.role_eligibility.is_(None), d.role_eligibility != "excluded"))
+    elif q.occupations == "excluded":
+        out.append(d.role_eligibility == "excluded")
     if q.saved_state == "saved":
         out.append(d.review_status == "saved")
     elif q.saved_state == "unsaved":
@@ -519,8 +581,9 @@ def _order(q: JobQuery) -> list[Any]:
 
 
 def list_jobs(session: Session, q: JobQuery, limit: int, offset: int) -> list[DiscoveredJobRead]:
-    stmt = select(DiscoveredJob).where(*_conditions(q)).order_by(*_order(q)).limit(limit).offset(offset)
-    return _enrich(session, list(session.scalars(stmt)))
+    stmt, rank = _with_fit(select(DiscoveredJob).where(*_conditions(q)), q, session)
+    order = [rank, DiscoveredJob.first_seen_at.desc(), DiscoveredJob.id.desc()] if q.sort == "experience" else _order(q)
+    return _enrich(session, list(session.scalars(stmt.order_by(*order).limit(limit).offset(offset))))
 
 
 def summary(session: Session, q: JobQuery) -> dict[str, Any]:
@@ -532,34 +595,80 @@ def summary(session: Session, q: JobQuery) -> dict[str, Any]:
     archived = session.scalar(
         select(func.count()).select_from(d).where(or_(d.generation.is_(None), d.generation != ACTIVE_GENERATION))
     ) or 0
-    matching = session.scalar(select(func.count()).select_from(d).where(*_conditions(q))) or 0
+    matching = session.scalar(_with_fit(select(func.count()).select_from(d).where(*_conditions(q)), q, session)[0]) or 0
     by_result = dict(session.execute(
         select(d.filter_result, func.count()).where(*_conditions(q, include_result=False)).group_by(d.filter_result)
     ).all())
     non_vacancies = session.scalar(select(func.count()).select_from(d).where(
         d.generation == ACTIVE_GENERATION, d.non_vacancy_reason.is_not(None), d.closed_at.is_(None))) or 0
     closed = session.scalar(select(func.count()).select_from(d).where(d.generation == ACTIVE_GENERATION, d.closed_at.is_not(None))) or 0
-    return {"total": total, "matching": matching, "by_source": by_source, "archived": archived, "non_vacancies": non_vacancies,
+    # Excluded occupations among the jobs the other filters select (so "Show excluded occupations" can say how many).
+    excluded_q = replace(q, occupations="excluded")
+    excluded = session.scalar(_with_fit(select(func.count()).select_from(d).where(*_conditions(excluded_q)), excluded_q, session)[0]) or 0
+    return {"total": total, "matching": matching, "excluded_occupations": excluded, "by_source": by_source, "archived": archived, "non_vacancies": non_vacancies,
             "closed": closed,
             "by_result": {k: by_result.get(k, 0) for k in ("match", "unknown", "rejected")}}
 
 
-def _experience(session: Session, saved_job_ids: set[uuid.UUID]) -> dict[uuid.UUID, ExperienceMatch]:
-    """Latest saved AI assessment per saved job. "evaluation_available" if made after the current profile was
-    saved, else "previously_evaluated". Reads only; never starts an evaluation."""
-    if not saved_job_ids:
+FIT_FILTERS = ("strong_match", "good_match", "stretch", "unlikely", "insufficient_information", "not_evaluated", "pending",
+               "stale", "failed")
+
+
+def _experience(session: Session, jobs: list[DiscoveredJob]) -> dict[uuid.UUID, ExperienceMatch]:
+    """Experience fit per discovered job (Stage 2D.9F): its posting's latest automatic assessment and queue state, judged
+    against today's My Profile, posting, instructions and model. Reads only; never queues or assesses."""
+    from app.services import match_queue as mq
+
+    if not jobs:
         return {}
-    profile = session.get(CandidateProfile, 1)
+    inputs = mq.Inputs.now(session)
+    stmt, lm, lt, st = mq.with_state(select(DiscoveredJob.id).select_from(DiscoveredJob), inputs)
+    rows = session.execute(stmt.add_columns(
+        st.label("state"), lm.c.match_id, lm.c.classification, lm.c.overall_match, lm.c.recommendation, lm.c.assessed_at,
+        lm.c.profile_fingerprint, lm.c.job_fingerprint, lm.c.prompt_version, lm.c.provider, lm.c.model,
+        mq.posting_fingerprint().label("posting_fp"), lt.c.task_status, lt.c.error_type, lt.c.run_after,
+    ).where(DiscoveredJob.id.in_([j.id for j in jobs]))).all()
     out: dict[uuid.UUID, ExperienceMatch] = {}
-    for m in session.scalars(select(JobMatch).where(JobMatch.job_id.in_(saved_job_ids)).order_by(JobMatch.created_at.desc())):
-        if m.job_id not in out:
-            current = profile is not None and m.created_at >= profile.updated_at
-            out[m.job_id] = ExperienceMatch(
-                status="evaluation_available" if current else "previously_evaluated", match_id=m.id,
-                overall_match=m.overall_match, evaluated_at=m.created_at,
-                recommendation=(m.assessment or {}).get("recommendation"),
-            )
+    for r in rows:
+        reasons = []
+        if r.match_id is not None:
+            if r.profile_fingerprint != inputs.profile_fp:
+                reasons.append("My Profile changed since this assessment.")
+            if r.job_fingerprint != r.posting_fp:
+                reasons.append("The job posting changed since this assessment.")
+            if r.prompt_version != matching.PROMPT_VERSION:
+                reasons.append("The matching instructions changed since this assessment.")
+            if inputs.model is not None and (r.provider, r.model) != inputs.model:
+                reasons.append("A different matching model is configured now.")
+        out[r.id] = ExperienceMatch(
+            status=r.state, match_id=r.match_id, classification=r.classification, overall_match=r.overall_match,
+            evaluated_at=r.assessed_at, recommendation=r.recommendation, stale_reasons=reasons,
+            error_type=r.error_type if r.task_status in ("failed", "queued") else None,
+            retry_at=r.run_after if r.task_status == "queued" else None)
     return out
+
+
+def _with_fit(stmt: Any, q: JobQuery, session: Session) -> tuple[Any, Any]:
+    """Adds the experience-fit filter; returns (statement, ranking expression or None)."""
+    if not (q.experience_fit or q.sort == "experience"):
+        return stmt, None
+    from app.services import match_queue as mq
+
+    stmt, lm, _, st = mq.with_state(stmt, mq.Inputs.now(session))
+    f = q.experience_fit
+    if f == "insufficient_information":
+        stmt = stmt.where(or_(and_(st == "current", lm.c.classification == f), st == "insufficient"))
+    elif f in CLASSIFICATION_RANK:
+        stmt = stmt.where(st == "current", lm.c.classification == f)
+    elif f == "pending":
+        stmt = stmt.where(st.in_(("queued", "running")))
+    elif f:
+        stmt = stmt.where(st == f)
+    # Best experience fit: the latest result's classification (stale ones too, labelled on the card), then
+    # insufficient information (not a poor match), then jobs without a classified result.
+    rank = case(*((lm.c.classification == c, i) for i, c in enumerate((*CLASSIFICATION_RANK, "insufficient_information"))),
+                else_=len(CLASSIFICATION_RANK) + 1)
+    return stmt, rank
 
 
 def _enrich(session: Session, jobs: list[DiscoveredJob], read: type[DiscoveredJobRead] = DiscoveredJobRead) -> list[Any]:
@@ -571,7 +680,7 @@ def _enrich(session: Session, jobs: list[DiscoveredJob], read: type[DiscoveredJo
         .where(DiscoveredJob.ats_job_key.in_(keys), DiscoveredJob.provider.in_(ATS_PROVIDERS),
                DiscoveredJob.posting_url.is_not(None))
     ).all()) if keys else {}
-    experience = _experience(session, {j.saved_job_id for j in jobs if j.saved_job_id})
+    experience = _experience(session, jobs)
     out = []
     for j in jobs:
         link = None
@@ -586,9 +695,9 @@ def _enrich(session: Session, jobs: list[DiscoveredJob], read: type[DiscoveredJo
         item = read.model_validate(j).model_copy(update={
             "technologies": technologies(j.description),
             "experience_required": required_experience(j.description),
+            "experience_requirements": experience_requirements(j.description),
             "posting_link": link,
-            "experience_match": experience.get(j.saved_job_id, ExperienceMatch(status="not_evaluated")) if j.saved_job_id
-            else ExperienceMatch(status="not_evaluated"),
+            "experience_match": experience.get(j.id, ExperienceMatch(status="not_evaluated")),
         })
         if j.company_ref is not None:
             c = j.company_ref

@@ -3,15 +3,16 @@
 import enum
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
 from typing import Any
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text,
-    UniqueConstraint, func, text,
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, Numeric, String,
+    Text, UniqueConstraint, event, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, object_session, relationship
 
 from app.db import Base
 
@@ -116,14 +117,27 @@ class CandidateProfile(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_candidate_profiles_singleton"),)
 
 
+COST_STATUSES = ("none", "reserved", "reported", "assumed")
+
+
 class AgentRun(Base):
-    """One agent execution (success or failure). Holds metadata only: no credentials, no resume text."""
+    """One agent execution or metered model call (success or failure); also the AI usage ledger. Holds metadata only:
+    no credentials, prompts, resume text or provider error bodies.
+
+    Cost accounting (Stage 2D.1), counted toward the monthly cloud budget by `started_at` (UTC month):
+    - none: nothing to count (local model, or refused by the provider before any work, e.g. 401/402/429/503);
+    - reserved: in flight; the worst-case estimate counts until settled;
+    - reported: the provider reported the actual cost (`reported_cost_usd`), which counts instead of the estimate;
+    - assumed: the outcome or the cost is uncertain (timeout, lost response, no cost reported), so the estimate counts.
+    """
 
     __tablename__ = "agent_runs"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     kind: Mapped[str] = mapped_column(String(40))
     job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
+    # Stage 2D.9B: an assessment of a discovered (not necessarily saved) job, by its identity row.
+    discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="RESTRICT"))
     status: Mapped[str] = mapped_column(String(20), default="running")
     provider: Mapped[str] = mapped_column(String(50))
     model: Mapped[str] = mapped_column(String(200))
@@ -137,18 +151,38 @@ class AgentRun(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Structured model calls: finish reasons, reasoning vs answer tokens, and a failure's safe cause (field paths,
+    # error types, limits; never prompt or response content).
+    diagnostics: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # One user-visible operation (e.g. a generation plus a repair call) shares an operation_id: its calls together
+    # stay within the per-generation cost cap.
+    operation_id: Mapped[uuid.UUID | None] = mapped_column()
+    cost_status: Mapped[str] = mapped_column(String(10), default="none", server_default="none")
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))  # worst case, reserved before the call
+    reported_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))  # as reported by the provider
+    provider_request_id: Mapped[str | None] = mapped_column(String(200))  # for reconciliation with the provider
 
     __table_args__ = (
         CheckConstraint(
             "status IN ('running', 'succeeded', 'failed')", name="ck_agent_runs_status"
         ),
+        CheckConstraint(f"cost_status IN {COST_STATUSES}", name="ck_agent_runs_cost_status"),
+        CheckConstraint("(estimated_cost_usd IS NULL OR estimated_cost_usd >= 0) AND "
+                        "(reported_cost_usd IS NULL OR reported_cost_usd >= 0)", name="ck_agent_runs_cost_amounts"),
+        CheckConstraint("cost_status <> 'reserved' OR (status = 'running' AND estimated_cost_usd IS NOT NULL)",
+                        name="ck_agent_runs_reserved"),
+        CheckConstraint("cost_status <> 'assumed' OR estimated_cost_usd IS NOT NULL", name="ck_agent_runs_assumed"),
+        CheckConstraint("cost_status <> 'reported' OR reported_cost_usd IS NOT NULL", name="ck_agent_runs_reported"),
         Index("ix_agent_runs_started_at", "started_at"),
         Index("ix_agent_runs_job_id", "job_id"),
+        Index("ix_agent_runs_discovered_job_id", "discovered_job_id"),
+        Index("ix_agent_runs_operation_id", "operation_id"),
     )
 
 
 class JobMatch(Base):
-    """A validated AI match assessment for a saved job, produced by exactly one agent run."""
+    """A validated AI match assessment, produced by exactly one agent run, of a saved job (`job_id`, AI Matching page)
+    or of a discovered job (`discovered_job_id` = the posting's identity row, Stage 2D.9B automatic matching)."""
 
     __tablename__ = "job_matches"
 
@@ -156,8 +190,12 @@ class JobMatch(Base):
     run_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("agent_runs.id", ondelete="RESTRICT"), unique=True
     )
-    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
-    overall_match: Mapped[str] = mapped_column(String(30))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="RESTRICT"))
+    discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="RESTRICT"))
+    # The result: overall_match (before job-match-v4: strong/moderate/weak/insufficient_information) or classification
+    # (job-match-v4, Stage 2D.9E), exactly one. Old values are never converted to the new categories.
+    overall_match: Mapped[str | None] = mapped_column(String(30))
+    classification: Mapped[str | None] = mapped_column(String(30))
     assessment: Mapped[dict[str, Any]] = mapped_column(JSONB)
     job_description: Mapped[str] = mapped_column(Text)
     # sha256 of everything that determines the result; equal hash => reuse instead of a new LLM call.
@@ -165,16 +203,36 @@ class JobMatch(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Stage 2D.8C: what the applicant side was. NULL = made from the pasted candidate profile (before My Profile was the
+    # source; read as historical). 'my_profile': the matching profile it saw (no contact details), its fingerprint and
+    # the prompt version, so staleness is decided from stored facts, never guessed.
+    profile_source: Mapped[str | None] = mapped_column(String(20))
+    profile_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    job_fingerprint: Mapped[str | None] = mapped_column(String(64))  # the job fields and description it saw
+    profile_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
 
     run: Mapped[AgentRun] = relationship(lazy="joined")
-    job: Mapped[Job] = relationship(lazy="joined")
+    job: Mapped[Job | None] = relationship(lazy="joined")
+    discovered_job: Mapped["DiscoveredJob | None"] = relationship(lazy="joined")
 
     __table_args__ = (
         CheckConstraint(
             "overall_match IN ('strong', 'moderate', 'weak', 'insufficient_information')",
             name="ck_job_matches_overall_match",
         ),
+        CheckConstraint("classification IN ('strong_match', 'good_match', 'stretch', 'unlikely', 'insufficient_information')",
+                        name="ck_job_matches_classification"),
+        CheckConstraint("(overall_match IS NULL) <> (classification IS NULL)", name="ck_job_matches_result"),
+        CheckConstraint(
+            "profile_source IS NULL OR (profile_source = 'my_profile' AND profile_fingerprint IS NOT NULL "
+            "AND job_fingerprint IS NOT NULL AND profile_snapshot IS NOT NULL AND prompt_version IS NOT NULL)",
+            name="ck_job_matches_profile_source",
+        ),
+        CheckConstraint("(job_id IS NULL) <> (discovered_job_id IS NULL)", name="ck_job_matches_subject"),
+        CheckConstraint("discovered_job_id IS NULL OR profile_source = 'my_profile'", name="ck_job_matches_discovered_profile"),
         Index("ix_job_matches_job_id", "job_id"),
+        Index("ix_job_matches_discovered_job_id", "discovered_job_id", "created_at"),
         Index("ix_job_matches_input_hash", "input_hash"),
         Index("ix_job_matches_created_at", "created_at"),
     )
@@ -374,6 +432,14 @@ class DiscoveredJob(Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Set when the posting explicitly isn't a specific opening (interest form, talent pool); hidden from Discovery.
     non_vacancy_reason: Mapped[str | None] = mapped_column(Text)
+    # The provider's department/team field, as given (None for sources without one or rows not re-synced yet).
+    department: Mapped[str | None] = mapped_column(String(300))
+    # Career-role eligibility (Stage 1, `role_eligibility.classify`): is this an occupation the user pursues? Separate
+    # from preference fit; never affected by location, workplace, seniority or salary. NULL = not classified yet.
+    role_eligibility: Mapped[str | None] = mapped_column(String(10))
+    role_family: Mapped[str | None] = mapped_column(String(20))  # a role-family key, "keyword", or NULL
+    role_reasons: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    role_version: Mapped[str | None] = mapped_column(String(20))
     # Latest discovery generation this posting was retrieved in; Job Discovery shows only the active one.
     generation: Mapped[int | None] = mapped_column(ForeignKey("discovery_generations.id", ondelete="RESTRICT"))
     # Append-only: one entry per generation it appeared in ({"generation", "via", "provider", "source_id", ...}).
@@ -385,6 +451,8 @@ class DiscoveredJob(Base):
     __table_args__ = (
         CheckConstraint(JOB_PROVIDER_CHECK, name="ck_discovered_jobs_provider"),
         CheckConstraint("filter_result IN ('match', 'unknown', 'rejected')", name="ck_discovered_jobs_filter_result"),
+        CheckConstraint("role_eligibility IS NULL OR role_eligibility IN ('eligible', 'excluded', 'unclear')",
+                        name="ck_discovered_jobs_role_eligibility"),
         CheckConstraint(
             "review_status IN ('new', 'saved', 'skipped', 'later')", name="ck_discovered_jobs_review_status"
         ),
@@ -404,6 +472,7 @@ class DiscoveredJob(Base):
         Index("ix_discovered_jobs_ats_job_key", "ats_job_key"),
         Index("ix_discovered_jobs_posted_at", "posted_at"),
         Index("ix_discovered_jobs_generation", "generation"),
+        Index("ix_discovered_jobs_role_eligibility", "role_eligibility"),
     )
 
     company_ref: Mapped["Company | None"] = relationship(lazy="joined")
@@ -494,6 +563,59 @@ class DiscoveryRun(Base):
     )
 
 
+MATCH_TASK_STATUSES = ("queued", "running", "done", "failed", "cancelled")
+
+
+class MatchTask(Base):
+    """Durable AI matching queue (Stage 2D.9B): one row per requested assessment of a discovered job identity.
+
+    At most one queued and one running task per identity (partial unique indexes); a worker claims under an advisory
+    lock (global concurrency) with `locked_at` as lease and ownership token. A task records the attempt, never the
+    result's freshness: the assessment (`match_id`) is judged current or stale on read. Never deleted by the app."""
+
+    __tablename__ = "match_tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    discovered_job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(10), default="queued")
+    origin: Mapped[str] = mapped_column(String(10))  # discovery | reassess | job | retry
+    priority: Mapped[int] = mapped_column(Integer, default=0)  # higher first (a single job asked for by the user)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_type: Mapped[str | None] = mapped_column(String(40))  # a category only: no prompts, output or error bodies
+    outcome: Mapped[str | None] = mapped_column(String(40))  # assessed | reused | skipped:<reason> | superseded
+    match_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("job_matches.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(f"status IN {MATCH_TASK_STATUSES}", name="ck_match_tasks_status"),
+        CheckConstraint("origin IN ('discovery', 'reassess', 'job', 'retry')", name="ck_match_tasks_origin"),
+        CheckConstraint("attempts >= 0", name="ck_match_tasks_attempts"),
+        CheckConstraint("status <> 'running' OR locked_at IS NOT NULL", name="ck_match_tasks_lease"),
+        Index("uq_match_tasks_queued", "discovered_job_id", unique=True, postgresql_where=text("status = 'queued'")),
+        Index("uq_match_tasks_running", "discovered_job_id", unique=True, postgresql_where=text("status = 'running'")),
+        Index("ix_match_tasks_claim", "status", "priority", "run_after"),
+        Index("ix_match_tasks_job_created", "discovered_job_id", "created_at"),
+    )
+
+
+class MatchingQueueState(Base):
+    """Single row: the queue's pause switch and the local model's last outage (the worker waits it out)."""
+
+    __tablename__ = "matching_queue_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    paused: Mapped[bool] = mapped_column(default=False)
+    provider_unavailable_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    provider_error_type: Mapped[str | None] = mapped_column(String(40))
+    outages: Mapped[int] = mapped_column(Integer, default=0)  # consecutive; sets the backoff
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (CheckConstraint("id = 1", name="ck_matching_queue_state_singleton"),)
+
+
 class DiscoverySettings(Base):
     """Single-row filter preferences (validated by schemas.DiscoveryFilters before storing)."""
 
@@ -563,6 +685,7 @@ class ApplicantProfile(_Timestamps, Base):
     notice_period: Mapped[str | None] = mapped_column(String(100))
     desired_compensation: Mapped[str | None] = mapped_column(String(100))
     preferred_locations: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    resume_preferences: Mapped[str | None] = mapped_column(Text)  # standing résumé-writing preferences (every application)
 
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_applicant_profiles_singleton"),
@@ -616,7 +739,29 @@ class ApplicantEducation(_Timestamps, Base):
     __table_args__ = (*_date_checks("applicant_education"), Index("ix_applicant_education_profile", "profile_id"))
 
 
-class ApplicantExperience(_Timestamps, Base):
+class _Described:
+    """`description` of an employment record or project is a view of its professional statements (and, for a job, its
+    client/context groups): reading renders the active ones in order; assigning text (My Profile's editor, the resume
+    import, tests) is applied at the next flush as statement changes - unchanged lines keep their statement, edited
+    lines supersede it, removed lines are retracted (`services.profile_statements.sync`). The statements are the only
+    source; nothing stores the text."""
+
+    @property
+    def description(self) -> str | None:
+        if "_pending_description" in self.__dict__:
+            return self.__dict__["_pending_description"]
+        from app.services.profile_statements import render  # the service imports these models
+        return render(self)
+
+    @description.setter
+    def description(self, value: str | None) -> None:
+        self.__dict__["_pending_description"] = value
+        session = object_session(self)
+        if session is not None:  # new objects are found in session.new at flush
+            session.info.setdefault("pending_descriptions", set()).add(self)
+
+
+class ApplicantExperience(_Described, _Timestamps, Base):
     """One employment record. Dates may overlap other records (concurrent jobs, contracts)."""
 
     __tablename__ = "applicant_experience"
@@ -634,8 +779,12 @@ class ApplicantExperience(_Timestamps, Base):
     is_current: Mapped[bool] = mapped_column(Boolean, default=False)
     location: Mapped[str | None] = mapped_column(String(200))
     workplace_type: Mapped[str | None] = mapped_column(String(10))
-    description: Mapped[str | None] = mapped_column(Text)  # responsibilities and accomplishments, multiline
     technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    statements: Mapped[list["ProfileStatement"]] = relationship(
+        lazy="selectin", order_by="ProfileStatement.position", passive_deletes=True,
+        primaryjoin="ApplicantExperience.id == ProfileStatement.experience_id", cascade="save-update, merge, delete")
+    contexts: Mapped[list["ProfileContext"]] = relationship(lazy="selectin", order_by="ProfileContext.position",
+                                                            passive_deletes=True, cascade="save-update, merge, delete")
 
     __table_args__ = (
         *_date_checks("applicant_experience"),
@@ -643,6 +792,161 @@ class ApplicantExperience(_Timestamps, Base):
         CheckConstraint(WORKPLACE_CHECK, name="ck_applicant_experience_workplace"),
         Index("ix_applicant_experience_profile", "profile_id"),
     )
+
+
+class ApplicantProject(_Described, _Timestamps, Base):
+    """One project. `technologies` are those used on this project (attributable evidence); dates are optional."""
+
+    __tablename__ = "applicant_projects"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str | None] = mapped_column(String(200))  # role or context
+    url: Mapped[str | None] = mapped_column(String(2048))  # unlabelled link (meaning not stated)
+    repository_url: Mapped[str | None] = mapped_column(String(2048))  # GitHub repository (github.com only)
+    demo_url: Mapped[str | None] = mapped_column(String(2048))  # live demo
+    start_year: Mapped[int | None] = mapped_column(Integer)
+    start_month: Mapped[int | None] = mapped_column(Integer)
+    end_year: Mapped[int | None] = mapped_column(Integer)
+    end_month: Mapped[int | None] = mapped_column(Integer)
+    is_ongoing: Mapped[bool] = mapped_column(Boolean, default=False)
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    statements: Mapped[list["ProfileStatement"]] = relationship(
+        lazy="selectin", order_by="ProfileStatement.position", passive_deletes=True,
+        primaryjoin="ApplicantProject.id == ProfileStatement.project_id", cascade="save-update, merge, delete")
+    contexts: list["ProfileContext"] = []  # projects are never grouped
+
+    __table_args__ = (
+        *_date_checks("applicant_projects"),
+        CheckConstraint("NOT is_ongoing OR end_year IS NULL", name="ck_applicant_projects_ongoing_open"),
+        Index("ix_applicant_projects_profile", "profile_id"),
+    )
+
+
+class ApplicantEvidenceEntry(_Timestamps, Base):
+    """Stage 2D.8A: detailed experience in the applicant's own words (from "Requirements to Verify"), attached to one
+    employment record (optionally under one of its client/context headings) or one project. User-provided, never
+    verified; the requirement that prompted it is kept as metadata only (never evidence). Insert-only from the API;
+    it goes with its record (CASCADE). Read into resume and matching evidence as attributable statements."""
+
+    __tablename__ = "applicant_evidence_entries"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    experience_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_experience.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_projects.id", ondelete="CASCADE"))
+    group_heading: Mapped[str | None] = mapped_column(String(200))  # a heading line of the job's description, as written
+    body: Mapped[str] = mapped_column(Text)
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    result: Mapped[str | None] = mapped_column(Text)
+    context: Mapped[str | None] = mapped_column(Text)
+    requirement: Mapped[str | None] = mapped_column(String(300))
+    provenance: Mapped[str] = mapped_column(String(30), default="user_provided", server_default="user_provided")
+    idempotency_key: Mapped[uuid.UUID] = mapped_column()
+
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_applicant_evidence_idempotency_key"),
+        CheckConstraint("(experience_id IS NULL) <> (project_id IS NULL)", name="ck_applicant_evidence_one_record"),
+        CheckConstraint("group_heading IS NULL OR experience_id IS NOT NULL", name="ck_applicant_evidence_group_job"),
+        CheckConstraint("char_length(body) BETWEEN 1 AND 20000", name="ck_applicant_evidence_body"),
+        CheckConstraint("result IS NULL OR char_length(result) <= 5000", name="ck_applicant_evidence_result"),
+        CheckConstraint("context IS NULL OR char_length(context) <= 5000", name="ck_applicant_evidence_context"),
+        CheckConstraint("provenance = 'user_provided'", name="ck_applicant_evidence_provenance"),
+        Index("ix_applicant_evidence_experience", "experience_id"),
+        Index("ix_applicant_evidence_project", "project_id"),
+    )
+
+
+STATEMENT_KINDS = ("accomplishment", "context", "learning")
+STATEMENT_STATUSES = ("active", "superseded", "retracted")
+STATEMENT_SOURCES = ("profile", "resume_import", "detailed_experience", "conversation")
+
+
+class ProfileContext(_Timestamps, Base):
+    """A client or context group of one employment record ("Client: Example Bank"), as the applicant named it. Its
+    statements point to it; `position` shares one order with the record's statements. Inactive = removed (kept, so
+    statements that once belonged to it still say so)."""
+
+    __tablename__ = "profile_contexts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    experience_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applicant_experience.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(200))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+    source: Mapped[str] = mapped_column(String(30), default="profile")
+
+    __table_args__ = (
+        CheckConstraint("char_length(btrim(name)) > 0 AND strpos(name, E'\\n') = 0", name="ck_profile_contexts_name"),
+        CheckConstraint(f"source IN {STATEMENT_SOURCES}", name="ck_profile_contexts_source"),
+        Index("ix_profile_contexts_experience", "experience_id"),
+    )
+
+
+class ProfileStatement(_Timestamps, Base):
+    """One piece of professional knowledge in the applicant's words, with a stable id: an accomplishment or context line
+    of an employment record or project, or something learned (education, or general familiarity: no record). Never
+    rewritten: a correction is a new statement that `supersedes` the old one (status superseded), a removal is a
+    retraction, and both can be undone. `source` + `source_detail` say where it came from (e.g. the detailed entry or,
+    later, the conversation message). `technologies` are the ones the source named explicitly; the ones its text shows
+    are derived when read."""
+
+    __tablename__ = "profile_statements"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    profile_id: Mapped[int] = _profile_fk()
+    experience_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_experience.id", ondelete="CASCADE"))
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_projects.id", ondelete="CASCADE"))
+    education_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applicant_education.id", ondelete="CASCADE"))
+    context_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profile_contexts.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(20), default="accomplishment")
+    technologies: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profile_statements.id", ondelete="SET NULL"))
+    source: Mapped[str] = mapped_column(String(30), default="profile")
+    source_detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
+    context: Mapped[ProfileContext | None] = relationship(lazy="selectin")
+    text: Mapped[str] = mapped_column(Text)  # declared last: the name shadows sqlalchemy.text in this class body
+
+    __table_args__ = (
+        CheckConstraint("num_nonnulls(experience_id, project_id, education_id) <= 1", name="ck_profile_statements_owner"),
+        CheckConstraint("context_id IS NULL OR experience_id IS NOT NULL", name="ck_profile_statements_context_job"),
+        CheckConstraint("kind <> 'context' OR num_nonnulls(experience_id, project_id) = 1",
+                        name="ck_profile_statements_context_kind"),
+        CheckConstraint(f"kind IN {STATEMENT_KINDS}", name="ck_profile_statements_kind"),
+        CheckConstraint(f"status IN {STATEMENT_STATUSES}", name="ck_profile_statements_status"),
+        CheckConstraint(f"source IN {STATEMENT_SOURCES}", name="ck_profile_statements_source"),
+        CheckConstraint("char_length(btrim(text)) BETWEEN 1 AND 20000 AND strpos(text, E'\\n') = 0",
+                        name="ck_profile_statements_text"),
+        Index("ix_profile_statements_experience", "experience_id"),
+        Index("ix_profile_statements_project", "project_id"),
+        Index("ix_profile_statements_education", "education_id"),
+        Index("ix_profile_statements_supersedes", "supersedes_id"),
+    )
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _forget_descriptions(session: Session, _previous: Any) -> None:
+    for record in session.info.pop("pending_descriptions", set()):
+        record.__dict__.pop("_pending_description", None)
+
+
+@event.listens_for(Session, "before_flush")
+def _apply_descriptions(session: Session, _context: Any, _instances: Any) -> None:
+    """Description text assigned to a job or project becomes statement changes (see `_Described`)."""
+    pending = session.info.pop("pending_descriptions", set()) | {
+        o for o in session.new if isinstance(o, _Described) and "_pending_description" in o.__dict__}
+    if not pending:
+        return
+    from app.services.profile_statements import sync
+    with session.no_autoflush:
+        for record in pending:
+            if "_pending_description" in record.__dict__ and record not in session.deleted:
+                sync(session, record, record.__dict__.pop("_pending_description"))
 
 
 class ApplicantSkill(_Timestamps, Base):
@@ -678,8 +982,9 @@ class ApplicantProfileImport(Base):
 
 class ApplicationApplicantInfo(Base):
     """Application-specific copy of the Applicant Profile (Stage 2B), one per application, created with the draft.
-    `snapshot` follows schemas.ApplicantSnapshot (schema_version 1). Independent of the master profile: editing one
-    never changes the other. `version` increases on every save (optimistic concurrency)."""
+    `snapshot` follows schemas.ApplicantSnapshot (schema_version 2; stored version-1 snapshots have no projects).
+    Independent of the master profile: editing one never changes the other. `version` increases on every save
+    (optimistic concurrency)."""
 
     __tablename__ = "application_applicant_info"
 
@@ -791,4 +1096,245 @@ class ApplicationDocumentSelection(Base):
         ForeignKeyConstraint(["document_id", "kind"], ["documents.id", "documents.kind"],
                              name="fk_selection_document_kind", ondelete="RESTRICT"),
         Index("ix_application_document_selections_version", "version_id"),
+    )
+
+
+DRAFT_KINDS = ("resume",)  # cover letters later
+DRAFT_STATUSES = ("generating", "ready", "failed", "discarded")
+
+
+class DocumentDraft(Base):
+    """An AI-generated document draft for one application (Stage 2D.2B). `generated` is the model's validated output,
+    written once and never changed; `content` is the user's editable copy; `report` the checks of `content`.
+    `evidence` is exactly what the draft was generated and is checked against (no contact details). Model, tokens and
+    cost live on the agent_runs row (`run_id`). Identity, evidence and `generated` are immutable (trigger); nothing
+    returns to generating, failed can only become discarded, discarded is final. One generating draft per application."""
+
+    __tablename__ = "document_drafts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # CASCADE: drafts are working material of a Preparing application (submitted applications can't be deleted).
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(12), default="generating")
+    version: Mapped[int] = mapped_column(Integer, default=1)  # optimistic concurrency for edits
+    model_id: Mapped[str] = mapped_column(String(220))  # the allowlisted model requested ("openrouter:vendor/model")
+    prompt_version: Mapped[str] = mapped_column(String(40))
+    idempotency_key: Mapped[uuid.UUID] = mapped_column()
+    snapshot_version: Mapped[int] = mapped_column(Integer)  # 0: My Profile at generation (2D.6B); >=1: application_applicant_info.version used
+    job_description_sha256: Mapped[str] = mapped_column(String(64))
+    runner: Mapped[str | None] = mapped_column(String(36))  # API process running the generation (restart detection)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    generated: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    content: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    verification: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # requested changes checked after generation
+    error_type: Mapped[str | None] = mapped_column(String(40))
+    error: Mapped[str | None] = mapped_column(String(500))  # a safe, user-facing message (never provider bodies)
+    # A revision (resume-revise-v1): the draft it revised and the applicant's request, in their words.
+    revision_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
+    instruction: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('resume')", name="ck_document_drafts_kind"),  # DRAFT_KINDS
+        CheckConstraint(f"status IN {DRAFT_STATUSES}", name="ck_document_drafts_status"),
+        CheckConstraint("version >= 1", name="ck_document_drafts_version"),
+        CheckConstraint("status <> 'generating' OR generated IS NULL", name="ck_document_drafts_generating"),
+        CheckConstraint("status <> 'ready' OR (generated IS NOT NULL AND content IS NOT NULL AND report IS NOT NULL)",
+                        name="ck_document_drafts_ready"),
+        CheckConstraint("status <> 'failed' OR error_type IS NOT NULL", name="ck_document_drafts_failed"),
+        UniqueConstraint("idempotency_key", name="uq_document_drafts_idempotency_key"),
+        Index("ix_document_drafts_application", "application_id"),
+        Index("uq_document_drafts_one_generating", "application_id", unique=True,
+              postgresql_where=text("status = 'generating'")),
+    )
+
+
+class DocumentDraftApproval(Base):
+    """An explicit approval of one exact draft revision (Stage 2D.4B): a frozen, self-contained copy of what was
+    approved, so a later rendering never depends on the editable draft, My Profile, the application's (still editable)
+    applicant information or a model call. `content` is the approved draft content, `evidence` the facts it was checked
+    against, `resume` the content placed under those records' employers/titles/dates/schools, `contact` the résumé
+    header fields from the application's applicant information at approval, `report` the checks re-run at approval.
+    Insert-only: any UPDATE is refused (trigger). One approval per draft revision (unique), so a repeated request returns
+    the same approval. Rows go only with their application/draft (CASCADE), i.e. when a Preparing draft is deleted."""
+
+    __tablename__ = "document_draft_approvals"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"))
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_drafts.id", ondelete="CASCADE"))
+    draft_version: Mapped[int] = mapped_column(Integer)
+    model_id: Mapped[str] = mapped_column(String(220))
+    prompt_version: Mapped[str] = mapped_column(String(40))
+    snapshot_version: Mapped[int] = mapped_column(Integer)  # the draft's (0: generated from My Profile)
+    applicant_info_version: Mapped[int] = mapped_column(Integer)  # where `contact` came from (0: My Profile at approval)
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    resume: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    contact: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    report: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    warnings_acknowledged: Mapped[bool] = mapped_column(Boolean)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("draft_version >= 1", name="ck_document_draft_approvals_version"),
+        UniqueConstraint("draft_id", "draft_version", name="uq_document_draft_approvals_revision"),
+        Index("ix_document_draft_approvals_application", "application_id"),
+    )
+
+
+# The copied approval metadata is complete, or (legacy rows only) entirely absent: never partly filled.
+PROVENANCE_ALL_OR_NONE = (
+    "(approval_sha256 IS NULL AND fingerprint_version IS NULL AND model_id IS NULL AND prompt_version IS NULL "
+    "AND approved_at IS NULL AND warnings_acknowledged IS NULL) OR (approval_sha256 IS NOT NULL AND fingerprint_version "
+    "IS NOT NULL AND model_id IS NOT NULL AND prompt_version IS NOT NULL AND approved_at IS NOT NULL AND "
+    "warnings_acknowledged IS NOT NULL)"
+)
+
+
+class RenderedDocumentVersion(Base):
+    """Provenance of a document version rendered from an approval (Stage 2D.4C), one row per generated version.
+    The approval, application and draft ids are copied values, not foreign keys: an approval goes with its draft when
+    a Preparing application is deleted, while a document kept in the library must keep saying where it came from.
+    Since 2D.4E it also copies, at rendering, the approval's content fingerprint (resume_documents.approval_fingerprint,
+    `fingerprint_version`), model, prompt version, approval time and warning acknowledgement: enough to identify what
+    was approved, not to reconstruct it (the approval's evidence and text go with the approval). Those columns are all
+    set, or all empty only for a row rendered before 2D.4E whose approval no longer existed at migration (CHECK).
+    Insert-only: UPDATE is refused, and DELETE is refused while its version exists (it goes only with its version).
+    One rendering per approval, format and renderer version (unique), so a repeated request returns the existing one."""
+
+    __tablename__ = "rendered_document_versions"
+
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("document_versions.id", ondelete="CASCADE"), primary_key=True)
+    approval_id: Mapped[uuid.UUID] = mapped_column()
+    application_id: Mapped[uuid.UUID] = mapped_column()
+    draft_id: Mapped[uuid.UUID] = mapped_column()
+    draft_version: Mapped[int] = mapped_column(Integer)
+    format: Mapped[str] = mapped_column(String(10))
+    renderer_version: Mapped[str] = mapped_column(String(40))
+    approval_sha256: Mapped[str | None] = mapped_column(String(64))  # the approval content, not the file's bytes
+    fingerprint_version: Mapped[str | None] = mapped_column(String(40))
+    model_id: Mapped[str | None] = mapped_column(String(220))
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    warnings_acknowledged: Mapped[bool | None] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("format IN ('pdf', 'docx')", name="ck_rendered_document_versions_format"),
+        CheckConstraint(PROVENANCE_ALL_OR_NONE, name="ck_rendered_document_versions_provenance"),
+        CheckConstraint("approval_sha256 ~ '^[0-9a-f]{64}$'", name="ck_rendered_document_versions_sha256"),
+        UniqueConstraint("approval_id", "format", "renderer_version", name="uq_rendered_document_versions_render"),
+    )
+
+
+class Conversation(Base):
+    """A conversation with the career assistant (Stage 2). `application_id` set = about that application (at most one
+    each, deleted with it); NULL = a general career conversation (later). Messages never change professional
+    knowledge by themselves."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    application_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("uq_conversations_application", "application_id", unique=True,
+              postgresql_where=text("application_id IS NOT NULL")),
+    )
+
+
+class ConversationMessage(Base):
+    """One turn, in order of `created_at` (set by the application, so turns saved in one transaction stay ordered). An
+    assistant turn records the model, the instructions' version and its usage-ledger run."""
+
+    __tablename__ = "conversation_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(12))
+    content: Mapped[str] = mapped_column(Text)
+    model_id: Mapped[str | None] = mapped_column(String(220))
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_conversation_messages_role"),
+        CheckConstraint("char_length(btrim(content)) BETWEEN 1 AND 100000", name="ck_conversation_messages_content"),
+        CheckConstraint("role = 'user' OR (model_id IS NOT NULL AND prompt_version IS NOT NULL)",
+                        name="ck_conversation_messages_assistant"),
+        Index("ix_conversation_messages_conversation", "conversation_id", "created_at"),
+    )
+
+
+PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready_to_generate", "ready", "failed")
+PREPARATION_TASKS = ("prepare", "generate", "revise")
+
+
+class ResumePreparation(Base):
+    """The AI's résumé work for one application (no row = not started). `task` is what the worker does when the row is
+    queued: prepare (ask questions once if they'd materially help, else generate), generate, or revise the current
+    draft with `instruction`. `draft_id` = the current résumé (restoring an earlier revision points here). Separate from
+    the application's own status; never submits anything."""
+
+    __tablename__ = "resume_preparations"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20))
+    task: Mapped[str] = mapped_column(String(12))
+    instruction: Mapped[str | None] = mapped_column(Text)  # the requests being worked on, for display
+    # Change requests waiting for a revision, oldest first: removed only when a revision including them succeeds.
+    requests: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    model_id: Mapped[str] = mapped_column(String(220))
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
+    questions_asked: Mapped[bool] = mapped_column(Boolean, default=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(String(500))  # safe, user-facing
+    runner: Mapped[str | None] = mapped_column(String(36))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint(f"status IN {PREPARATION_STATUSES}", name="ck_resume_preparations_status"),
+        CheckConstraint(f"task IN {PREPARATION_TASKS}", name="ck_resume_preparations_task"),
+        CheckConstraint("task <> 'revise' OR instruction IS NOT NULL", name="ck_resume_preparations_instruction"),
+        Index("ix_resume_preparations_queue", "status", "updated_at"),
+    )
+
+
+PROPOSAL_STATUSES = ("pending", "accepted", "dismissed", "undone")
+
+
+class ProfileProposal(Base):
+    """Something the applicant said in a conversation that would change their professional knowledge: an addition or a
+    correction of a statement. Validated by deterministic checks; `auto` = accepted without asking (clear, additive,
+    their own words, no duplicate or conflict); otherwise pending with `reason` until confirmed or dismissed. Accepted
+    ones point to the statement they created (which outlives the conversation)."""
+
+    __tablename__ = "profile_proposals"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    message_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversation_messages.id", ondelete="CASCADE"))
+    action: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(12))
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    reason: Mapped[str | None] = mapped_column(String(300))
+    statement_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profile_statements.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("action IN ('add', 'correct', 'project')", name="ck_profile_proposals_action"),
+        CheckConstraint(f"status IN {PROPOSAL_STATUSES}", name="ck_profile_proposals_status"),
+        Index("ix_profile_proposals_conversation", "conversation_id"),
     )

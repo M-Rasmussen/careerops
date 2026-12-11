@@ -31,7 +31,7 @@ VOCABULARY: tuple[Tech, ...] = (
     # Recognised in job descriptions (case-insensitive, whole words). Explicit rules where an alias or plain word
     # would cause false matches: "Java" not in "Java Script", "Go"/"Rust"/"Swift"/"Flask"/"Spark" only capitalised.
     T("Python", LANG, job=True),
-    T("Java", LANG, job=r"java(?!\s*script)"),
+    T("Java", LANG, ("Java 8", "Java 11", "Java 17", "Java 21"), job=r"java(?!\s*script)"),
     T("JavaScript", LANG, ("JS", "ECMAScript"), job="javascript"),
     T("TypeScript", LANG, ("TS",), job="typescript"),
     T("Go", LANG, ("Golang",), job=r"golang|(?<=[,/(] )(?-i:Go)|(?<=[,/(])(?-i:Go)|(?-i:Go)(?=\s*[,/)])"),
@@ -59,6 +59,7 @@ VOCABULARY: tuple[Tech, ...] = (
     T("Google Cloud", CLOUD, ("GCP", "Google Cloud Platform"), job=True),
     T("Docker", DEVOPS, job=True),
     T("Kubernetes", CLOUD, ("K8s",), job=True),
+    T("OpenShift", CLOUD, ("Red Hat OpenShift", "OpenShift Container Platform"), job=True),
     T("Terraform", CLOUD, job=True),
     T("Ansible", DEVOPS, job=True),
     T("Jenkins", DEVOPS, job=True),
@@ -76,10 +77,13 @@ VOCABULARY: tuple[Tech, ...] = (
     T("Spring Boot", FW, job=r"spring\s*boot"),
     T("Spring", FW, job=r"spring\s*framework"),
     T("GraphQL", FW, job=True),
-    T("REST APIs", TOOLS, ("REST", "RESTful APIs"), job=r"rest(?:ful)?\s+apis?"),
+    T("REST APIs", TOOLS, ("REST", "RESTful APIs", "REST API", "RESTful API"), job=r"rest(?:ful)?\s+apis?"),
     T("gRPC", FW, job=True),
     T("Microservices", CLOUD, job="micro-?services"),
-    T("Selenium", TEST, job=True),
+    T("Selenium", TEST, ("Selenium WebDriver", "WebDriver"), job=True),
+    T("TestNG", TEST, job=True),
+    T("Cucumber", TEST, ("Cucumber BDD",), job=True),
+    T("REST Assured", TEST, ("RestAssured", "Rest-Assured"), job=True),
     T("Cypress", TEST, job=True),
     T("Playwright", TEST, job=True),
     T("pytest", TEST, job=True),
@@ -104,13 +108,15 @@ VOCABULARY: tuple[Tech, ...] = (
     T("Heroku", CLOUD), T("Nginx", CLOUD), T("Git", DEVOPS),
     T("Jest", TEST), T("Vitest", TEST),
     T("Jira", TOOLS), T("Figma", TOOLS), T("Postman", TOOLS),
+    T("Maven", DEVOPS, ("Apache Maven",)), T("Allure", TEST, ("Allure Report", "Allure reporting")),
 )
 
 # Ordinary words, letters or short forms (names or aliases). Resume import accepts them only as an exact item in a
 # skills list, never in running text; job cards use the explicit rules above.
 AMBIGUOUS = {"Go", "R", "C", "Swift", "Rust", "Spring", "Express", "Node", "Rails", "Excel", "Vue", "Mongo", "REST",
              "JS", "TS", "Tailwind", "Spark", "Airflow", "Snowflake", "Cassandra", "Redux", "Bootstrap", "Jest",
-             "Grafana", "Jira", "Postman", "Celery", "Flask", "Dart", "Lua", "Ruby", "Perl", "Oracle Database"}
+             "Grafana", "Jira", "Postman", "Celery", "Flask", "Dart", "Lua", "Ruby", "Perl", "Oracle Database", "Cucumber",
+             "Allure", "Maven"}
 
 BY_NAME: dict[str, Tech] = {t.name: t for t in VOCABULARY}
 ALIASES: dict[str, str] = {alias.lower(): t.name for t in VOCABULARY for alias in (t.name, *t.aliases)}  # lower -> canonical

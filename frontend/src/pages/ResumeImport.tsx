@@ -8,14 +8,14 @@ import {
   type Field, type Payload,
 } from "../components/ProfileFields";
 import type {
-  ProfileCollection, ResumeContactSuggestion, ResumeImportRequest, ResumeImportResult, ResumePreview, ResumeRecordSuggestion,
+  ImportedCollection, ResumeContactSuggestion, ResumeImportRequest, ResumeImportResult, ResumePreview, ResumeRecordSuggestion,
 } from "../types";
 
 export const MAX_RESUME_BYTES = 5 * 1024 * 1024; // matches the API defaults (RESUME_MAX_BYTES, DOCUMENT_MAX_BYTES)
-const COLLECTIONS: ProfileCollection[] = ["links", "education", "experience", "skills"];
-const TITLES: Record<ProfileCollection, string> = { links: "Professional links", education: "Education", experience: "Employment history", skills: "Skills" };
-const FIELDS: Record<ProfileCollection, Field[]> = { links: LINK_FIELDS, education: EDUCATION_FIELDS, experience: EXPERIENCE_FIELDS, skills: SKILL_FIELDS };
-const CHECKS: Record<ProfileCollection, ((p: Payload) => string | null) | undefined> = {
+const COLLECTIONS: ImportedCollection[] = ["links", "education", "experience", "skills"];
+const TITLES: Record<ImportedCollection, string> = { links: "Professional links", education: "Education", experience: "Employment history", skills: "Skills" };
+const FIELDS: Record<ImportedCollection, Field[]> = { links: LINK_FIELDS, education: EDUCATION_FIELDS, experience: EXPERIENCE_FIELDS, skills: SKILL_FIELDS };
+const CHECKS: Record<ImportedCollection, ((p: Payload) => string | null) | undefined> = {
   links: undefined, education: (p) => dateError(p), experience: (p) => dateError(p, "is_current"), skills: undefined,
 };
 const contactLabel = (field: string) => CONTACT_FIELDS.find((f) => f.key === field)?.label ?? field;
@@ -24,7 +24,7 @@ type ContactChoice = "add" | "keep" | "replace" | "skip";
 type RecordAction = "add" | "update" | "skip";
 interface ContactItem { s: ResumeContactSuggestion; value: string; choice: ContactChoice }
 interface RecordItem { s: ResumeRecordSuggestion; record: Payload; action: RecordAction }
-type Review = { contact: ContactItem[] } & Record<ProfileCollection, RecordItem[]>;
+type Review = { contact: ContactItem[] } & Record<ImportedCollection, RecordItem[]>;
 
 /** Client-side checks before upload; the server checks the content again (type is decided by content, not name). */
 export function resumeFileProblem(file: File, noun = "resume"): string | null {
@@ -47,25 +47,25 @@ function initialReview(p: ResumePreview): Review {
     })),
     ...Object.fromEntries(COLLECTIONS.map((c) => [c, p[c].map((s): RecordItem => ({
       s, record: { ...s.record }, action: s.match ? "skip" : s.status === "found" ? "add" : "skip",
-    }))])) as Record<ProfileCollection, RecordItem[]>,
+    }))])) as Record<ImportedCollection, RecordItem[]>,
   };
 }
 
 function buildRequest(r: Review, key: string): ResumeImportRequest {
   const contact = Object.fromEntries(r.contact.filter((c) => (c.choice === "add" || c.choice === "replace") && c.value.trim()).map((c) => [c.s.field, c.value.trim()]));
-  const records = (c: ProfileCollection) => r[c].filter((i) => i.action !== "skip").map((i) =>
+  const records = (c: ImportedCollection) => r[c].filter((i) => i.action !== "skip").map((i) =>
     i.action === "update" ? { action: "update" as const, target_id: i.s.match!.id, record: i.record } : { action: "add" as const, record: i.record });
   return { idempotency_key: key, contact, links: records("links"), education: records("education"), experience: records("experience"), skills: records("skills") };
 }
 
-function recordTitle(c: ProfileCollection, r: Payload): string {
+function recordTitle(c: ImportedCollection, r: Payload): string {
   if (c === "links") return `${LINK_KINDS.find(([k]) => k === r.kind)?.[1] ?? "Link"}: ${r.url}`;
   if (c === "education") return String(r.institution || "Institution not found");
   if (c === "experience") return `${r.title || "Title not found"} · ${r.employer || "Employer not found"}`;
   return String(r.name);
 }
 
-function recordDetail(c: ProfileCollection, r: Payload): ReactNode {
+function recordDetail(c: ImportedCollection, r: Payload): ReactNode {
   const dates = r as { start_year: number | null; start_month: number | null; end_year: number | null; end_month: number | null };
   if (c === "education") {
     return [[r.degree, r.field_of_study].filter(Boolean).join(", ") || "Degree not found", dateRange(dates, Boolean(r.currently_attending), "Attending"), r.location]
@@ -148,7 +148,7 @@ export function ResumeImport({ onImported, onClose, onDirty, otherDirty = false 
   const counts = request && {
     contact: Object.keys(request.contact).length,
     ...Object.fromEntries(COLLECTIONS.map((c) => [c, request[c].length])),
-  } as Record<"contact" | ProfileCollection, number>;
+  } as Record<"contact" | ImportedCollection, number>;
   const selected = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
 
   async function confirm() {
@@ -173,7 +173,7 @@ export function ResumeImport({ onImported, onClose, onDirty, otherDirty = false 
   const update = (fn: (r: Review) => Review) => setReview((r) => (r ? fn(r) : r));
   const setContact = (i: number, patch: Partial<ContactItem>) =>
     update((r) => ({ ...r, contact: r.contact.map((c, j) => (j === i ? { ...c, ...patch } : c)) }));
-  const setRecord = (c: ProfileCollection, i: number, patch: Partial<RecordItem>) =>
+  const setRecord = (c: ImportedCollection, i: number, patch: Partial<RecordItem>) =>
     update((r) => ({ ...r, [c]: r[c].map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
 
   const heading = (text: string) => <h2 id="import-h" ref={headingRef} tabIndex={-1}>{text}</h2>;
@@ -227,7 +227,7 @@ export function ResumeImport({ onImported, onClose, onDirty, otherDirty = false 
   if (stage === "confirm") {
     const setFields = review.contact.filter((c) => c.choice === "add").map((c) => contactLabel(c.s.field));
     const replaced = review.contact.filter((c) => c.choice === "replace").map((c) => contactLabel(c.s.field));
-    const n = (c: ProfileCollection, a: RecordAction) => review[c].filter((i) => i.action === a).length;
+    const n = (c: ImportedCollection, a: RecordAction) => review[c].filter((i) => i.action === a).length;
     return (
       <section className="card import" aria-labelledby="import-h">
         {heading("Confirm import")}

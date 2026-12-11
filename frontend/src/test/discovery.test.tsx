@@ -21,14 +21,14 @@ describe("Job discovery cards", () => {
     expect(within(c).getByText("Needs review")).toBeInTheDocument();
     expect(within(c).getByText("Jersey City, NJ · Hybrid")).toBeInTheDocument();
     expect(within(c).getByText("Full-time", { selector: ".badge-employment" })).toBeInTheDocument();
-    expect(within(c).getByText("3+ years of Python backend development", { selector: "p.job-experience *, p.job-experience" })).toBeInTheDocument();
+    expect(within(c).getByText("3+ years of Python backend development", { selector: ".job-experience li" })).toBeInTheDocument();
     expect(within(c).getByText("125,000–150,000 USD per year")).toBeInTheDocument();
     expect(within(c).getByText(/^Posted /)).toBeInTheDocument();
     expect(within(c).getByText(/^First discovered /)).toBeInTheDocument();
     expect(within(c).getByText(/^Last seen /)).toBeInTheDocument();
     expect(within(c).getByText('Role: Backend ("backend")')).toBeInTheDocument();
     expect(within(within(c).getByRole("list", { name: "Technologies mentioned" })).getByText("FastAPI")).toBeInTheDocument();
-    expect(within(c).getByText(/Experience match \(AI, optional\): Not evaluated/)).toBeInTheDocument();
+    expect(c).not.toHaveTextContent(/Experience fit/); // AI matching isn't part of the discovery inbox
     // Three different destinations.
     const posting = within(c).getByRole("link", { name: /^Open employer job posting/ });
     expect(posting).toHaveAttribute("href", "https://example.com/discovery/kestrel/backend-python");
@@ -53,7 +53,7 @@ describe("Job discovery cards", () => {
     expect(within(salt).getByRole("link", { name: /Open posting \(via Himalayas\)/ })).toBeInTheDocument();
     expect(within(salt).getByText("Website unavailable")).toBeInTheDocument(); // unresolved identity: no website
     expect(within(salt).queryByText("Removed from saved")).toBeNull(); // only shown after an unsave
-    expect(within(salt).getByText("Passed")).toBeInTheDocument();
+    expect(within(salt).getByText("Ignored")).toBeInTheDocument();
   });
 
   it("expands details with overview, conservative requirements, and experience match", async () => {
@@ -68,8 +68,8 @@ describe("Job discovery cards", () => {
     // Listed under requirements and again under "experience mentioned".
     expect(within(reqs).getAllByText("3+ years of Python backend development", { selector: "li" })).toHaveLength(2);
     expect(within(reqs).getByText("Docker and CI/CD")).toBeInTheDocument();
-    const exp = screen.getByRole("region", { name: "Experience match" });
-    expect(within(exp).getByText("Not evaluated")).toBeInTheDocument();
+    expect(within(overview).getByText("Career role")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Experience fit" })).not.toBeInTheDocument();
     expect(adapter.getDiscoveredJob).toHaveBeenCalledTimes(1);
     expect(adapter.requestMatch).not.toHaveBeenCalled();
     await userEvent.click(within(card("Backend Developer (Python)")).getByRole("button", { name: /^Hide details/ }));
@@ -100,7 +100,7 @@ describe("Job discovery counts, filters, and sorting", () => {
     renderAt("/discovery", adapter);
     await waitFor(() => expect(countLine()).toHaveTextContent("6 of 8 jobs shown"));
     expect(countLine()).toHaveTextContent("Showing 1–6 of 6 matching jobs");
-    await userEvent.click(within(card("Sales Engineer")).getByRole("button", { name: /^Pass/ }));
+    await userEvent.click(within(card("Sales Engineer")).getByRole("button", { name: /^Ignore/ }));
     await waitFor(() => expect(countLine()).toHaveTextContent("5 of 8 jobs shown"));
     await userEvent.click(within(card("Backend Developer (Python)")).getByRole("button", { name: /^Save/ }));
     await waitFor(() => expect(countLine()).toHaveTextContent("4 of 8 jobs shown"));
@@ -179,11 +179,11 @@ describe("Discovery review actions and Saved Jobs", () => {
     expect(adapter.createApplication).not.toHaveBeenCalled();
   });
 
-  it("passes, defers, and restores", async () => {
+  it("ignores, defers, and restores", async () => {
     const adapter = spiedAdapter();
     renderAt("/discovery", adapter);
     await screen.findByRole("heading", { name: "Sales Engineer", level: 3 });
-    await userEvent.click(within(card("Sales Engineer")).getByRole("button", { name: /^Pass/ }));
+    await userEvent.click(within(card("Sales Engineer")).getByRole("button", { name: /^Ignore/ }));
     await userEvent.click(within(card("Data Engineer II")).getByRole("button", { name: /^Review later/ }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Sales Engineer", level: 3 })).not.toBeInTheDocument());
     await userEvent.selectOptions(screen.getByLabelText("Review"), "skipped");
@@ -346,12 +346,12 @@ describe("required experience and employment type", () => {
   it("shows stated experience or 'Not specified', separately from the AI experience match", async () => {
     renderAt("/discovery", spiedAdapter());
     await screen.findByRole("heading", { name: "Senior Platform Engineer", level: 3 });
-    const stated = within(card("Senior Platform Engineer")).getByText(/Experience required:/).closest("p")!;
-    expect(stated).toHaveTextContent("Experience required: 5+ years building platform or infrastructure tooling");
+    const stated = within(card("Senior Platform Engineer")).getByText(/Experience required:/).closest(".job-experience")!;
+    expect(stated).toHaveTextContent("Experience required:5+ years building platform or infrastructure tooling");
     // "Senior" in a title never becomes a years requirement.
-    const quill = within(card("Full Stack Engineer")).getByText(/Experience required:/).closest("p")!;
+    const quill = within(card("Full Stack Engineer")).getByText(/Experience required:/).closest(".job-experience")!;
     expect(quill).toHaveTextContent("Experience required: Not specified");
-    expect(within(card("Full Stack Engineer")).getByText(/Experience match \(AI, optional\): Not evaluated/)).toBeInTheDocument();
+    expect(card("Full Stack Engineer")).not.toHaveTextContent(/Experience fit/);
     expect(within(card("Data Engineer II")).getByText("Employment type not stated", { selector: ".badge-employment" })).toBeInTheDocument();
   });
 
@@ -462,5 +462,64 @@ describe("background sync progress", () => {
     expect(status).toHaveTextContent("3 completed · 0 remaining · 1 failed");
     expect(status).toHaveTextContent("Error — Acme (Greenhouse): HTTP 503");
     expect(screen.getByRole("button", { name: "Run discovery" })).toBeEnabled();
+  });
+});
+
+describe("discovery inbox", () => {
+  it("offers Save and Ignore, and no AI matching controls", async () => {
+    const adapter = spiedAdapter();
+    renderAt("/discovery", adapter);
+    const c = await waitFor(() => card("Backend Developer (Python)"));
+    expect(within(c).getByRole("button", { name: /^Save/ })).toHaveClass("btn-primary");
+    await userEvent.click(within(c).getByRole("button", { name: /^Ignore/ }));
+    expect(adapter.reviewDiscoveredJob).toHaveBeenCalledWith(expect.any(String), "skipped");
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Backend Developer (Python)", level: 3 })).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Reassess with My Profile" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Experience matching progress" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Experience fit")).not.toBeInTheDocument();
+    expect(adapter.getMatchingQueue).not.toHaveBeenCalled();
+  });
+
+  it("hides excluded occupations by default and can show them", async () => {
+    const base = spiedAdapter();
+    const adapter = spiedAdapter({
+      getDiscoverySummary: async (q) => ({ ...(await base.getDiscoverySummary(q)), excluded_occupations: 3 }),
+    });
+    renderAt("/discovery", adapter);
+    await screen.findByRole("heading", { name: "Backend Developer (Python)", level: 3 });
+    expect(adapter.listDiscoveredJobs).toHaveBeenLastCalledWith(expect.objectContaining({ occupations: "relevant" }), expect.any(Number), 0);
+    expect(screen.getByText(/3 jobs in excluded occupations/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show them" }));
+    await waitFor(() => expect(adapter.listDiscoveredJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ occupations: "excluded" }), expect.any(Number), 0));
+    expect(screen.getByLabelText("Occupations")).toHaveValue("excluded");
+  });
+
+  it("shows up to 3 experience requirements as whole sentences, with Show more", async () => {
+    const base = spiedAdapter();
+    const reqs = ["5+ years of professional software engineering experience building and operating distributed services in production",
+      "3+ years with Python", "Experience with PostgreSQL and Kafka", "Experience with Terraform", "2+ years of Kubernetes experience"];
+    const adapter = spiedAdapter({
+      listDiscoveredJobs: async (...a) => (await base.listDiscoveredJobs(...a)).map((j) => ({ ...j, experience_requirements: reqs })),
+    });
+    renderAt("/discovery", adapter);
+    const c = await waitFor(() => card("Backend Developer (Python)"));
+    const section = c.querySelector(".job-experience")!;
+    expect(within(section as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual(reqs.slice(0, 3));
+    expect(section).toHaveTextContent(reqs[0]); // complete, not truncated
+    await userEvent.click(within(section as HTMLElement).getByRole("button", { name: /^Show more \(2\)/ }));
+    expect(within(section as HTMLElement).getAllByRole("listitem")).toHaveLength(5);
+    await userEvent.click(within(section as HTMLElement).getByRole("button", { name: /^Show less/ }));
+    expect(within(section as HTMLElement).getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("keeps less used filters in a collapsible section", async () => {
+    renderAt("/discovery", spiedAdapter());
+    await screen.findByRole("heading", { name: "Backend Developer (Python)", level: 3 });
+    const more = screen.getByText("More filters").closest("details")!;
+    expect(more).not.toHaveAttribute("open");
+    expect(within(more).getByLabelText("Seniority")).toBeInTheDocument();
+    expect(within(more).getByLabelText("Min annual salary (USD)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search").closest("details")).toBeNull(); // common filters stay visible
   });
 });

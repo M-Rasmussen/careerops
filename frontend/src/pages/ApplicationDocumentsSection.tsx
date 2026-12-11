@@ -277,7 +277,7 @@ function OwnCopy({ doc, noun, editable, selected, onChanged, onDeleted }: {
   return (
     <li>
       <strong>{doc.title}</strong>{" "}
-      <span className="small">Application copy · latest version {doc.latest_version.version_no} · {format(doc.latest_version)}</span>
+      <span className="small">{doc.latest_version.source === "generated" ? "Generated from an approved draft" : "Application copy"} · latest version {doc.latest_version.version_no} · {format(doc.latest_version)}</span>
       {editable && (
         <div className="doc-actions">
           {!renaming && (

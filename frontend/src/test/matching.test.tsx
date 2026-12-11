@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderAt, spiedAdapter } from "./render";
 import { createDemoAdapter } from "../demo/adapter";
@@ -19,17 +19,14 @@ describe("AI matching page", () => {
     expect(adapter.requestMatch).not.toHaveBeenCalled();
   });
 
-  it("saves the profile only on explicit save, then analyzes a selected job", async () => {
+  it("reads My Profile (no separate profile to maintain), then analyzes a selected job", async () => {
     const adapter = spiedAdapter();
     renderAt("/matching", adapter);
-    const profile = await screen.findByRole("form", { name: "Your professional profile" });
-    const save = within(profile).getByRole("button", { name: "Save profile" });
-    expect(save).toBeDisabled(); // nothing changed yet
-    await userEvent.type(within(profile).getByLabelText("Resume / profile text"), "\nAlso: AWS certified.");
-    expect(adapter.saveProfile).not.toHaveBeenCalled();
-    await userEvent.click(save);
-    expect(adapter.saveProfile).toHaveBeenCalledWith(expect.stringContaining("AWS certified."));
-    await waitFor(() => expect(save).toBeDisabled());
+    const source = await screen.findByRole("region", { name: "Your experience comes from My Profile" });
+    expect(within(source).getByText(/reads your latest saved My Profile: \d+ jobs?, \d+ projects?/)).toBeInTheDocument();
+    expect(within(source).getByRole("link", { name: "View My Profile" })).toHaveAttribute("href", "/profile");
+    expect(screen.queryByRole("form", { name: "Your professional profile" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Resume / profile text")).not.toBeInTheDocument();
 
     const form = await analyzeForm();
     await userEvent.selectOptions(within(form).getByLabelText("Saved job *"), "Kestrel Data Co. — Python Developer");
@@ -42,10 +39,11 @@ describe("AI matching page", () => {
     expect(adapter.requestMatch).toHaveBeenCalledWith({ job_id: expect.any(String), job_description: "Required: Python, ETL, SQL.", force: false });
 
     const result = await screen.findByRole("region", { name: "Python Developer at Kestrel Data Co." });
-    expect(within(result).getByText("Moderate match")).toBeInTheDocument();
+    expect(within(result).getByText("Moderate (older scale)")).toBeInTheDocument(); // recorded pre-v4 trace: its own scale
     expect(within(result).getByRole("heading", { name: "Clearly supported (2)" })).toBeInTheDocument();
     expect(within(result).getByRole("heading", { name: "Partially supported (1)" })).toBeInTheDocument();
-    expect(within(result).getByRole("heading", { name: "Missing or unverified (2)" })).toBeInTheDocument();
+    expect(within(result).getByRole("heading", { name: "Not shown in your profile (2)" })).toBeInTheDocument();
+    expect(within(result).getByText(/Not shown doesn't mean you lack it/)).toBeInTheDocument();
     expect(within(result).getByText("“4 years of Python experience”")).toBeInTheDocument();
     expect(within(result).getByText(/Agent trace: 4 steps/)).toBeInTheDocument();
     expect(within(result).getByText(/rejected: Assessment rejected/)).toBeInTheDocument();
@@ -77,10 +75,11 @@ describe("AI matching page", () => {
     expect(within(form).getByText("AI provider not configured.")).toBeInTheDocument();
   });
 
-  it("requires a saved profile and shows empty states", async () => {
-    const adapter = spiedAdapter({ getProfile: async () => null, listMatches: async () => [], listJobs: async () => [] });
+  it("asks for My Profile when it's empty and shows empty states", async () => {
+    const empty = { experience: 0, projects: 0, statements: 0, skills: 0, education: 0, detailed_entries: 0, empty: true };
+    const adapter = spiedAdapter({ getMatchingProfile: async () => empty, listMatches: async () => [], listJobs: async () => [] });
     renderAt("/matching", adapter);
-    expect(await screen.findByText("Not saved yet")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Add them in My Profile" })).toHaveAttribute("href", "/profile");
     expect(screen.getByText("No assessments yet. Run your first analysis above.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Add a job" })).toHaveAttribute("href", "/jobs?add=1");
   });
@@ -89,7 +88,7 @@ describe("AI matching page", () => {
     renderAt("/matching", createDemoAdapter());
     await userEvent.click(await screen.findByRole("button", { name: /View assessment for Backend Engineer \(Python\)/ }));
     const result = screen.getByRole("region", { name: "Backend Engineer (Python) at Lumen Harbor Labs" });
-    expect(within(result).getByText("Strong match")).toBeInTheDocument();
+    expect(within(result).getByText("Strong (older scale)")).toBeInTheDocument();
     expect(within(result).getByText("Recorded demo trace, fictional data.")).toBeInTheDocument();
     expect(screen.getAllByRole("note").some((n) => /No AI provider is contacted/.test(n.textContent ?? ""))).toBe(true);
   });
@@ -110,7 +109,7 @@ describe("demo AI matching isolation", () => {
     expect(again.reused).toBe(true);
     const other = jobs.find((j) => j.company === "Fernway Systems")!;
     await expect(demo.requestMatch({ job_id: other.id, job_description: "x", force: false })).rejects.toThrow("recorded analyses");
-    await demo.saveProfile("Edited");
+    expect((await demo.getMatchingProfile()).empty).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -142,12 +141,78 @@ describe("live adapter AI endpoints", () => {
   it("calls the matching API only with explicit methods", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetch);
-    await liveAdapter.saveProfile("resume");
+    await liveAdapter.getMatchingProfile();
     await liveAdapter.requestMatch({ job_id: "j", job_description: "d", force: true });
     await liveAdapter.listMatches(10, 0);
     expect(fetch.mock.calls.map((c) => [c[0], c[1]?.method])).toEqual([
-      ["/api/profile", "PUT"], ["/api/matches", "POST"], ["/api/matches?limit=10&offset=0", undefined],
+      ["/api/ai/matching-profile", undefined], ["/api/matches", "POST"], ["/api/matches?limit=10&offset=0", undefined],
     ]);
     expect(JSON.parse(fetch.mock.calls[1][1]!.body as string)).toEqual({ job_id: "j", job_description: "d", force: true });
+  });
+});
+
+describe("assessments from My Profile (Stage 2D.8C)", () => {
+  it("shows where evidence comes from and labels a stale assessment without changing it", async () => {
+    const demo = createDemoAdapter();
+    const [seeded] = await demo.listMatches(1, 0);
+    const quote = seeded.assessment.supported[0].evidence[0];
+    const stale = { ...seeded, freshness: "stale" as const, stale_reasons: ["My Profile changed since this assessment."],
+      evidence_sources: [{ quote, kind: "project" as const, ref: "P1", record_name: "Sample Tracker", statement_id: "P1.1", client_or_context: null }] };
+    renderAt("/matching", spiedAdapter({ listMatches: async () => [stale] }));
+    expect(await screen.findByText("Needs refresh")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /View assessment/ }));
+    const result = screen.getByRole("region", { name: `${seeded.job!.title} at ${seeded.job!.company}` });
+    expect(within(result).getByText(/This assessment needs a refresh/).closest("div")).toHaveTextContent("My Profile changed since this assessment.");
+    expect(within(result).getByText(/— Project · Sample Tracker/)).toBeInTheDocument();
+  });
+});
+
+describe("automatic matching on the AI matching page (Stage 2D.9G)", () => {
+  const queue = {
+    eligible: 40, by_state: { not_evaluated: 5, queued: 10, running: 1, current: 20, stale: 2, failed: 2, insufficient: 0 },
+    by_result: { strong_match: 3, good_match: 9, stretch: 5, unlikely: 2, insufficient_information: 1 }, retry_scheduled: 1,
+    failures: { invalid_response: 2 }, paused: false, provider_unavailable_until: null, provider_error_type: null, idle_reason: null,
+    runs_today: 12, max_runs_per_day: 200, concurrency: 1, local_problem: null, provider: "openai", model: "qwen3:4b",
+  };
+
+  it("shows real queue counts and pauses, cancels and retries only on explicit clicks", async () => {
+    const adapter = spiedAdapter({
+      getMatchingQueue: async () => queue, pauseMatching: async () => undefined,
+      retryFailedMatching: async () => ({ eligible: 2, queued: 2, already_queued: 0, current: 0, insufficient: 0, deferred: 0 }),
+    });
+    renderAt("/matching", adapter);
+    const card = await screen.findByRole("region", { name: "Automatic matching queue" });
+    expect(card).toHaveTextContent("qwen3:4b (openai) · available");
+    expect(card).toHaveTextContent("12 of 200 assessments in the last 24 hours");
+    expect(card).toHaveTextContent("10 queued (1 waiting to retry) · 1 assessing");
+    expect(card).toHaveTextContent("Strong match 3 · Good match 9 · Stretch opportunity 5 · Unlikely match 2 · Insufficient information 1");
+    expect(card).toHaveTextContent("by cause: invalid_response 2");
+    expect(adapter.pauseMatching).not.toHaveBeenCalled();
+    await userEvent.click(within(card).getByRole("button", { name: "Pause" }));
+    expect(adapter.pauseMatching).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(card).getByRole("button", { name: "Retry failed" }));
+    expect(await within(card).findByText("2 failed assessments queued again.")).toBeInTheDocument();
+  });
+
+  it("opens a classified assessment of a discovered job from a link, with its strongest evidence and sources", async () => {
+    const base = createDemoAdapter();
+    const [seeded] = await base.listMatches(1, 0);
+    const discovered = {
+      ...seeded, id: "m-auto", job_id: null, job: null, discovered_job_id: "d1", overall_match: null, classification: "good_match" as const,
+      posting: { company: "Example Freight", title: "Software Engineer II", location: "Remote" },
+      assessment: { ...seeded.assessment, overall_match: undefined, classification: "good_match" as const,
+        strongest_evidence: ["Built order status APIs in Java"], recommendation: "Relevant API work; Kubernetes not shown." },
+      evidence_sources: [{ quote: "Built order status APIs in Java", kind: "professional" as const, ref: "X2", record_name: "Example Consulting",
+        statement_id: "X2.3", client_or_context: "Client: Northwind" }],
+      profile_fingerprint: "abcdef1234567890", prompt_version: "job-match-v4", freshness: "current" as const,
+    };
+    const adapter = spiedAdapter({ getMatch: async () => discovered });
+    renderAt("/matching?match=m-auto", adapter);
+    const result = await screen.findByRole("region", { name: "Software Engineer II at Example Freight" });
+    expect(adapter.getMatch).toHaveBeenCalledWith("m-auto");
+    expect(within(result).getByText("Good match")).toBeInTheDocument();
+    expect(result).toHaveTextContent("automatic (Job Discovery) · My Profile revision abcdef12 · instructions job-match-v4");
+    expect(within(result).getByRole("heading", { name: "Strongest supporting experience" })).toBeInTheDocument();
+    expect(result).toHaveTextContent("“Built order status APIs in Java” — Professional experience · Example Consulting · Client: Northwind");
   });
 });

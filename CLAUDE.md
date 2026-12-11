@@ -54,7 +54,7 @@ Application workflow (branch `feature/application-workflow`, migrations 0013–0
 - **Stage 1 — application drafts:** "Start application" on a saved job creates (or reopens) one `preparing` draft and opens its Preparation page. Drafts have no submission date and never count as Applied; Unsave keeps drafts.
 - **Stage 2A — Applicant Profile** (`/profile`, API `/api/applicant-profile`; `/api/profile` remains the AI-matching résumé): single-row profile (id = 1) with contact details, links, education, employment, skills and common application questions (tri-state, never defaulted). Completeness indicator (X of 6). The live profile starts empty; nothing is inferred.
 - **Stage 2A.1 — resume import:** PDF (pypdf) or DOCX (stdlib zip/XML) parsed locally by a deterministic rule-based parser in an isolated, time/memory-limited child process; no AI, no network, file never stored or logged. Preview returns suggestions with source evidence and "needs review" flags compared against the saved profile; only `POST /resume/import` writes, all-or-nothing, with an idempotency key (`applicant_profile_imports`). Common application questions are never imported. Upload limit `RESUME_MAX_BYTES` (5 MiB). `ResumeParser` is the seam for a future AI-assisted parser.
-- **Stage 2B — application-specific applicant information:** Start Application creates the draft and its own copy of My Profile in one transaction (`application_applicant_info`, one row per application: JSONB `snapshot` = `schemas.ApplicantSnapshot` schema_version 1, `version` for optimistic concurrency). Edited on the Preparation page via `/api/applications/{id}/applicant-info` (GET, PATCH, GET `/compare`, POST `/refresh`). Edits never touch My Profile or other applications; My Profile changes reach an application only through a selective, confirmed refresh (records matched by `source_id`; nothing removed automatically). Read-only once the application is submitted. Saves on the Preparation page are queued (one at a time, each with the latest version), so only a genuine change from another tab gets a 409. This snapshot is the input contract for later document generation and autofill.
+- **Stage 2B — application-specific applicant information:** Start Application creates the draft and its own copy of My Profile in one transaction (`application_applicant_info`, one row per application: JSONB `snapshot` = `schemas.ApplicantSnapshot`, now schema_version 2 (see 2D.0), `version` for optimistic concurrency). Edited on the Preparation page via `/api/applications/{id}/applicant-info` (GET, PATCH, GET `/compare`, POST `/refresh`). Edits never touch My Profile or other applications; My Profile changes reach an application only through a selective, confirmed refresh (records matched by `source_id`; nothing removed automatically). Read-only once the application is submitted. Saves on the Preparation page are queued (one at a time, each with the latest version), so only a genuine change from another tab gets a 409. This snapshot is the input contract for later document generation and autofill.
 - `scripts/delete_drafts.py`: deletes named Preparing drafts only (dry run by default; refuses submitted applications).
 - No authentication: the profile is readable by anyone who can reach 127.0.0.1. Every API route refuses Host headers other than `localhost` / `127.0.0.1` (any port) with 400 (`TrustedHostMiddleware` in `app/main.py`, DNS-rebinding protection); the Vite proxy uses `changeOrigin: false` so the browser's Host reaches the API. Every POST/PUT/PATCH/DELETE also needs `X-CareerOps-Request: 1` and is refused (403) with a foreign, `null` or malformed Origin or `Sec-Fetch-Site` other than `same-origin` (`CrossSiteRequestMiddleware`, CSRF protection; the live adapter's `request()` sends the header, local scripts and curl must too). Vite `cors: false` (its default approved other localhost origins). No OCR for scanned PDFs.
 
@@ -69,7 +69,402 @@ Stage 2C — Document Library (in progress on `feature/document-library`): migra
 - **2C.9B.1 — application copies UI:** the picker's **Create application copy** (library documents only) copies the chosen exact version via `POST /api/applications/{id}/documents`; the copy is listed under "This application's copies" (never selected automatically; selected through the picker like any version), and each copy has **Upload new version** (`/api/documents/{id}/versions`) while Preparing. Library documents are never edited from this page. Demo: copies are owned in memory, follow the API's rules, and `documents.forget` drops a deleted draft's copies and selections.
 - **2C.9B.2 — managing copies:** `DELETE /api/applications/{id}/documents/{document_id}` (`application_documents.delete_owned`): only the owning Preparing application's copy (library document 409, another application's 404, submitted 409, selected 409: clear or change the selection first; never cleared automatically); versions cascade and only unshared bytes are removed (`delete_if_unreferenced`), one transaction; locks application FOR UPDATE then the document. Copies are renamed with `PATCH /api/documents/{id}` (Preparing only). UI: Rename and Delete copy per copy (delete disabled while selected; confirms first).
 
-Later: AI-assisted resume and cover-letter drafting (Stage 2D).
+Stage 2D — AI document generation (in progress on `feature/ai-document-generation`; new resume drafts use resume-draft-v5 since 2D.5G):
+- **2D.0 — structured Projects:** migration 0018 (`applicant_projects`: name required; optional role/context, http(s) URL, dates, `is_ongoing` (no end date), description lines, and `technologies` used on that project only, so they're attributable to it; the Skills list stays global). A `projects` entry in `applicant_profile.COLLECTIONS` gives the usual CRUD/reorder routes (`/api/applicant-profile/projects`) and flows through snapshot copy, compare and selective refresh. Projects don't count toward completeness (still X of 6). `ApplicantSnapshot` schema_version 2 adds `projects`; stored version-1 snapshots read as having none (no data migration) and are written as version 2 on their next save (submitted ones never change). Resume import is unchanged: it fills only links/education/experience/skills (`importer.IMPORTED`); a résumé's Projects text stays in the preview's unrecognized sections. No automatic project extraction.
+- **2D.1 — AI provider and cost foundation (backend only):** generation models are a server-side allowlist (`GENERATION_MODELS` = `ollama:<model>` / `openrouter:<vendor/model>`; clients pick by id only; base URLs fixed: `GENERATION_OLLAMA_BASE_URL`, `https://openrouter.ai/api/v1`); no paid model is ever the implicit default. `OPENROUTER_API_KEY` is optional (local-only works without it) and never logged or returned. The existing `OpenAICompatibleProvider` gained optional tools, `response_format`, server-chosen extra fields, `usage.cost` / `finish_reason` / `id` parsing, errors inside 200 responses, and HTTP-error `reason`s (auth, credits, spending_limit via `metadata.limit_source` on 402 or 403, rate_limited, no_provider, timeout); matching keeps `kind="provider_http_error"`. Prices come from OpenRouter's public `/models` (`agent/pricing.py`, cached 1 h, missing/invalid price → refused). `services/ai_usage.metered_completion` is the only way to call a generation model: reserve (advisory lock `BUDGET_LOCK`, worst case = prompt estimate at 2 bytes/token + every `max_tokens` output token, incl. reasoning; per-generation cap across an `operation_id`; monthly UTC budget) → call (no DB connection; OpenRouter `provider: {data_collection: deny, require_parameters: true, max_price, zdr?}`, no model fallback) → settle (reported cost replaces the reservation; uncertain outcomes stay charged at the estimate; only pre-inference refusals 400/401/402/403/404/413/422/429/503 release it; stale reservations swept after 1 h). Ledger = `agent_runs` (migration 0019: `operation_id`, `cost_status` none/reserved/reported/assumed, `estimated_cost_usd`, `reported_cost_usd`, `provider_request_id`, consistency CHECKs). Matching's daily limit counts `kind = 'job_match'` only. `GET /api/ai/generation`: models, budget (estimates), privacy disclosure; no secrets. The only hard spending cap is the OpenRouter key's own limit.
+- **2D.2A — resume generation engine (backend core, nothing persisted):** `agent/resume_facts.build_evidence(snapshot)` turns an application's snapshot (v1 or v2; never My Profile) into numbered evidence: employment X1.., projects P1.., each description line a fact (X1.1..) kept verbatim; short headings above bullets are `context` (citable, never sole support); education E1..; skills by name; contact details and answers excluded. `agent/resume_draft`: strict `ResumeDraftOutput` (summary, experience/projects sections by ref with fact-cited bullets, skills, education refs, omitted, gaps; no employer/title/date/school fields), the prompt (job description as untrusted JSON data, capped 12k chars), `check()` (blocking: unknown/foreign/context-only citations, unknown/duplicate refs, quantities not in the cited facts or record dates (unit-aware: same value in the same unit category - 40% = 40 percent, 2 hours = 120 minutes, $50k = 50,000 USD, 1.2M = 1,200,000; the same number with another unit is `unit_mismatch`, a unit the source never states is a `unit_unverified` warning), technologies not in that record's description/list (global skills don't count), skills not in the snapshot, empty draft; warnings: omissions, low wording overlap, first person, duplicates) and `assemble()` (generated wording under the snapshot's identity fields). `services/resume_generation.generate_resume` = one `metered_completion` (kind `resume_generation`, schema validated inside the metered call so malformed output fails the run) + check + assemble; `load_inputs` reads a Preparing application's snapshot and job.
+- **2D.2B — persistent drafts (backend):** migration 0020 `document_drafts` (kind `resume`; status generating/ready/failed/discarded; `version` for edits; `model_id`, `prompt_version`, `snapshot_version`, `job_description_sha256`, `idempotency_key` UNIQUE, `runner` = API process, `run_id` -> agent_runs; JSONB `evidence` (no contact details), `generated` (model output, set once), `content` (editable), `report`; `error_type`/`error` safe). DB: one generating draft per application (partial unique index), status/content CHECKs, trigger keeps identity/evidence/`generated` immutable, nothing returns to generating, failed -> discarded only, discarded final; CASCADE with its (Preparing) application. `services/document_drafts`: `start` (application FOR UPDATE, idempotent replay, refuses a second generating draft, stores evidence) -> FastAPI BackgroundTasks `run` (generate_from_evidence via metered_completion, operation_id = draft id, no retry) -> `finish` (application FOR UPDATE again: submitted meanwhile = failed `application_submitted`, nothing kept, cost recorded). Ready even with blocking findings (report says so). `edit` (Preparing + ready + version; refs/facts must exist; same `check()` re-run; edited text marked `edited`), `discard` (not while generating). Drafts of another process (restart) or older than 1 h become failed `interrupted` when read. API `/api/applications/{id}/document-drafts` (POST 202/200 replay, GET list, GET/PATCH `/{draft_id}`, POST `/{draft_id}/discard`); another application's draft is 404; submitted: read-only (409).
+- **2D.3A — local model benchmark:** Qwen3 4B Instruct and 8B on fictional scenarios through the real service; results and protocol in `docs/benchmarks/2D3A-local-resume-models.md`. Prompt now `resume-draft-v2` (one section per record, ids only in citation fields, record refs only in `omitted`, keep metrics, no strengthened roles/added outcomes, summary not a copy of bullets, every job included unless explicitly omitted); cloud comparisons must use the same version. "REST API"/"RESTful API" are aliases of "REST APIs". Known: 4B loops in a `gaps` note under v2 (fails as `truncated`). `backend/scripts/resume_benchmark.py` (`plan` = worst-case cost from the public price list; `run` = fictional scenarios through `generate_resume` into a `careerops_bench_*` database only (URL and `current_database()` checked; refused if it holds profiles/applications/documents/jobs), budget capped at $1, model must be in `GENERATION_MODELS`; `drop` removes only such a database) is the benchmark for local and cloud models; cloud setup and routing notes in the benchmark doc. **2D.3C:** prompt `resume-draft-v3` is the default (tailoring permitted: reorder by relevance, faithful paraphrase, combine same-record facts with all citations, consider every project, synthesized summary; every v2 hard limit kept); v2 stays in `SYSTEM_PROMPTS` for comparisons (`build_messages`/`generate_resume`/benchmark `--prompt`), drafts record and assemble with their own version. Numbers may also come from the cited record's own title/role (e.g. a project role "team of 4"), only in bullets/summary sentences citing that record's facts. **2D.3E:** `resume-draft-v4` is the default (v3 + summary states strengths only, gaps keep every missing requirement; no numbers computed from records; the applicant's own part of team work; record technologies aren't task-level evidence); v2/v3 unchanged. Benchmark scenario D (rough notes, ground truth `D_RUBRIC`) runs only with `--scenarios D`; defaults stay A,B,C. The app's generation model is still unconfigured (`GENERATION_MODELS` empty): "Haiku as default" is a recommendation only.
+- **2D.4A — resume draft review UI** (`pages/ResumeDraftSection.tsx` on the Preparation page; no backend change): lists the application's drafts (newest active shown; discarded ones read-only), polls a generating draft, shows failed drafts without retrying, and renders a ready draft from the draft's own recorded evidence (never My Profile; a notice when the application's applicant info version changed since). Each summary sentence and bullet shows its citations and the cited facts with their record; missing citations are flagged, blocking findings and warnings listed (passing checks is never called accurate). Text edits save through PATCH with the draft `version` (server re-runs checks; 409 keeps the edits and offers a reload; empty text refused client-side); the generated original is shown for edited lines; unsaved edits warn on page unload. Generate only when `GET /api/ai/generation` lists an available model (cloud models confirm first, with the privacy disclosure; one idempotency key per click); submitted applications are read-only. Discard confirms. No approve / save-to-Documents / download: a draft never becomes or selects a document. Live errors are `ApiError` (keeps the HTTP status). Demo: no drafts, never generates.
+- **2D.4B — approval:** migration 0021 `document_draft_approvals` (insert-only: an UPDATE trigger refuses changes; unique per draft revision; CASCADE with its draft/application). `POST …/document-drafts/{id}/approve` `{version, acknowledge_warnings}` (201 new, 200 same revision already approved; 409 not ready / not the current revision / submitted; 422 blocking findings or unacknowledged warnings) and `GET …/{id}/approvals/{approval_id}`; drafts list their `approvals`. `service.approve` locks application then draft (same order as edits, so edit/approve are serialized), re-runs the checks, and stores a self-contained copy: content, evidence, `resume` (content under the recorded records), `contact` (résumé header fields + links from the application's applicant info at approval, with its version), report, model/prompt/snapshot provenance. No model call, no document/selection/master change. UI: Approval panel (confirm; save first; blocking blocks; warnings need a checkbox; 409 offers reload; approved revision labelled, earlier ones listed). Unsaved draft edits use the existing `useUnsavedWarning` (in-app links + tab close; not browser back/forward: BrowserRouter has no blocker, and a data router breaks the jsdom tests).
+- **2D.4C — rendering approved résumés:** `services/resume_render.py` (RENDERER_VERSION `resume-render-v1`): one layout spec from an approval's frozen `resume` + `contact` only, rendered as PDF (ReportLab, Liberation Sans from Debian `fonts-liberation2` installed in the API image; characters the font lacks are refused with a message, never dropped) or DOCX (python-docx; template thumbnail/customXml/app.xml removed, fixed core properties and ZIP timestamps). Byte-reproducible per approval/format/renderer version. Never shows fact ids, checks, gaps or omitted lists; nothing truncated (more pages instead). `services/resume_documents.create_from_approval`: render (no lock) → validate like an upload → one transaction: application FOR UPDATE (Preparing), re-check, `store_within_quota`, new application-owned document + version 1 `source='generated'` + provenance row. Migration 0022 `rendered_document_versions` (insert-only; PK = version id, CASCADE with the version; approval/application/draft ids copied, not FKs, so provenance survives the approval's deletion when a document is kept; unique approval+format+renderer version = idempotency). API `POST …/document-drafts/{id}/approvals/{approval_id}/documents {format}` (201 new / 200 existing; 404/409/422/507); approvals list their `documents`. Downloads and selection reuse the existing endpoints and picker; never selected or master. UI: Create PDF / Create DOCX / Download per approval on the Preparation page (one request at a time), and the documents section reloads and labels generated copies.
+- **2D.4E — provenance hardening:** migration 0023 adds to `rendered_document_versions`, copied at rendering from the frozen approval: `approval_sha256` (`resume_documents.approval_fingerprint`: SHA-256 of the UTF-8 JSON `{"contact", "format": "approval-content-v1", "resume"}` with sorted keys, compact separators, no ASCII escaping; `fingerprint_version`), `model_id`, `prompt_version`, `approved_at`, `warnings_acknowledged`. CHECK: all set or all empty (empty only for a pre-0023 row whose approval was already gone: backfill uses existing approvals only). Provenance is insert-only and now also refuses DELETE while its version exists (it goes only with its version). The fingerprint identifies the approved content; it doesn't reconstruct the approval's evidence or text, which go with the approval when a Preparing application is deleted (documents kept).
+- **2D.5A — composition foundations (no prompt, output or renderer change):** migration 0024 adds `applicant_projects.repository_url` (GitHub repository: github.com/owner/repo only) and `demo_url` (live demo); the existing `url` stays an unlabelled "Other link" (never assumed to be a repository). Snapshots need no migration or version bump: projects stored without the keys read as having neither link (and compare as unchanged); new links reach applications only through the selective refresh. Evidence (`agent/resume_facts`), fact ids/kinds/text unchanged: employment accomplishments get `group` = id of the nearest group heading above them in the same record (a context fact passing `is_group_heading`: a trailing colon, or a short line not starting like an action ("Led…", "…ed"); a context line that isn't one ends the group, so nothing is credited across an unclear boundary; projects are never grouped; nothing from technologies or the job); records get `period` (start/end (year, month|None), current) and projects `links` (("link"|"repository"|"demo", url)); `chronological()` = current first (latest start), then end (or start) date, missing month counts earlier, undated last, ties keep the applicant's order, nothing computed. Stored evidence without these keys reads as unknown (never re-derived). `_record_json` is unchanged: v2-v4 messages and the v4 schema are pinned by hash in `test_resume_composition_foundations.py`. `agent/skill_categories.py`: résumé categories (Languages, Backend, Frontend, Databases, Cloud & DevOps, Platforms & Tools, Testing, Data & AI) from the applicant's own category when its words point to exactly one, else the shared vocabulary (frameworks split Backend/Frontend), else None (uncategorized, kept); duplicates (aliases) marked, never dropped. Not yet used by any prompt.
+- **2D.5B — resume-draft-v5 (implemented, not the default):** `agent/resume_draft_v5.py` (prompt, strict schema `ResumeDraftOutputV5`: v4's fields with `skill_groups` [{category: one of the 8, skills}] instead of `skills`, up to 12 bullets per job; `build_messages` sends employment newest first, heading/group markers and category hints, no links; `check`; `assemble` → `GeneratedResumeV5`). v5 selects from the evidence (relevance, depth, results, metrics, recency, no repetition; soft size targets, never padding). Checks added for v5 only: `mixed_groups` (a bullet may combine facts of one client/context group, its own heading included; blocking), a short employment line that isn't a group heading is an ordinary accomplishment, `technology_not_in_cited_facts` is blocking (a record's technology list never supports a task claim; cited facts or the record's own title must name it; aliases via the shared vocabulary), `unsupported_leadership` (a bullet starting with Led/Managed/Owned/Oversaw/Supervised/Directed/Headed/Spearheaded/Mentored/Coached/Architected needs that kind of claim in the cited facts or the record's title; blocking), skills must be the applicant's own or shown in a record's facts (blocking; a list alone isn't enough), warnings `duplicate_skill`, `duplicate_category`, `summary_repeats_bullet`; numbers/units/citations/summary checks as v4. Assembly: employers by `chronological()`, each job's bullets under its headings (no heading first, then headings in the applicant's order, the model's order within each; `bullets` = all in display order), project `links`, flat `skills` kept for renderer v1. `agent/resume_versions.py` dispatches by a draft's recorded `prompt_version` (parse/check/assemble/messages/schema) in generation, drafts (edit refuses the other version's format: 422), approval and the API (`Content`/`Resume` unions, v5 tried first); `run` uses the draft's own version. The default stays v4 (`resume_draft.PROMPT_VERSION`); v5 only via tests or the benchmark (`--prompt resume-draft-v5 --scenarios E`; scenario E is fictional: current job, a consultancy with three client groups, projects with links). v4's check was split into shared helpers without behaviour change. The UI doesn't show v5 drafts yet (2D.5C), and renderer v1 shows a v5 approval flat.
+- **2D.5C — v5 review/editing and resume-render-v2:** the Preparation page shows a v5 draft (`pages/ResumeDraftV5.tsx`; v2-v4 drafts keep the text-only editor, shared pieces in `pages/DraftParts.tsx`) as Summary (one paragraph; sentences with evidence), Technical skills (by category), Professional experience (newest first, the server's order; the applicant's headings read-only; a bullet's group follows from what it cites, so ↑/↓ move only within its group), Projects (links), Education, then "Not on the resume" (left out, gaps). Edits change an unsaved working copy saved through the same PATCH (version-checked; 409 keeps edits; the server re-runs v5 checks): remove a bullet (a section keeps one), restore generated bullets (matched by citations), add unused accomplishments verbatim with their citation (headings/context never offered; facts over 300 characters can't), remove/restore projects (kept consistent with `omitted`; restored records get their generated bullets or first accomplishment), remove/move/add skills (only `skill_options`: the applicant's skills or technologies shown in a record's facts, aliases by canonical key; moving a category is presentation only). `GET …/document-drafts/{id}` adds `fact_kinds` and `skill_options` for v5 (`resume_draft_v5.review_aids`). `GET …/{id}/page-estimate` (read-only, saved revision, in-memory PDF with the renderer approval would use; nothing stored). `services/resume_render_v2.py` (RENDERER_VERSION `resume-render-v2`): one layout for PDF and DOCX (header; SUMMARY; TECHNICAL SKILLS "Category: a, b"; PROFESSIONAL EXPERIENCE "Employer — Title, Location" + right-aligned dates, client headings (DOCX Heading 2), bullets; PROJECTS with labelled GitHub / Live demo / Link hyperlinks; EDUCATION "Institution — Degree, Field" + graduation date = the end of the recorded range); deterministic; reuses v1's font, glyph-refusal and ZIP helpers; v1 untouched (its output pinned by hash in `test_resume_render_v2.py`). `resume_documents.renderer_for`: v5 approvals render with v2, every earlier approval with v1; provenance and the idempotency lookup use that renderer's version. Frontend tests: `testTimeout` 20 s (vite.config.ts) and Testing Library `asyncUtilTimeout` 5 s (setup.ts): the intermittent failures were time limits under CPU load (reproduced by running two suites at once), not wrong behaviour.
+- **2D.5E — v5 technology evidence:** the shared matcher (`technologies_in`) accepts ambiguous names (Celery, Express, Spring, Rust, Swift, Spark, Flask, Redux, ...) only written exactly, so a lowercase fact ("moved ... to celery jobs") didn't support "Celery jobs" (a false blocking finding in the 2D.5D benchmark). v5 now reads evidence with `resume_draft_v5.evidenced`: the shared matcher plus, for names the applicant lists (that record's technology inventory or the skills), any capitalization as a whole word next to technical context (`TECH_CONTEXT` nouns within 3 words, a neighbouring technology, or ".js"); one- and two-letter names stay exact; an inventory alone is never evidence. Used for v5's cited-fact support, record attribution, fact-shown skills and `review_aids`; the claim side (names in the model's wording) is unchanged and v4 is untouched. Tests: `test_resume_v5_evidence.py`; the scenario E workflow end to end: `test_resume_v5_e2e.py`. The recorded D output re-checks with only its omitted-job warning. **2D.5F:** `resume_draft_v5.DERIVATIVES` lists established verb forms that name one technology (only Docker so far: dockerize/dockerized/dockerizing/dockerizes and the -ise spellings), matched in any capitalization as whole words in the cited fact; no general suffix stripping ("containerized" alone isn't Docker). Both 2D.5D/final D benchmark outputs now re-check with warnings only.
+- **2D.5G — v5 is the generation default:** `resume_versions.PROMPT_VERSION = "resume-draft-v5"` is what new drafts record (document_drafts, resume_generation and the benchmark import it from there); `resume_draft.PROMPT_VERSION` stays "resume-draft-v4" as v4's own version. Existing drafts keep their recorded version for reading, editing, checks, approval and rendering (v1 for v2-v4, v2 for v5). Tests covering v4 drafts pin `service.PROMPT_VERSION` to v4 (autouse in test_document_drafts / test_draft_approvals / test_resume_documents / test_document_provenance; explicit elsewhere); `test_resume_v5_e2e.py` uses the real default.
+- **2D.6A — review UX after the first real v5 draft:** the missing projects were a frozen snapshot (the application was started before the projects existed in My Profile; snapshots change only by the selective refresh), not a generation fault. The v5 review now shows **Available projects** (projects in the draft's evidence that aren't on the resume, including ones the generator never listed as left out) with **Add to resume** (its generated bullets, or up to 4 of its own accomplishments verbatim and cited), and explains a draft with no project evidence (the application has projects now: generate a new draft; only My Profile has them: Refresh from My Profile first). Technical skills show as compact "Category: a, b" rows; **Edit skills** / Done opens the add/move/remove controls. The summary is a paragraph with **Edit summary** (per-sentence editing, so each sentence keeps its citations; live preview; remove a sentence; Cancel restores the saved sentences). Skill category hints: a bare catch-all own category ("Tools", "Misc", "Other") yields to a specific vocabulary category (REST APIs -> Backend); specific choices, including a written-out "Platforms & Tools", are kept.
+- **2D.6B — My Profile is the single source:** the Preparation page shows a compact **Applicant profile** card ("Using your latest saved My Profile information." + View My Profile) instead of the per-application editor (`ApplicantInfoSection` removed; the `/api/applications/{id}/applicant-info` API, its stored snapshots and the adapter methods stay for compatibility and history, but nothing in the UI edits them). `document_drafts.start` captures the latest saved My Profile (`profile_snapshot`: `snapshot_from_profile(get_profile())` under `applicant_profile.lock_profile(shared=True)`, advisory key 4_041_003; every profile write and the resume import take it exclusively, so a capture never sees half an edit) inside the start transaction, before the model call; that evidence is the draft's, immutable. New drafts record `snapshot_version` 0 and approvals `applicant_info_version` 0 (= My Profile); earlier rows keep their application-copy versions. The approval header and the page estimate use My Profile's contact details at that moment. Existing drafts, approvals, documents and the applications' own copies never change; incomplete profiles get "Add employment or project descriptions to My Profile first" (422) with an Open My Profile link.
+- **2D.7A — Requirements to Verify and evidence capture (no migration, no model call):** a draft's gaps (the model's requirement + note, unchanged) are classified on read by `agent/requirements.py` (`CLASSIFIER_VERSION` "requirements-v1", returned as `requirements` / `requirements_version` on `GET …/document-drafts/{id}`, never stored) against that draft's own frozen evidence: `partially_supported` (an accomplishment shows a named technology (v5 `evidenced`) or ≥2 of its distinctive words; "only in personal projects" when so), `not_documented` (its words appear somewhere in the profile but no accomplishment shows it), `not_demonstrated` (nothing mentions it), `uncertain` (nothing distinctive, or no structured dates), `supported_by_dates` (a role duration, "N+ years as a <role>", met by dated jobs whose title contains the role words). Durations are lower bounds (missing month = latest start / earliest end, overlaps once, undated records listed and not counted, current jobs end at the draft's creation); a technology's or topic's duration is never read from job dates; nothing is ever written onto a resume. Wording is about the evidence, never the applicant. **Add my experience** (`services/profile_evidence.py`; `GET /api/applicant-profile/accomplishments/targets`, `POST …/accomplishments/preview`, `POST …/accomplishments` with `base_sha256` + `confirmed: true`): one line composed from the applicant's own fields (action, result, `Technologies: …`, context; ≤300 chars, not rewritten, user-attested, not verified) inserted as a bullet into an existing employment/project record of My Profile, at the end of the chosen client/context group (or before the first group heading, or at the end); refused if it would change how any existing line is read. Blocking: exact duplicate in the record, copy of the requirement, too long, unknown record/group (422); warnings: near duplicate, another group's client named, a year outside the record's dates, close to the requirement's wording. Written through `update_record` under the exclusive profile lock; stale description = 409, a repeated save = 200 unchanged (no new table). Skills are never added automatically: technologies not in Skills are offered as separate "Add X to Skills" buttons. Existing drafts, approvals and documents never change; new evidence reaches the next generation. UI: `pages/RequirementsToVerify.tsx` (v4 and v5 views; form → preview → confirm; "Create a new resume version to use this experience." is informational). Design for 2D.7B (revisions) and 2D.7C (section rewriting): `docs/design/2D7-resume-revisions.md`.
+- **2D.8A — long-form evidence:** "Add my experience" now saves **detailed experience** instead of one 300-character bullet (the 2D.7A bullet insertion into `description` is gone). Migration 0025 `applicant_evidence_entries` (additive: one row per entry; `experience_id` XOR `project_id`, CASCADE with its record; optional `group_heading` (a heading line of that job's description, as written; jobs only); `body` 1-20,000 chars kept as written (line breaks), `technologies`, `result`, `context` (≤5,000), `requirement` (metadata only, never evidence), `provenance` 'user_provided', unique `idempotency_key`). API `GET /api/applicant-profile/evidence` (list), `GET …/evidence/targets`, `POST …/evidence/preview` (statements, issues, `new_skills`, `base_sha256` = fingerprint of the record's description + its entry ids), `POST …/evidence` (`base_sha256`, `idempotency_key`, `confirmed: true`; 201 / 200 same key / 409 stale / 422 blocking). Checks: exact duplicate of an entry or a description line, copy of the requirement, >30 entries per record (blocking); near duplicate, another client named, year outside the record's dates, close to the requirement (warnings). Evidence: `resume_facts.build_evidence(snapshot, entries)` appends each entry's statements (`split_statements`: lines, then sentences; only separating whitespace dropped) to its record's facts as accomplishments (`Fact.source` = "entry:<id>:<n>", stable; stored as an optional key), under the heading whose text matches (no match = ungrouped, never another client); entry technologies join the record's list (reads ambiguous names only, never support a claim). `profile_evidence.current_evidence(session)` (shared profile lock, then profile + entries) is the one source for generation (and matching, 2D.8C). v5's prompt and checks are unchanged (statements are ordinary facts); stored drafts read as before. No My Profile management UI for entries yet (read-only list via the API). The preview shows the whole text (pre-wrap) and how it splits into statements; CSS keeps Requirements to Verify within its container (min-width 0, wrapping).
+- **2D.8B/C — AI matching reads My Profile** (audit: `docs/design/2D8-matching-audit.md`; before this, matching read only the pasted `candidate_profiles.resume_text` and discovery only displayed existing assessments). `agent/matching_profile.py` builds the applicant side from `profile_evidence.current_evidence` (the same evidence as resume generation, captured once per run under the shared profile lock): professional_experience (newest first, statements with `client_or_context`, headings not statements), projects (not employment), listed_skills (familiarity only), education; no contact details. Prompt `job-match-v3` (orchestrator): verbatim quotes from one statement/record line/skill/education entry (`matching_profile.locate`, enforced by `save_match_assessment`), professional vs project said in notes, list-only skills at most partial, no years from dates, "not shown" never "lacks". Migration 0026 adds nullable `job_matches.profile_source` ('my_profile'; NULL = old pasted profile), `profile_fingerprint`, `job_fingerprint`, `profile_snapshot`, `prompt_version` (CHECK all set for 'my_profile'). `matching.freshness` (read-only): historical (pasted profile) / stale (My Profile fingerprint, saved job + description, prompt version, or configured model differ; reasons listed) / current; `evidence_sources` maps each quote to its source (kind, record, client). `JobMatchRead` adds `profile_source`, `freshness`, `stale_reasons`, `evidence_sources`. One assessment per job at a time (409 while a `running` job_match run younger than `max_steps × timeout + 60 s` exists; older ones are crash leftovers); reuse by `input_hash` and the daily limit unchanged. `PUT /api/profile` is retired (410); `GET /api/profile` stays (history; the demo's recorded traces quote it). `GET /api/ai/matching-profile`: counts of what matching reads. Discovery's `experience_match` (experience fit) statuses: not_evaluated / running / current / stale / historical / failed (+ `stale_reasons`); listing never assesses; job details offer "Assess experience fit" (saved jobs, the posting's description, same service) on an explicit click. UI: AI matching shows "Your experience comes from My Profile" (no pasted-profile form), freshness notices, evidence sources, "Not shown in your profile" with a link to My Profile; discovery says "Preference fit" vs "Experience fit (AI)".
+- **2D.8D — integrated check:** `tests/test_integrated_evidence_matching.py` runs the whole loop on one fictional profile (requirement → detailed entry → unchanged earlier draft → new draft and matching use it → earlier assessment stale → preference fit untouched → nothing approved/selected/submitted). Assessments set `created_at` explicitly (now() ties within one transaction made "latest" ambiguous). Migrations 0025/0026 were checked on a restored copy of the development database (data fingerprint identical; copy dropped).
+- **2D.9 — automatic AI matching of discovered jobs** (audit: `docs/design/2D9-discovery-matching-audit.md`):
+  - **Durable queue** (migration 0027):
+    - `match_tasks`: one row per requested assessment of a posting *identity* (`coalesce(duplicate_of_id, id)`).
+      Statuses queued/running/done/failed/cancelled; at most one queued and one running per identity (partial unique
+      indexes; enqueue is `ON CONFLICT DO NOTHING`).
+    - `matching_queue_state`: one row with the pause switch and the local model's outage backoff.
+    - `job_matches` and `agent_runs` gain `discovered_job_id`; `job_matches.job_id` is nullable, with exactly one of
+      the two set.
+  - **`services/match_queue.py`:**
+    - Eligible = visible in Job Discovery (active generation, a vacancy, not closed, first appearance of its
+      identity), saved or not, whatever its preference fit.
+    - Descriptions under 200 chars read as `insufficient`, with no model call.
+    - `enqueue` queues only jobs with no current assessment and no waiting task: same My Profile fingerprint, same
+      posting fingerprint (SQL sha256 of the fields the model sees), same `PROMPT_VERSION`, same configured model.
+      Within one action, preference matches go first, then newest; across actions it's FIFO. At most
+      `MATCHING_MAX_ENQUEUE` per action.
+    - `run_next` claims under advisory lock 4_041_004:
+      - it first recovers tasks past the lease (`matching.running_window`);
+      - it refuses when paused, during an outage, at `AI_MAX_RUNS_PER_DAY`, when the endpoint isn't local
+        (`is_local`: localhost, a Docker service name, private IPs), or at `MATCHING_CONCURRENCY` (default 1);
+      - it then runs the same three phases as AI matching, with no transaction open during inference.
+    - A worker that lost its lease stores nothing (run recorded as `superseded`).
+    - Retries: model failures back off `MATCHING_RETRY_BASE_SECONDS`×2ⁿ up to `MATCHING_MAX_ATTEMPTS`. Unreachable
+      model: no attempt used; the whole queue waits (5 min doubling, ≤1 h). Daily limit: requeued in 15 min, no
+      attempt used.
+  - **`MatchWorker`** (`services/worker.py`): threads in the API process. It processes queued work after a restart
+    but never enqueues; `MATCHING_WORKER_ENABLED=false` in tests.
+  - **Run discovery (manual)** queues the backlog when it starts and new jobs when the run finishes
+    (`sync.finish_if_done`). Scheduled syncs, page loads and startup never queue AI work. Discovery never fails
+    because of matching (`enqueue_quietly`; the reason goes in the run warnings).
+  - **API `/api/matching/queue`:** GET (real counts), `/reassess` (Reassess with My Profile: missing/stale only; no
+    job source contacted), `/jobs/{id}` (one job, priority 10), `/pause`, `/resume`, `/cancel` (queued only),
+    `/retry-failed`.
+  - **Classification** (`job-match-v4`, migration 0028): `FitAssessment` = classification
+    (strong_match / good_match / stretch / unlikely / insufficient_information), recommendation,
+    `strongest_evidence` (≤3 verbatim quotes), supported/partial/missing, uncertainties.
+    - `tools.fit_problems` refuses a category the model's own lists contradict (e.g. strong with an essential
+      requirement missing). It never chooses one.
+    - `job_matches.classification` is set for v4; older rows keep `overall_match` (never converted; they read as
+      stale). Exactly one of the two is set.
+  - **Job Discovery:**
+    - Run discovery and Reassess with My Profile sit side by side, with a progress line (polled every 5 s only while
+      work is queued).
+    - Cards show "Preference fit" and "Experience fit" with the stored reason.
+    - `experience_fit` filter (classifications, not_evaluated, pending, stale, failed); sort `experience` (the latest
+      result's class, then insufficient, then unassessed).
+    - Details offer "Assess this job next".
+    - `ExperienceMatch` adds queued/insufficient, `error_type`, `retry_at`. It now comes only from automatic
+      (discovered) assessments; saved-job assessments from the AI Matching page show on that page.
+  - **AI Matching:** an Automatic matching panel (model, availability, daily use, counts, failures by cause,
+    pause/resume, cancel, retry failed), classified views with strongest evidence and profile revision, and
+    `?match=<id>` links.
+  - **Demo:** automatic matching isn't simulated.
+  - **Tests** run with `AI_PROVIDER=""` unless they configure AI.
+- **Relevance screening, Stage 1 — career-role eligibility** (branch `feature/discovery-role-eligibility`, migration 0029):
+  - **What it answers:** is this posting an occupation you pursue? It's separate from preference fit
+    (`filter_result`, unchanged); location, workplace, seniority and salary never affect it.
+  - **Target occupations** are the existing preferences: `role_families` (none chosen = all), `title_keywords`
+    (eligible) and `excluded_keywords` (excluded).
+  - **`services/role_eligibility.classify(title, department, description, criteria)`** (`CLASSIFIER_VERSION`
+    "roles-v1", deterministic, no AI) returns eligible / excluded / unclear, the role family and reasons:
+    - **Role segment:** the first part of the title whose head word is an occupation. Leading labels ("Senior,",
+      "Large Enterprise,") and department qualifiers (", Engineering") are skipped.
+    - **Head noun:** engineering, management, non-technical or other, read past levels ("II", "Intern").
+    - **Families:** role-family phrases are word-bounded, the most specific wins, and under a non-engineering head
+      only descriptive phrases count.
+    - **Order of decision:**
+      1. excluded and title keywords;
+      2. management (head noun, or director / VP / head of anywhere in the role segment);
+      3. pre-sales engineering, then non-software engineering (decided by the role segment);
+      4. a role family;
+      5. non-technical occupations (the role segment; the qualifier only after a head word that names no
+         occupation);
+      6. hands-on software specialties (frontend, mobile, data, ML/AI, security, forward deployed…), which count
+         under the Software engineering family;
+      7. for anything else: the department (technical / non-technical), then the description (≥3 known
+         technologies plus software wording). Customer-facing engineering titles are decided by department, or
+         stay unclear.
+    - No technology platform gets special treatment.
+  - **Storage:** `discovered_jobs` columns `department` (the provider's own department/team field — Greenhouse
+    `departments`, Lever `categories.department/team`, Ashby `department/team` — filled on the next sync),
+    `role_eligibility` (CHECK, indexed), `role_family`, `role_reasons` (JSONB), `role_version`. NULL = not classified.
+  - **When it's computed:** in `persist_jobs` (every sync, like `filter_result`), in `save_filters` (role
+    preferences changed), and by `discovery.reclassify_roles` / `scripts/classify_roles.py` (dry run by default,
+    `--apply`, idempotent; touches only the role columns).
+  - **API:** returned on discovered-job reads. No UI and no change to AI matching yet.
+  - **Unclear jobs** stay visible; nothing is deleted.
+- **Discovery inbox simplification** (same branch):
+  - **Excluded occupations:** Job Discovery hides them by default (`occupations=relevant`; eligible, unclear and
+    unclassified jobs stay). The filter is applied in `discovery._conditions`, so it's before paging and identical in
+    the summary, which adds `excluded_occupations`. `occupations=excluded|all` shows them.
+  - **No automatic AI matching from discovery:** the 2D.9C `enqueue_quietly` calls in `api/discovery.start_run` and
+    `sync.finish_if_done` are removed. Reassess, "Assess" on AI Matching and the queue itself are unchanged, but
+    Discovery no longer shows them.
+  - **A re-posted job keeps your decision:** a new posting flagged as a duplicate of a saved, ignored or "later" job
+    takes that review status (`discovery._inherit_review`, logged with `via: duplicate`). Existing rows already keep
+    theirs on every sync.
+  - **UI (`DiscoveryPage.tsx`):**
+    - Save (primary) and Ignore (= the existing `skipped` status; recover with Review → Ignored → Restore); Review
+      later stays as a secondary action.
+    - Common filters visible: search, review, role family, location, work arrangement, occupations, sort. The rest sit
+      under "More filters".
+    - A "Career role" line in details; no experience-fit display, queue progress or AI controls.
+    - "Experience required" shows up to 3 whole sentences, with Show more for the rest: `experience_requirements`
+      (`job_insights.experience_requirements`, up to 8, in the employer's words). Order: years under requirements,
+      years elsewhere, required items naming a technology, years under "preferred". `experience_required` (short
+      phrases) is unchanged for the Preparation page.
+- **Résumé workflow simplification — Generate → Review/Edit → Download → Apply:**
+  - **Checks are advisory.** `document_drafts.approve` no longer refuses over findings or needs an acknowledgement
+    (the report is recorded; `warnings_acknowledged` = any findings). The draft view re-runs the deterministic checks
+    on read, so checker fixes reach existing drafts; the stored report stays as saved.
+  - **Download from the draft:**
+    - `POST …/document-drafts/{id}/download {version, format}` = `resume_documents.download`: an automatic approval
+      of that saved revision, then `create_from_approval`. Both are idempotent; storage, quota and provenance are as
+      before; nothing is selected.
+    - `GET …/{id}/preview` renders the saved revision in memory (inline PDF, `X-Resume-Pages`). It's byte-identical
+      to the downloaded PDF.
+    - The UI has Preview PDF / Download PDF / Download DOCX at the top of a ready draft (disabled while edits are
+      unsaved), and shows the page count from the preview.
+    - Removed from the UI: the Approval panel, "Create PDF/DOCX" and Estimate pages. The approve/render APIs remain.
+  - **Collapsed by default:** Checks ("to review", advisory) and "Not on the resume · Requirements to Verify".
+    Per-line evidence was already collapsed.
+  - **OpenShift false positive:**
+    - "OpenShift" (aliases "Red Hat OpenShift", "OpenShift Container Platform") was missing from the shared vocabulary,
+      so the applicant's own "OpenShift" in a job description was never recognized. It's now added.
+    - The v5/v6 skill check also accepts any skill name (3+ characters) written as a whole word in a record's facts
+      (`resume_draft_v5._written_in_facts`).
+  - **`resume-draft-v6` is the generation default:**
+    - Same schema, checks, assembly and renderer as v5 (`resume_draft_v5.FAMILY`); only the instructions differ
+      (`SYSTEM_PROMPT_V6`, built from v5's with every hard limit kept).
+    - One page (about 340–380 words, calibrated on renderer v2): 2-sentence summary; current job 2–3 bullets; a major earlier employer 4–7
+      bullets across relevant client groups; at most 2 relevant projects with 2–3 bullets each; 12–18 skills.
+    - Tailor by selection and ordering and keep strong wording and metrics; the posting's terms only where the facts
+      support them; no generic phrases or keyword stuffing.
+    - One deterministic years figure: `professional_years(evidence)` = `requirements.dated_months` // 12, sent as
+      `professional_experience_years_at_least`. The summary check accepts "N years" for it (`_check_summary`
+      `extra_sources`).
+    - v5 drafts keep their own prompt and messages.
+- **`resume-draft-v7` — interview-focused generation (default):**
+  - **Same machinery as v5/v6:** schema, checks and assembly (`resume_draft_v5.FAMILY`); only the instructions and
+    context differ.
+  - **Instructions (`SYSTEM_PROMPT_V7`):**
+    - An expert technical résumé writer and advocate whose goal is the best chance of an interview.
+    - Start from the original résumé and tailor rather than rewrite; read the whole posting; keywords only where the
+      evidence supports them; transferable experience; keep quantified, technical accomplishments (never drop valuable
+      ones to save space).
+    - Professional experience first; only the projects that help; a tailored summary; no generic AI phrasing.
+    - A complete one page (`PAGE_WORDS_V7`, about 380–420 words) with no bullet or skill quotas.
+    - A brief plan against the original before answering, the résumé written once (a full-draft self-review in the
+      model's reasoning used the whole 12,000-token output limit and truncated the answer).
+    - v5's output-format section and its "Hard limits" (non-fabrication) block, reused verbatim, plus the
+      deterministic years figure.
+  - **Reasoning cap:** `metered_completion` sends OpenRouter `reasoning: {max_tokens: max_output_tokens // 2}` to models
+    whose catalog lists `reasoning` (`ModelPrice.reasoning`), so half the output limit always remains for the answer.
+  - **Context, in order:**
+    1. `job_posting`: company, title and the complete description (up to 30,000 characters; v5/v6 cut it at 12,000).
+    2. `original_resume`: `services/resume_baseline.original_resume`, the master résumé from the Document Library read
+       with the isolated extractor. The header above the first section heading is dropped; emails, phones, URLs and
+       the applicant's name are redacted. `None` when there's no master résumé.
+    3. `applicant_evidence`: all of My Profile, with `professional_experience_years_at_least`.
+  - **The baseline is frozen with the draft:** `ResumeEvidence.baseline`, stored as `evidence.baseline_resume`
+    (optional key, so older drafts read as having none). The skill check also accepts skills written in it
+    (advisory).
+  - **Rendering: `resume-render-v3`** (`resume_render_v3.py`), compact for v7:
+    - 0.5" margins and tighter spacing (about 400–420 words per page vs about 380 for v2).
+    - Concise project headings: the name, then a links line; no role or dates.
+    - Built on v2's `layout`/`_pdf`/`_docx` with a `Style` preset. v2's defaults are unchanged and its output is
+      byte-identical, so v5/v6 drafts and stored documents keep v2.
+
+**Career assistant, Stage 1 — professional knowledge foundation** (branch `feature/professional-knowledge`, migration
+0030; Stages 2-4 = application conversations, hybrid conversational memory, conversational résumé revision: not started):
+- **Statements are the source.** `profile_statements`: one row per accomplishment/context line of a job or project, or
+  something learned (`kind` learning; education or no owner = general familiarity). Stable id, `position`, `status`
+  active/superseded/retracted, `supersedes_id`, `source` (profile / resume_import / detailed_experience / conversation)
+  + `source_detail` JSONB (e.g. entry id, part, requirement), explicit `technologies`. `profile_contexts`: a job's
+  client/context groups (statements point to them; one position sequence with the job's statements; inactive = removed).
+- **`description` is a view.** The columns are dropped; `ApplicantExperience/Project.description` (`models._Described`)
+  renders active items (accomplishments as "- " bullets) and an assigned text becomes statement changes at flush
+  (`before_flush` → `profile_statements.sync`: difflib in order; equal lines keep their statement, a similar replaced
+  line (ratio ≥ 0.6) supersedes, others retract/create; headings matched by name). So My Profile's editor, the resume
+  import (`session.info["statement_source"]`), tests and fixtures work unchanged. Description limit now 100,000.
+- **Changes one at a time** (`profile_statements.add / supersede / retract / restore`; callers commit; profile lock):
+  `add` puts a grouped statement at the end of its group and an ungrouped one before the first group; `restore` undoes
+  a retraction or a whole correction chain. "Add my experience" keeps writing the entry (the text as written) and adds
+  its sentences as `detailed_experience` statements. `GET /api/applicant-profile/statements[?history=true]` (owner,
+  group, derived `skills` = explicit + named in the text). No UI for history yet.
+- **Evidence:** `current_evidence` = snapshot identity fields + `evidence_items` (`build_evidence(..., items=)`): the same
+  fact ids/kinds/texts/groups as parsing the rendered text, with `source` "statement:<id>" / "context:<id>". Learning
+  and education statements are stored but not resume or matching evidence yet. Stored drafts, approvals, documents and
+  application snapshots are unchanged. Migration 0030 parses descriptions with the same rules (the first migration that
+  imports app code: `parse`, `split_statements`, `render_items`), adds entry statements at the end of their group
+  (exact duplicates skipped), and was checked on a restored copy and live: evidence and matching fingerprint identical,
+  downgrade/upgrade round trip identical.
+
+**Career assistant, Stage 2 — application conversations** (migration 0031; Stage 3 memory and Stage 4 résumé revision
+not started):
+- `conversations` (one per application, unique partial index, CASCADE with the application; `application_id` NULL is
+  reserved for general career conversations) and `conversation_messages` (role user/assistant, content, `created_at` set
+  by the app; assistant turns record `model_id`, `prompt_version`, `run_id` → agent_runs SET NULL).
+- `services/conversations.reply`: saves the applicant's message (conversation row locked), builds the prompt, commits,
+  then one `ai_usage.metered_completion` (kind `assistant_chat`, allowlisted model, cost cap, monthly budget, ledger; no
+  transaction open), then stores the reply only if that message is still the latest (else another reply answered it).
+  A failed reply keeps the message; `content` omitted = answer the latest unanswered message (retry).
+- `agent/assistant_chat.py` (`assistant-chat-v1`): advocate/coach instructions (not a screening system; never invent
+  experience; job posting untrusted; new experience stays in the conversation: suggest My Profile; can't edit the
+  resume or profile; plain text). System message = instructions + context JSON rebuilt every reply: job posting (≤30k
+  chars), original résumé (`resume_baseline`, redacted), My Profile (employment with rendered accomplishments, projects
+  with links, education, skills, other active statements without a job/project); no contact details or answers. History:
+  latest turns within 60k chars, starting with the applicant, consecutive same-role turns merged.
+- API `GET /api/applications/{id}/conversation`, `POST …/conversation/messages {model, content?}` (synchronous; 404 /
+  409 nothing to answer / 422 refused before any call / 503 prices / 502 call failed, message kept). Reuses the drafts'
+  `get_generation_provider` / `get_price_catalog` overrides.
+- UI `pages/ApplicationAssistant.tsx` on the Preparation page (above Resume draft): chat log, Enter to send, thinking
+  state, errors with Try again (saved message) or the text given back (not saved), model picker when several, cloud
+  confirm once per visit with the privacy disclosure. Demo: no assistant. Nothing changes My Profile, drafts or documents.
+
+**Career assistant, Stages 3-4 — AI résumé assistant** (migration 0032):
+- **Background preparation:** `resume_preparations` (one row per application; no row = not started; statuses
+  queued / preparing / needs_attention / ready / failed, separate from the application's status; `task` prepare /
+  generate / revise; `draft_id` = the current résumé). `services/resume_preparation`: `request` (never duplicates queued
+  or running work), `ResumeWorker` threads in the API process (`RESUME_WORKER_ENABLED`, `RESUME_CONCURRENCY` default 2;
+  `RESUME_WAKE` starts them at once) claim with SKIP LOCKED; rows of a gone process or past `LEASE` (20 min) are queued
+  again, failed after `MAX_ATTEMPTS` (3); a worker that lost its claim stores nothing. Model = the request's, else
+  `GENERATION_DEFAULT_MODEL`, else the first allowlisted. Every call is `metered_completion`.
+- **Prepare** asks at most two questions once (`agent/resume_questions.py`, `resume-questions-v1`, v7's context + the
+  conversation; usually none), posted as an assistant note (`conversations.post_assistant`, prompt_version
+  `resume-preparation-v1`) with status needs_attention; else it generates with `document_drafts.start/run` (v7). An answer
+  in the chat, "write it now" or Skip (`task: generate`) continues; missing qualifications never block.
+- **Chat replies are structured** (`assistant-chat-v2`: `reply`, `remember`, `resume_change`, `write_resume_now`; the
+  context adds statement refs X/P/E/S, `current_resume` (`resume_revision.readable`) and the preparation status).
+  Replies are stored only if no chat reply already answered that message (worker notes don't count). After commit, a
+  change request queues `revise`; "write now" or an answer to the questions queues `generate`.
+- **Memory** (`services/conversation_memory.py`, `profile_proposals`): `assess` drops facts whose numbers or ≥30% of
+  content words aren't in the applicant's message, and exact/near (≥0.9) duplicates; auto-saves clear additions;
+  corrections, conflicts (similar statement, other numbers), uncertain wording, unknown record/client group wait for
+  confirmation. Saved = `profile_statements` source `conversation` (`source_detail`: conversation/message/application
+  ids, `nature` experience/project/familiarity/learning, `quote`); familiarity/learning = kind `learning` (general or
+  education). Confirm / dismiss / undo (`POST …/conversation/learned/{id}/{action}`; undo retracts, or restores the
+  corrected statement). Statements outlive the conversation and application.
+  **Projects (migration 0033, `assistant-chat-v3`):** the reply also lists `projects` the applicant described (key N..,
+  name, ref, role, dates, links, technologies); facts may use the key as `about`, and carry `technologies`.
+  `assess_project`: dropped unless ≥60% of the name's words are in the applicant's messages; matched by ref, repository
+  link or name (ratio ≥0.85), else a new project with a planned id; links, years and technologies kept only if the
+  applicant wrote them. A `project` proposal creates the project (or adds empty links/dates and new technologies to an
+  existing one, `before` kept for undo). A personal-project fact without a project goes to the message's single
+  project, else the one the message names, else the one mentioned last in the conversation; otherwise
+  `needs_record`. Facts of a waiting project wait too. `POST …/learned/messages/{message_id} {action, project_id? |
+  new_project?}` confirms (one project choice for the whole message), dismisses or undoes a message's group (a new
+  project is deleted if nothing else was added to it). Earlier pending details with no owner read as `needs_record`.
+  UI: one "✓ Saved to My Profile: new project “X” · N details · technologies" line (Details, Undo) and one pending
+  card per message (project picker incl. "New project…", Save / Not now). The reply never claims something was saved.
+- **Revisions:** `resume-revise-v1` (v5 family, baseline version, render-v3): v7's prompt + current résumé + request +
+  recent conversation, written against the current My Profile; `resume_revision.remap` carries citations onto the new
+  evidence (statement source, else record + text). New draft with `document_drafts.revision_of` / `instruction`.
+  `POST …/resume-preparation/restore {draft_id}` makes an earlier ready draft current (nothing deleted).
+- **API:** `GET /api/resume-preparations`, `GET|POST /api/applications/{id}/resume-preparation {task, model?}` (202),
+  `…/restore`; the conversation response adds `learned` and `preparation`.
+- **UI:** Applications → Preparing: per-row Prepare résumé / Queued / Preparing / ! Needs your attention / Résumé ready
+  (links to `/applications/drafts/{id}#workspace`) / Failed + Retry, Prepare all, polls every 5 s while work runs; one
+  cloud confirmation per browser session (`pages/resumePreparation.ts`). Preparation page: `ResumeWorkspace` (chat
+  full width, PDF preview full width below at one page's aspect ratio, viewer hints `#navpanes=0&view=FitH&zoom=page-width`,
+  Open full screen; downloads, page count and revision history with Restore above the preview; preview follows the current
+  revision; manual editing stays in Resume draft below). Learned items under the applicant's message (Undo / Save / Not
+  now). Demo: no preparation.
+
+**Résumé evidence review (no migration):** vocabulary aliases Selenium WebDriver/WebDriver -> Selenium, Cucumber BDD ->
+Cucumber, RestAssured -> REST Assured, Java 8/11/17/21 -> Java; new TestNG, Maven, Allure (Cucumber/Allure/Maven
+ambiguous: exact case in running text). v5-family checks read a bullet against its whole context: a project's facts and
+its own technology list, or all facts of the cited client/context group of a job (a job's technology list alone and
+other groups/projects still don't count); skills may come from any record's technology list. Lines and skills the
+applicant wrote (text not in the draft's generated output) get no claim checks (`resume_draft_v5.user_authored`,
+`resume_versions.review`; structural findings stay), applied on read, edit and approval. `POST
+…/document-drafts/{id}/remember {ref, text, facts}` saves such a line to My Profile (source `profile`, `source_detail.via`
+`resume_edit`) in the cited fact's client group (201; 200 if already there); UI "Remember in My Profile" on the
+applicant's own saved lines. Memory: uncertainty is judged on the fact's own sentences (`conversation_memory.unsure`);
+the chat prompt asks for facts stated inside corrections and change requests too.
+
+**Mark as applied (no backend change):** `pages/MarkApplied.tsx` on Preparing drafts in Saved Jobs and on the
+Preparation page: an inline confirmation (`role="dialog"`) with the application date (today by default; not in the
+future) calls the existing confirmed submission `POST /api/applications {job_id, submission_confirmed: true,
+applied_date}`, which turns the draft row into the Applied record (same id; résumé drafts, conversation, preparation,
+documents kept and read-only; a second submission is 409). No résumé or AI step is required.
+
+**Résumé quality, Stage A — revisions, source hierarchy, v8 prompt, preferences** (migration 0034):
+- **Requests are durable and ordered:** `resume_preparations.requests` (JSONB list of `{verbatim, instruction,
+  checklist, message_id, at}`); `request()` always appends; a claim snapshots them; `_finish(consumed=True)` removes
+  only the claimed ones after a successful revision, and requests that arrived meanwhile queue the next `revise`
+  (`RESUME_WAKE`). Failures and restarts keep them; Retry revises the current résumé with them (`pending_requests`).
+- **Prompts:** `resume-draft-v8` (default) and `resume-revise-v2` (`SYSTEM_PROMPT_V8` + revision rules), v5 family,
+  render-v3. Sources by authority: the applicant's verbatim requests (over the chat's checklist) > applicant_evidence
+  (My Profile) > original_resume (supplementary); earlier AI résumés are never evidence (`current_resume` is only what
+  to revise). `withdrawn_statements` (`profile_statements.withdrawn_texts`: superseded/retracted texts no active
+  statement repeats) must never be stated (`withdrawn_fact` warning). `standing_preferences` = My Profile's
+  `resume_preferences` (`GET|PUT /api/applicant-profile/resume-preferences`, ≤4,000 chars). Bullet length is a
+  guideline; v8 orders a job's client groups by the model's bullets. Frozen with the draft: `ResumeEvidence.preferences`,
+  `withdrawn`, `stated` (verbatim requests count as support in the checks).
+- **Revisions:** `current` = `resume_revision.remap(..., successors, authored, mark=True)` (corrected statements map to
+  their successor, withdrawn ones lose the citation; lines the applicant wrote in this or an earlier revision are
+  `written_by_applicant` and kept verbatim; `document_drafts.earlier_authored`). Chat `assistant-chat-v4` returns
+  `resume_change {instruction, checklist[action add|remove|replace|edit, where, old, new]}`.
+  `agent/revision_check.verify` checks each item on the new résumé (applied / not_applied / unverified; edits and
+  whole-résumé items are unverified); one corrected attempt (`not_yet_applied`) when an item was missed; the result is
+  stored in `document_drafts.verification {requests, unrelated_kept, retried}` and shown in the workspace.
+- **Reliability (migration 0035):** `agent_runs.diagnostics` (JSONB) on every metered call: finish/native finish
+  reason, completion vs `reasoning_tokens`, answer length, served_by, and for a failure the safe cause (Pydantic field
+  paths, error types, numeric limits, or the JSON error position; never content). `GENERATION_REASONING_EFFORT`
+  (none/minimal/low/medium/high) sends OpenRouter `reasoning.effort` instead of the half-output token cap, which the
+  Google-hosted Haiku endpoint ignored (reasoning used all 12,000 tokens = truncated). v5-family `gaps` are clipped to
+  10 (and their text to its limits) instead of failing the résumé. `_write` retries a `truncated`/`invalid_response`
+  attempt once (new draft; the failed one stays). A failed run never replaces the current résumé; the workspace says
+  so and that the requests are kept.
+- `backend/scripts/resume_regression.py`: real-model regression/comparison on a restored `careerops_regress*` copy only
+  (advisory lock: one instance; refuses while work is queued; resets each case's preparation and later messages so
+  models get identical inputs; one JSON line per case, flushed; hard exit). Case files name real applications: keep
+  them outside the repository.
+
+**Résumé consultation, pending changes and one-page enforcement** (migration 0036):
+- **Models by task:** `GENERATION_WRITER_MODEL` (generation, revision, page fitting) and `GENERATION_ASSISTANT_MODEL`
+  (consultation questions, conversation), each one of `GENERATION_MODELS`; `GenerationSettings.model_for(task,
+  requested)` = the configured task model, else the request's, else the default. `GET /api/ai/generation` returns both;
+  the UI uses them (no model picker for the conversation when set). compose.yaml passes them and
+  `GENERATION_REASONING_EFFORT`.
+- **Consultation:** Prepare runs `resume-questions-v3` (assistant model; up to three material factual questions,
+  asked together, once; never about emphasis/tailoring; missing qualifications never block). Questions →
+  `needs_attention` (UI "Consulting"); the conversation continues (`assistant-chat-v5`: `ready_to_generate` when it has
+  what it needs → status `ready_to_generate`, "Generate résumé"). No questions → written at once. Answers never start a
+  generation; only Generate / Skip or an explicit "write it now" (`write_resume_now`) do.
+- **Pending changes:** chat `resume_change`s are recorded with `request(..., start=False)` (each request gets an `id`;
+  migration 0036 backfilled ids) and never start work; "Generate updated résumé" (POST `task: generate` → revise) or an
+  explicit "apply them now" applies all of them in one revision. `DELETE …/resume-preparation/requests/{id}` removes
+  one (409 while a running revision is applying it; a queued revision left empty is cancelled). After a revision, only
+  requests marked `apply` (asked "now" while it ran) re-queue; the rest stay pending. `PreparationRead.requests`.
+- **Writer prompts:** `resume-draft-v9` (default) / `resume-revise-v3` = v8's text edited by `_v9` (writer + hiring
+  manager, kinds of experience, no stitched bullets, final editorial review), not a second prompt; revise-v3 adds
+  `fit_to_page`. v8-family context/checks/assembly; render-v3.
+- **One page and the bounded retry policy** (`resume_preparation.MAX_WRITER_CALLS` = 4 per step): a cut-off/unreadable
+  answer is retried once; a change found `not_applied` gets one corrected attempt; the rendered PDF
+  (`resume_documents.estimate_pages`, byte-identical to the download) over one page gets one shortening attempt, kept
+  only if it is shorter and keeps every applied change. Corrective drafts record the parent of the draft they correct
+  (so history labels stay right); superseded attempts are discarded. `verification.page = {pages, attempted, corrected,
+  fits}`, `writer_calls`. Nothing re-queues itself. Manual edits re-render the preview and page count (`savedKey`), never
+  call a model.
+- **Verification:** words compared by stem, instruction words ignored; `partial` (30-60%) reported for checking; an
+  `edit` naming technologies is `applied` when they're all there.
+- **UI states:** Consulting / Ready to generate / Queued / Reviewing the job / Generating / Revising / Pending changes
+  (N) / Formatting issue (preview over one page) / Résumé ready / Generation failed (current résumé unchanged, requests
+  kept). Pending changes panel with Remove and Generate updated résumé.
+
+**Résumé assistant reliability, context and attribution (no migration):**
+- **Draft layout comes from the server:** `GET …/document-drafts/{id}` adds `layout` ("sections" = any `resume_draft_v5.FAMILY`
+  version, "text" = v2-v4) and `groups_follow_bullets` (`V8_VERSIONS`). The frontend keeps no prompt-version lists
+  (`isV5` reads `layout`, else the content's shape); before this, v8/v9/revise-v2/v3 drafts fell into the v4 view and
+  crashed the page. `components/ErrorBoundary.tsx` wraps every page (Layout) and the draft view: a render error shows a
+  contained message with Try again, never a blank app.
+- **Attribution** (`conversation_memory.assess`): a denial (`DENIAL`: "did not", "no … experience", "haven't"…) is never
+  saved; as a correction it takes the old statement back (`payload.retract`; undo restores it). A fact labelled job
+  experience whose own words say "personal/side project" is project work. The group confirm also takes
+  `experience_id` (one of My Profile's jobs; at most one of experience_id / project_id / new_project), so a detail
+  without an owner can always be saved; the UI offers one "Where does this belong?" selector (Jobs, Projects, New
+  project…). `GET …/conversation` adds `jobs` and each learned item's `payload.where` ("Employer — Title · Client: X" /
+  project); the saved line is grouped by place.
+- **This résumé only:** confirm with `scope: "application"` = true but not saved to My Profile (proposal `dismissed` +
+  `payload.application_only`; refused for new projects and corrections). `profile_evidence.current_evidence(session,
+  application_id)` (generation, revision, questions; never matching) appends them to their job/project as facts
+  (`Item.origin` "conversation" → source `conversation:<proposal id>`, under the job's client group), frozen with the
+  draft; exact duplicates of My Profile skipped. Undo ("Stop using") → `undone`. Not now = not used anywhere.
+- **Revisions:** a request whose checklist was found `not_applied` stays in Pending changes (`unapplied: true`, never
+  re-queued by itself); the page-fitting attempt is kept only if every change applied before is still applied (per
+  change, not a count).
+- **Manual editing:** "Replace summary" (`ResumeDraftV5.replaceSummary`): one paragraph replaces every old sentence (≤3
+  sentences of ≤300 chars), each citing the old summary's facts; the applicant's wording gets no claim checks.
+- Tests: `test_experience_attribution.py` (Scenarios A, B, F, this-résumé-only), version/boundary tests in
+  `resumeDraftsV5.test.tsx`; conftest clears the developer's task-model/effort variables.
+
+Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 

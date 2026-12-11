@@ -1,9 +1,9 @@
 // Demo-only applicant profile: a fictional person ("Jordan Sample") stored in the browser. No network requests.
 // Mirrors the API's rules closely enough for representative editing (required fields, http(s) links, one LinkedIn /
-// GitHub, case-insensitive skill de-duplication, date order, "current" means no end date).
+// GitHub, case-insensitive skill de-duplication, date order, "current" / "ongoing" means no end date).
 import type {
   ApplicantProfile, ApplicantProfileFields, DataAdapter, ProfileCollection, ProfileEducation, ProfileExperience, ProfileLink,
-  ProfileRecord, ProfileSkill,
+  ProfileProject, ProfileRecord, ProfileSkill,
 } from "../types";
 
 export interface ApplicantState {
@@ -12,9 +12,10 @@ export interface ApplicantState {
   education: ProfileEducation[];
   experience: ProfileExperience[];
   skills: ProfileSkill[];
+  projects: ProfileProject[];
 }
 
-type Methods = Pick<DataAdapter, "getApplicantProfile" | "updateApplicantProfile" | "createProfileRecord" | "updateProfileRecord" |
+type Methods = Pick<DataAdapter, "getApplicantProfile" | "updateApplicantProfile" | "getResumePreferences" | "saveResumePreferences" | "createProfileRecord" | "updateProfileRecord" |
   "deleteProfileRecord" | "reorderProfileRecords">;
 
 const AT = "2026-01-15T12:00:00Z";
@@ -56,6 +57,13 @@ export function seedApplicant(): ApplicantState {
       { ...base(), name: "PostgreSQL", category: "Databases", proficiency: null, years_experience: null },
       { ...base(), name: "Docker", category: "DevOps", proficiency: null, years_experience: null },
     ],
+    projects: [{
+      ...base(), position: 1, name: "Trail Conditions Tracker", role: "Personal project", url: null,
+      repository_url: "https://github.com/jordan-sample-demo/trails", demo_url: null,
+      start_year: 2023, start_month: 4, end_year: null, end_month: null, is_ongoing: true,
+      description: "- Collects fictional trail reports into a searchable map\n- Nightly import job with retry and alerting",
+      technologies: ["Go", "SQLite", "Leaflet"],
+    }],
   };
 }
 
@@ -71,11 +79,17 @@ export function profileCompleteness(p: Omit<ApplicantProfile, "completeness">): 
 
 const http = /^https?:\/\/[^\s/$.?#][^\s]*$/i;
 const REQUIRED: Record<ProfileCollection, string[]> = {
-  links: ["kind", "url"], education: ["institution"], experience: ["employer", "title"], skills: ["name", "category"],
+  links: ["kind", "url"], education: ["institution"], experience: ["employer", "title"], skills: ["name", "category"], projects: ["name"],
 };
 
 export function checkRecord(c: ProfileCollection, r: Record<string, unknown>, others: ProfileRecord[]): void {
   for (const f of REQUIRED[c]) if (!String(r[f] ?? "").trim()) throw new Error(`${f}: Field required`);
+  for (const key of c === "projects" ? ["url", "repository_url", "demo_url"] : c === "links" ? ["url"] : []) {
+    if (r[key] != null && r[key] !== "" && !http.test(String(r[key]))) throw new Error(`${key}: Input should be a valid URL`);
+  }
+  if (c === "projects" && r.repository_url && !/^https?:\/\/(www\.)?github\.com\/[^/\s]+\/[^/\s]+/i.test(String(r.repository_url))) {
+    throw new Error("repository_url: Enter a GitHub repository link (https://github.com/owner/repository)");
+  }
   if (c === "links") {
     if (!http.test(String(r.url))) throw new Error("url: Input should be a valid URL");
     const links = others as ProfileLink[];
@@ -86,7 +100,7 @@ export function checkRecord(c: ProfileCollection, r: Record<string, unknown>, ot
   if (c === "skills" && (others as ProfileSkill[]).some((s) => s.name.toLowerCase() === String(r.name).trim().toLowerCase())) {
     throw new Error("That skill is already in your profile.");
   }
-  if (c === "education" || c === "experience") {
+  if (c === "education" || c === "experience" || c === "projects") {
     const n = (k: string) => (r[k] == null ? null : Number(r[k]));
     for (const p of ["start", "end"]) if (n(`${p}_month`) !== null && n(`${p}_year`) === null) throw new Error(`${p}_month needs ${p}_year`);
     const [sy, ey] = [n("start_year"), n("end_year")];
@@ -94,16 +108,19 @@ export function checkRecord(c: ProfileCollection, r: Record<string, unknown>, ot
       throw new Error("The end date can't be before the start date");
     }
     if (c === "experience" && r.is_current && ey !== null) throw new Error("A current position has no end date");
+    if (c === "projects" && r.is_ongoing && ey !== null) throw new Error("An ongoing project has no end date");
   }
 }
 
 export function profileMethods(get: () => ApplicantState, set: (s: ApplicantState) => void): Methods {
   const now = () => new Date().toISOString();
+  let preferences = ""; // demo: kept in memory for this visit
   const read = (): ApplicantProfile => {
     const s = get();
     const skills = [...s.skills].sort((a, b) => a.category.localeCompare(b.category) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
     const byPos = <T extends { position: number }>(xs: T[]) => [...xs].sort((a, b) => a.position - b.position);
-    const p = { ...s.fields, links: byPos(s.links), education: byPos(s.education), experience: byPos(s.experience), skills };
+    const p = { ...s.fields, links: byPos(s.links), education: byPos(s.education), experience: byPos(s.experience), skills,
+      projects: byPos(s.projects) };
     return { ...p, completeness: profileCompleteness(p) };
   };
   const records = (c: ProfileCollection) => get()[c] as ProfileRecord[];
@@ -115,6 +132,12 @@ export function profileMethods(get: () => ApplicantState, set: (s: ApplicantStat
   };
 
   return {
+    async getResumePreferences() { return { text: preferences }; },
+    async saveResumePreferences(text) {
+      if (text.trim().length > 4000) throw new Error("Résumé preferences can be at most 4,000 characters.");
+      preferences = text.trim();
+      return { text: preferences };
+    },
     async getApplicantProfile() {
       return read();
     },

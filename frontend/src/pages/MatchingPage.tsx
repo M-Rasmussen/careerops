@@ -1,40 +1,55 @@
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading } from "../components/ui";
 import { formatTimestamp } from "../dates";
-import type { CandidateProfile, Job, JobMatch, OverallMatch, Qualification } from "../types";
+import { CLASSIFICATION_LABELS } from "../types";
+import type { Classification, EvidenceSource, Job, JobMatch, MatchingProfileSummary, OverallMatch, Qualification } from "../types";
+import { QueueManager } from "./MatchingQueue";
 
 // Reuses the status badge colors; the text label is always shown alongside.
+// Assessments before job-match-v4 keep their own scale (never converted to the new categories).
 const OVERALL: Record<OverallMatch, { label: string; badge: string }> = {
-  strong: { label: "Strong match", badge: "badge-offer" },
-  moderate: { label: "Moderate match", badge: "badge-interviewing" },
-  weak: { label: "Weak match", badge: "badge-rejected" },
+  strong: { label: "Strong (older scale)", badge: "badge-offer" },
+  moderate: { label: "Moderate (older scale)", badge: "badge-interviewing" },
+  weak: { label: "Weak (older scale)", badge: "badge-rejected" },
   insufficient_information: { label: "Insufficient information", badge: "badge-withdrawn" },
 };
+const CLASSIFIED: Record<Classification, string> = {
+  strong_match: "badge-offer", good_match: "badge-interviewing", stretch: "badge-applied", unlikely: "badge-rejected",
+  insufficient_information: "badge-withdrawn",
+};
+
+/** What was assessed: a saved job, or a discovered posting (automatic matching). */
+const subject = (m: JobMatch) => m.job ? `${m.job.title} at ${m.job.company}`
+  : m.posting ? `${m.posting.title} at ${m.posting.company}` : "A discovered job";
 
 export function MatchingPage() {
   const data = useData();
   const demo = data.mode === "demo";
   // Page load only reads data. The AI runs solely from the Analyze match button.
-  const base = useAsync(() => Promise.all([data.getAIStatus(), data.getProfile(), fetchAll(data.listJobs)]), [data]);
+  const base = useAsync(() => Promise.all([data.getAIStatus(), data.getMatchingProfile(), fetchAll(data.listJobs)]), [data]);
   const history = useAsync(() => data.listMatches(50, 0), [data]);
-  const [savedProfile, setSavedProfile] = useState<CandidateProfile | null>(null);
   const [shown, setShown] = useState<JobMatch | null>(null);
+  const [params] = useSearchParams();
+  const linked = params.get("match"); // from Job Discovery: "See the evidence in AI matching"
+  useEffect(() => {
+    if (linked) data.getMatch(linked).then(setShown, () => undefined);
+  }, [data, linked]);
 
   if (base.loading) return <Loading what="AI matching" />;
   if (base.error || !base.data) return <ErrorBox message={base.error ?? "Failed to load"} onRetry={base.reload} />;
-  const [status, loadedProfile, jobs] = base.data;
-  const profile = savedProfile ?? loadedProfile;
+  const [status, profile, jobs] = base.data;
 
   return (
     <>
       <div className="page-head">
         <div>
           <h1>AI matching</h1>
-          <p className="page-sub">Compare your profile with a saved job. Analysis runs only when you click Analyze match.</p>
+          <p className="page-sub">Assessments of your experience against jobs, from your latest My Profile. Discovered jobs are assessed
+            automatically in the background; a saved job can also be analyzed here on request.</p>
         </div>
       </div>
 
@@ -48,10 +63,11 @@ export function MatchingPage() {
         </div>
       )}
 
-      <ProfileForm profile={profile} onSaved={setSavedProfile} />
+      <ProfileSource profile={profile} />
+      <QueueManager refreshKey={0} onChange={history.reload} />
       <AnalyzeForm
         jobs={jobs}
-        blocked={!status.configured ? "AI provider not configured." : !profile ? "Save your profile first." : null}
+        blocked={!status.configured ? "AI provider not configured." : profile.empty ? "Add your experience to My Profile first." : null}
         onResult={(m) => { setShown(m); history.reload(); }}
       />
       {shown && <AssessmentView match={shown} demo={demo} />}
@@ -64,13 +80,14 @@ export function MatchingPage() {
               {history.data.map((m) => (
                 <li key={m.id}>
                   <div className="list-main">
-                    <strong>{m.job.title} at {m.job.company}</strong>
+                    <strong>{subject(m)}</strong>
                     <span className="muted">{formatTimestamp(m.created_at)} · {m.run.provider}/{m.run.model}</span>
                   </div>
                   <div className="list-meta">
-                    <OverallBadge value={m.overall_match} />
+                    <ResultBadge match={m} />
+                    {m.freshness && m.freshness !== "current" && <span className="badge badge-withdrawn">{FRESHNESS[m.freshness]}</span>}
                     <button type="button" className="btn btn-small" onClick={() => setShown(m)}>
-                      View<span className="sr-only"> assessment for {m.job.title} at {m.job.company}</span>
+                      View<span className="sr-only"> assessment for {subject(m)}</span>
                     </button>
                   </div>
                 </li>
@@ -82,46 +99,31 @@ export function MatchingPage() {
   );
 }
 
-function OverallBadge({ value }: { value: OverallMatch }) {
-  return <span className={`badge ${OVERALL[value].badge}`}>{OVERALL[value].label}</span>;
+function ResultBadge({ match: m }: { match: JobMatch }) {
+  if (m.classification) return <span className={`badge ${CLASSIFIED[m.classification]}`}>{CLASSIFICATION_LABELS[m.classification]}</span>;
+  return m.overall_match ? <span className={`badge ${OVERALL[m.overall_match].badge}`}>{OVERALL[m.overall_match].label}</span> : null;
 }
 
-function ProfileForm({ profile, onSaved }: { profile: CandidateProfile | null; onSaved: (p: CandidateProfile) => void }) {
-  const data = useData();
-  const [text, setText] = useState(profile?.resume_text ?? "");
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const unchanged = text.trim() === (profile?.resume_text ?? "");
+const FRESHNESS = { current: "Current", stale: "Needs refresh", historical: "Old pasted profile" } as const;
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!text.trim()) return setError("Paste your resume or profile text first.");
-    setSaving(true);
-    setError(null);
-    try {
-      onSaved(await data.saveProfile(text));
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
+function ProfileSource({ profile }: { profile: MatchingProfileSummary }) {
+  const n = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
   return (
-    <form className="card form" onSubmit={submit} aria-labelledby="profile-h" noValidate>
-      <h2 id="profile-h">Your professional profile</h2>
-      <p className="muted small">
-        Paste resume text. It is saved only when you click Save profile{data.mode === "live" ? ", in your local database" : ""}; the AI can read it but never changes it.
-      </p>
-      {error && <ErrorBox message={error} />}
-      <label>Resume / profile text<textarea rows={8} maxLength={50000} value={text} onChange={(e) => setText(e.target.value)} /></label>
-      <div className="form-actions">
-        <button type="submit" className="btn" disabled={saving || unchanged}>{saving ? "Saving…" : "Save profile"}</button>
-        <span className="muted small" role="status">
-          {profile ? `Last saved ${formatTimestamp(profile.updated_at)}${unchanged ? "" : " · unsaved changes"}` : "Not saved yet"}
-        </span>
-      </div>
-    </form>
+    <section className="card" aria-labelledby="profile-h">
+      <h2 id="profile-h">Your experience comes from My Profile</h2>
+      {profile.empty ? (
+        <p className="small">My Profile has no experience, projects or skills yet. <Link to="/profile">Add them in My Profile</Link>.</p>
+      ) : (
+        <p className="small">
+          Each analysis reads your latest saved My Profile: {n(profile.experience, "job")}, {n(profile.projects, "project")},{" "}
+          {n(profile.statements, "statement")} ({profile.detailed_entries} detailed {profile.detailed_entries === 1 ? "entry" : "entries"}),{" "}
+          {n(profile.skills, "listed skill")} and {n(profile.education, "education record")}. Contact details aren't sent.{" "}
+          <Link to="/profile">View My Profile</Link>
+        </p>
+      )}
+      <p className="muted small">There's no separate profile to maintain here. Add detailed experience from a resume draft's
+        "Requirements to Verify", or edit My Profile.</p>
+    </section>
   );
 }
 
@@ -186,7 +188,17 @@ function AnalyzeForm({ jobs, blocked, onResult }: { jobs: Job[]; blocked: string
   );
 }
 
-function QualificationList({ title, items }: { title: string; items: Qualification[] }) {
+const SOURCE_LABEL: Record<EvidenceSource["kind"], string> = {
+  professional: "Professional experience", project: "Project", listed_skill: "Listed skill (not shown in work)",
+  education: "Education", record: "Job or project details",
+};
+
+function sourceText(s: EvidenceSource | undefined): string | null {
+  if (!s) return null;
+  return [SOURCE_LABEL[s.kind], s.record_name, s.client_or_context].filter(Boolean).join(" · ");
+}
+
+function QualificationList({ title, items, sources }: { title: string; items: Qualification[]; sources: EvidenceSource[] }) {
   return (
     <div className="qual">
       <h3>{title} ({items.length})</h3>
@@ -195,7 +207,10 @@ function QualificationList({ title, items }: { title: string; items: Qualificati
           {items.map((q, i) => (
             <li key={i}>
               <strong>{q.requirement}</strong> <span className="muted small">{q.category.replaceAll("_", " ")}</span>
-              {q.evidence.map((ev, j) => <blockquote key={j}>“{ev}”</blockquote>)}
+              {q.evidence.map((ev, j) => {
+                const where = sourceText(sources.find((x) => x.quote === ev));
+                return <blockquote key={j}>“{ev}”{where && <span className="muted small"> — {where}</span>}</blockquote>;
+              })}
               {q.note && <p className="small">{q.note}</p>}
             </li>
           ))}
@@ -211,19 +226,41 @@ function AssessmentView({ match, demo }: { match: JobMatch; demo: boolean }) {
   return (
     <section className="card assessment" aria-labelledby="result-h">
       <div className="card-head">
-        <h2 id="result-h">{match.job.title} at {match.job.company}</h2>
-        <OverallBadge value={match.overall_match} />
+        <h2 id="result-h">{subject(match)}</h2>
+        <ResultBadge match={match} />
       </div>
       <p className="muted small">
         {demo && <><strong>Recorded demo trace, fictional data.</strong> · </>}
         Assessed {formatTimestamp(match.created_at)}
+        {match.discovered_job_id ? " · automatic (Job Discovery)" : " · saved job"}
+        {match.profile_fingerprint && <> · My Profile revision {match.profile_fingerprint.slice(0, 8)}</>}
+        {match.prompt_version && <> · instructions {match.prompt_version}</>}
         {match.reused && " · Reused an earlier assessment for identical inputs (no new AI call)"}
       </p>
-      <h3>Recommendation</h3>
+      <h3>{match.classification ? "Why" : "Recommendation"}</h3>
       <p>{a.recommendation}</p>
-      <QualificationList title="Clearly supported" items={a.supported} />
-      <QualificationList title="Partially supported" items={a.partial} />
-      <QualificationList title="Missing or unverified" items={a.missing} />
+      {(a.strongest_evidence ?? []).length > 0 && (
+        <>
+          <h3>Strongest supporting experience</h3>
+          {a.strongest_evidence!.map((ev, j) => {
+            const where = sourceText((match.evidence_sources ?? []).find((x) => x.quote === ev));
+            return <blockquote key={j}>“{ev}”{where && <span className="muted small"> — {where}</span>}</blockquote>;
+          })}
+        </>
+      )}
+      {match.freshness && match.freshness !== "current" && (
+        <div className="notice" role="note">
+          <strong>{match.freshness === "historical" ? "Historical assessment." : "This assessment needs a refresh."}</strong>{" "}
+          {(match.stale_reasons ?? []).join(" ")} The recorded result is kept as it was.
+        </div>
+      )}
+      <QualificationList title="Clearly supported" items={a.supported} sources={match.evidence_sources ?? []} />
+      <QualificationList title="Partially supported" items={a.partial} sources={match.evidence_sources ?? []} />
+      <QualificationList title="Not shown in your profile" items={a.missing} sources={match.evidence_sources ?? []} />
+      {a.missing.length > 0 && (
+        <p className="muted small">Not shown doesn't mean you lack it: it isn't in your saved evidence.{" "}
+          <Link to="/profile">Add it to My Profile</Link>, or use "Add my experience" in a resume draft's Requirements to Verify.</p>
+      )}
       <h3>Uncertainty</h3>
       {a.uncertainties.length ? <ul>{a.uncertainties.map((u, i) => <li key={i}>{u}</li>)}</ul> : <p className="muted small">None noted.</p>}
       <details>

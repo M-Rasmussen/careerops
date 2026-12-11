@@ -1,4 +1,5 @@
-import type { ApplicationFilters, CompanyQuery, DataAdapter, DiscoveredJobQuery } from "../types";
+import type { ApplicationFilters, CompanyQuery, DataAdapter, DiscoveredJobQuery, RenderedDocument } from "../types";
+import { ApiError } from "./errors";
 
 /** FastAPI errors: `detail` is a string, or a list of {loc, msg} for 422 validation errors. */
 function errorMessage(status: number, body: unknown): string {
@@ -34,7 +35,7 @@ async function request(path: string, init?: Init): Promise<Response> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new Error(errorMessage(res.status, body));
+    throw new ApiError(res.status, errorMessage(res.status, body));
   }
   return res;
 }
@@ -79,9 +80,17 @@ export const liveAdapter: DataAdapter = {
   },
   getAIStatus: () => json("/api/ai/status"),
   getProfile: () => json("/api/profile"),
-  saveProfile: (resume_text) => json("/api/profile", send("PUT", { resume_text })),
+  getMatchingProfile: () => json("/api/ai/matching-profile"),
   requestMatch: (payload) => json("/api/matches", send("POST", payload)),
   listMatches: (limit, offset) => json(`/api/matches?limit=${limit}&offset=${offset}`),
+  getMatch: (id) => json(`/api/matches/${encodeURIComponent(id)}`),
+  getMatchingQueue: () => json("/api/matching/queue"),
+  reassessWithProfile: () => json("/api/matching/queue/reassess", { method: "POST" }),
+  assessDiscoveredJob: (id) => json(`/api/matching/queue/jobs/${encodeURIComponent(id)}`, { method: "POST" }),
+  pauseMatching: async () => { await request("/api/matching/queue/pause", { method: "POST" }); },
+  resumeMatching: async () => { await request("/api/matching/queue/resume", { method: "POST" }); },
+  cancelQueuedMatching: () => json("/api/matching/queue/cancel", { method: "POST" }),
+  retryFailedMatching: () => json("/api/matching/queue/retry-failed", { method: "POST" }),
   updateJobSource: (id, payload) => json(`/api/discovery/sources/${encodeURIComponent(id)}`, send("PATCH", payload)),
   listCompanies: (q, limit, offset) => json(`/api/companies${query(q, { limit, offset })}`),
   getCompany: (id) => json(`/api/companies/${encodeURIComponent(id)}`),
@@ -109,6 +118,8 @@ export const liveAdapter: DataAdapter = {
   compareApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/compare`),
   refreshApplicantInfo: (id, req) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/refresh`, send("POST", req)),
   getApplicantProfile: () => json("/api/applicant-profile"),
+  getResumePreferences: () => json("/api/applicant-profile/resume-preferences"),
+  saveResumePreferences: (text) => json("/api/applicant-profile/resume-preferences", send("PUT", { text })),
   updateApplicantProfile: (patch) => json("/api/applicant-profile", send("PATCH", patch)),
   createProfileRecord: (c, body) => json(`/api/applicant-profile/${c}`, send("POST", body)),
   updateProfileRecord: (c, id, patch) => json(`/api/applicant-profile/${c}/${encodeURIComponent(id)}`, send("PATCH", patch)),
@@ -116,6 +127,9 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/applicant-profile/${c}/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   reorderProfileRecords: (c, ids) => json(`/api/applicant-profile/${c}/order`, send("PUT", { ids })),
+  evidenceTargets: () => json("/api/applicant-profile/evidence/targets"),
+  previewEvidence: (input) => json("/api/applicant-profile/evidence/preview", send("POST", input)),
+  saveEvidence: (input) => json("/api/applicant-profile/evidence", send("POST", input)),
   // The raw file is the request body (type detected by content on the server); it is never stored.
   previewResume: (file) =>
     json("/api/applicant-profile/resume/preview", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }),
@@ -142,6 +156,55 @@ export const liveAdapter: DataAdapter = {
   deleteApplicationDocument: async (id, documentId) => {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
   },
+  getGenerationStatus: () => json("/api/ai/generation"),
+  getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
+  sendConversationMessage: (id, model, content) =>
+    json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,
+      send("POST", content === null ? { model } : { model, content })),
+  updateLearned: (id, itemId, action) =>
+    json(`/api/applications/${encodeURIComponent(id)}/conversation/learned/${encodeURIComponent(itemId)}/${action}`, send("POST", {})),
+  updateLearnedGroup: (id, messageId, body) =>
+    json(`/api/applications/${encodeURIComponent(id)}/conversation/learned/messages/${encodeURIComponent(messageId)}`,
+      send("POST", body)),
+  rememberDraftLine: (id, draftId, line) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/remember`,
+      send("POST", line)),
+  listResumePreparations: () => json("/api/resume-preparations"),
+  startResumePreparation: (id, task) =>
+    json(`/api/applications/${encodeURIComponent(id)}/resume-preparation`, send("POST", { task })),
+  restoreResumeRevision: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/restore`, send("POST", { draft_id: draftId })),
+  removeResumeRequest: (id, requestId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/requests/${encodeURIComponent(requestId)}`,
+      { method: "DELETE" }),
+  listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
+  getDocumentDraft: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),
+  createDocumentDraft: (id, model, idempotencyKey) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts`, send("POST", { model, idempotency_key: idempotencyKey })),
+  updateDocumentDraft: (id, draftId, version, content) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`,
+      send("PATCH", { version, content })),
+  estimateDraftPages: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/page-estimate`),
+  previewDocumentDraft: async (id, draftId) => {
+    const res = await request(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/preview`);
+    return { blob: await res.blob(), pages: Number(res.headers.get("X-Resume-Pages") ?? 0) };
+  },
+  downloadDocumentDraft: async (id, draftId, version, format) => {
+    const made = await json<RenderedDocument>(
+      `/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/download`,
+      send("POST", { version, format }));
+    return download(`/api/documents/versions/${encodeURIComponent(made.version_id)}/content`, `resume.${format}`);
+  },
+  approveDocumentDraft: (id, draftId, version, acknowledgeWarnings) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/approve`,
+      send("POST", { version, acknowledge_warnings: acknowledgeWarnings })),
+  createDocumentFromApproval: (id, draftId, approvalId, format) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/approvals/` +
+      `${encodeURIComponent(approvalId)}/documents`, send("POST", { format })),
+  discardDocumentDraft: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}/discard`, { method: "POST" }),
   clearApplicationDocument: async (id, kind) => {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, { method: "DELETE" });
   },

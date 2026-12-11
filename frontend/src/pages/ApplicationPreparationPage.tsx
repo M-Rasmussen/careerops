@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
@@ -6,7 +7,9 @@ import { ErrorBox, ExternalLink, Loading, StatusBadge, safeExternalUrl } from ".
 import { formatTimestamp } from "../dates";
 import type { ApplicationPreparation } from "../types";
 import { WORKPLACE_LABELS, salaryText } from "./DiscoveryPage";
-import { ApplicantInfoSection } from "./ApplicantInfoSection";
+import { ResumeDraftSection } from "./ResumeDraftSection";
+import { MarkApplied } from "./MarkApplied";
+import { ResumeWorkspace } from "./ResumeWorkspace";
 
 const ATS = ["greenhouse", "lever", "lever_eu", "ashby"];
 
@@ -28,6 +31,12 @@ export function ApplicationPreparationPage() {
   const data = useData();
   const { data: prep, error, loading, reload } = useAsync(() => data.getApplicationPreparation(draftId), [data, draftId]);
   const back = <Link className="btn btn-small btn-ghost" to="/jobs">← Back to Saved Jobs</Link>;
+  const [documentsShown, setDocumentsShown] = useState(0); // reloads the documents section after a résumé is created
+  const [current, setCurrent] = useState<string | null>(null); // the résumé the workspace shows (manual editing below)
+  const [saved, setSaved] = useState(0); // a saved manual edit: the workspace re-renders the preview and page count
+  useEffect(() => { // links from Applications open the workspace
+    if (prep && window.location.hash === "#workspace") document.getElementById("workspace")?.scrollIntoView?.();
+  }, [prep]);
 
   if (loading) return <>{back}<Loading what="application draft" /></>;
   if (error || !prep) {
@@ -66,12 +75,17 @@ export function ApplicationPreparationPage() {
       </div>
 
       {prep.status === "preparing" ? (
-        <p className="notice">This application hasn't been submitted. Opening the employer's site doesn't change that; record it on the Applications page once you've actually applied.</p>
+        <div className="notice">
+          <p>This application hasn't been submitted. Opening the employer's site doesn't change that; mark it as applied once you've actually applied.</p>
+          <MarkApplied jobId={prep.job_id} title={`${job.title} at ${job.company}`} onDone={reload} />
+        </div>
       ) : (
         <p className="notice">This application is recorded as submitted. Manage it on the <Link to="/applications">Applications</Link> page.</p>
       )}
       {job.unsaved_at && <p className="notice notice-warn">This job isn't in Saved Jobs anymore. The draft is kept; save the job again to see it there.</p>}
       {p?.closed_at && <p className="notice notice-warn">The employer stopped listing this posting on {formatTimestamp(p.closed_at)}. The details below are the last ones seen.</p>}
+
+      <ResumeWorkspace applicationId={prep.id} preparing={prep.status === "preparing"} onCurrent={setCurrent} savedKey={saved} />
 
       <section className="card" aria-labelledby="apply-h">
         <h2 id="apply-h">Employer application</h2>
@@ -96,9 +110,16 @@ export function ApplicationPreparationPage() {
         ) : <p className="muted">No job description was saved for this job.</p>}
       </section>
 
-      <ApplicantInfoSection applicationId={prep.id} />
+      <section className="card applicant-profile-card" aria-labelledby="profile-h">
+        <h2 id="profile-h">Applicant profile</h2>
+        <p className="muted">Using your latest saved My Profile information. Each new resume draft reads it when you generate.</p>
+        <Link className="btn" to="/profile">View My Profile</Link>
+      </section>
 
-      <ApplicationDocumentsSection applicationId={prep.id} />
+      <ResumeDraftSection key={current ?? "none"} applicationId={prep.id} currentDraftId={current} preparing={prep.status === "preparing"}
+        onDocumentCreated={() => setDocumentsShown((n) => n + 1)} onSaved={() => setSaved((n) => n + 1)} />
+
+      <ApplicationDocumentsSection key={documentsShown} applicationId={prep.id} />
 
       <nav className="actions" aria-label="Application navigation">
         {back}

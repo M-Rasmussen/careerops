@@ -79,7 +79,7 @@ def legacy_job(db: Session, **kw: Any) -> DiscoveredJob:
 
 
 def summary(client: TestClient, **params: Any) -> dict:
-    r = client.get("/api/discovery/jobs/summary", params={"hide_duplicates": True, **params})
+    r = client.get("/api/discovery/jobs/summary", params={"hide_duplicates": True, "occupations": "all", **params})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -109,7 +109,7 @@ def test_archive_empties_discovery_and_preserves_everything(client: TestClient, 
 
     result = archive_active_generation(db_session, "Employer pilot")
     assert result["archived_jobs"] == 2 and result["active_generation"] > result["archived_generation"]
-    assert summary(client) == {"total": 0, "matching": 0, "by_result": {"match": 0, "unknown": 0, "rejected": 0},
+    assert summary(client) == {"total": 0, "matching": 0, "excluded_occupations": 0, "by_result": {"match": 0, "unknown": 0, "rejected": 0},
                                "by_source": {}, "archived": 2, "non_vacancies": 0, "closed": 0}
     assert client.get("/api/discovery/jobs").json() == []
     # Nothing deleted or changed: identity, review decisions, saved link, Saved Jobs, and applications.

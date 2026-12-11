@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
@@ -146,7 +147,7 @@ class Qualification(BaseModel):
 
 
 class Assessment(BaseModel):
-    """Arguments of the save_match_assessment tool, and the stored assessment body."""
+    """The stored body of assessments made before job-match-v4 (history; read only, never reinterpreted)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -166,6 +167,40 @@ class Assessment(BaseModel):
     uncertainties: Annotated[list[Annotated[RequiredStr, Field(max_length=1000)]], Field(max_length=15)] = Field(
         default_factory=list, description="Insufficient or ambiguous information."
     )
+
+
+# Stage 2D.9E: experience-fit classification (job-match-v4). The order is the ranking order; "insufficient_information"
+# is not a rank: the posting or the evidence can't support a judgement, which is not a poor match.
+Classification = Literal["strong_match", "good_match", "stretch", "unlikely", "insufficient_information"]
+CLASSIFICATION_RANK = ("strong_match", "good_match", "stretch", "unlikely")
+
+
+class FitAssessment(BaseModel):
+    """Arguments of the save_match_assessment tool since job-match-v4, and the stored assessment body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    classification: Classification = Field(description=(
+        "strong_match: documented experience directly supports nearly all essential requirements, including the core "
+        "technical responsibilities (minor preferred items may be missing). good_match: most core requirements met, "
+        "some only partly shown. stretch: transferable experience and a reasonable foundation, but one or more "
+        "substantial requirements not shown. unlikely: several important or essential qualifications not shown; "
+        "substantially outside the documented background. insufficient_information: the posting or the profile "
+        "can't support a reliable evaluation (not a synonym for unlikely)."))
+    recommendation: Annotated[RequiredStr, Field(max_length=1500)] = Field(
+        description="Concise explanation of the classification: the strongest relevant experience and the most "
+                    "significant gaps.")
+    strongest_evidence: Annotated[list[ShortText], Field(max_length=3)] = Field(
+        default_factory=list, description="Up to 3 verbatim quotes from the profile: the most relevant experience "
+                                          "for this job. Required unless unlikely or insufficient_information.")
+    supported: Annotated[list[Qualification], Field(max_length=30)] = Field(
+        description="Requirements clearly supported by profile evidence (evidence required).")
+    partial: Annotated[list[Qualification], Field(max_length=30)] = Field(
+        description="Requirements only partly supported (evidence required).")
+    missing: Annotated[list[Qualification], Field(max_length=30)] = Field(
+        description="Significant requirements not shown in the profile.")
+    uncertainties: Annotated[list[Annotated[RequiredStr, Field(max_length=1000)]], Field(max_length=15)] = Field(
+        default_factory=list, description="Insufficient or ambiguous information.")
 
 
 class MatchRequest(BaseModel):
@@ -199,14 +234,68 @@ class JobMatchRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    job_id: uuid.UUID
-    overall_match: OverallMatch
-    assessment: Assessment
+    job_id: uuid.UUID | None  # a saved job (AI Matching page) ...
+    discovered_job_id: uuid.UUID | None = None  # ... or a discovered job (automatic matching, Stage 2D.9B)
+    overall_match: OverallMatch | None  # before job-match-v4
+    classification: Classification | None = None  # job-match-v4 and later
+    assessment: FitAssessment | Assessment
     job_description: str
     created_at: datetime
-    job: JobRead
+    job: JobRead | None
+    posting: dict[str, Any] | None = None  # a discovered job's company/title/location as assessed
     run: AgentRunRead
     reused: bool = False
+    # Stage 2D.8C (computed on read, never stored): "historical" = made from the old pasted profile; "stale" = My
+    # Profile, the job, the model or the instructions changed since; "current" otherwise.
+    profile_source: Literal["my_profile"] | None = None
+    freshness: Literal["current", "stale", "historical"] = "historical"
+    stale_reasons: list[str] = Field(default_factory=list)
+    evidence_sources: list[dict[str, Any]] = Field(default_factory=list)  # where each quote is in the profile it saw
+    profile_fingerprint: str | None = None  # the My Profile evidence revision it used
+    prompt_version: str | None = None
+
+
+class MatchingProfileSummary(BaseModel):
+    """What AI matching will read from My Profile now (counts only; the content is My Profile itself)."""
+
+    experience: int
+    projects: int
+    statements: int
+    skills: int
+    education: int
+    detailed_entries: int
+    empty: bool
+
+
+class EnqueueResult(BaseModel):
+    """What one matching action queued (Stage 2D.9B). eligible = visible postings considered."""
+
+    eligible: int
+    queued: int
+    already_queued: int
+    current: int
+    insufficient: int
+    deferred: int  # over MATCHING_MAX_ENQUEUE: queued by the next action
+
+
+class MatchingQueueStatus(BaseModel):
+    """Counts from actual tasks and assessments of the postings visible in Job Discovery; nothing estimated."""
+
+    eligible: int
+    by_state: dict[str, int]  # not_evaluated, queued, running, current, stale, failed, insufficient
+    by_result: dict[str, int]  # current assessments by result
+    retry_scheduled: int
+    failures: dict[str, int]  # failed tasks by error category
+    paused: bool
+    provider_unavailable_until: datetime | None
+    provider_error_type: str | None
+    idle_reason: str | None  # not_local | paused | provider_unavailable | daily_limit
+    runs_today: int
+    max_runs_per_day: int
+    concurrency: int
+    local_problem: str | None
+    provider: str | None = None
+    model: str | None = None
 
 
 class AIStatus(BaseModel):
@@ -332,13 +421,20 @@ class PostingLink(BaseModel):
 
 
 class ExperienceMatch(BaseModel):
-    """AI experience assessment state. Never computed here: only read from saved assessments."""
+    """Experience fit of a discovered job (Stage 2D.9F): its posting's latest automatic assessment and queue state, never
+    computed here. queued/running = waiting or in progress (the previous result, if any, is still shown); current /
+    stale as in `matching.freshness`; failed = the latest attempt failed; insufficient = the posting's description is
+    too short to assess; not_evaluated = nothing yet. Separate from preference fit."""
 
-    status: Literal["not_evaluated", "evaluation_available", "previously_evaluated"]
+    status: Literal["not_evaluated", "queued", "running", "current", "stale", "historical", "failed", "insufficient"]
     match_id: uuid.UUID | None = None
-    overall_match: str | None = None
+    overall_match: str | None = None  # before job-match-v4
+    classification: str | None = None  # job-match-v4
     evaluated_at: datetime | None = None
     recommendation: str | None = None
+    stale_reasons: list[str] = Field(default_factory=list)
+    error_type: str | None = None  # the last failed attempt's category (failed, or queued for a retry)
+    retry_at: datetime | None = None  # queued: not before this time
 
 
 class DiscoveredJobRead(BaseModel):
@@ -373,6 +469,11 @@ class DiscoveredJobRead(BaseModel):
     last_seen_at: datetime
     filter_result: FilterResult
     filter_reasons: list[str]
+    department: str | None = None
+    # Career-role eligibility (Stage 1), separate from preference fit; None = not classified yet.
+    role_eligibility: Literal["eligible", "excluded", "unclear"] | None = None
+    role_family: str | None = None
+    role_reasons: list[str] = Field(default_factory=list)
     review_status: ReviewStatus
     saved_job_id: uuid.UUID | None
     unsaved_at: datetime | None
@@ -381,6 +482,8 @@ class DiscoveredJobRead(BaseModel):
     technologies: list[str] = Field(default_factory=list)
     # Years of experience the posting explicitly asks for (empty = not specified). Not the AI experience match.
     experience_required: list[str] = Field(default_factory=list)
+    # Up to 8 experience requirements in the employer's words, most important first (job_insights.experience_requirements).
+    experience_requirements: list[str] = Field(default_factory=list)
     posting_link: PostingLink | None = None
     experience_match: ExperienceMatch = ExperienceMatch(status="not_evaluated")
 
@@ -410,9 +513,10 @@ class DiscoverySummary(BaseModel):
     archived: int = 0  # rows kept from earlier generations (history and deduplication only)
     non_vacancies: int = 0  # active postings hidden because they aren't a specific opening (interest forms etc.)
     closed: int = 0  # postings their employer stopped listing (confirmed by 2 complete syncs); kept, hidden
+    excluded_occupations: int = 0  # jobs the other filters select whose occupation is excluded (hidden unless asked for)
 
 
-DiscoverySort = Literal["discovered", "posted", "salary", "title", "company"]
+DiscoverySort = Literal["discovered", "posted", "salary", "title", "company", "experience"]
 
 
 class ReviewUpdate(BaseModel):
@@ -638,7 +742,7 @@ class ApplicantProfileUpdate(BaseModel):
     preferred_locations: _str_list(20, 100) = Field(default_factory=list)
 
 
-def _check_dates(m: Any, open_flag: str | None = None) -> Any:
+def _check_dates(m: Any, open_flag: str | None = None, open_error: str = "A current position has no end date") -> Any:
     for p in ("start", "end"):
         if getattr(m, f"{p}_month") is not None and getattr(m, f"{p}_year") is None:
             raise ValueError(f"{p}_month needs {p}_year")
@@ -646,7 +750,7 @@ def _check_dates(m: Any, open_flag: str | None = None) -> Any:
             (m.end_year, m.end_month or 12) < (m.start_year, m.start_month or 1):
         raise ValueError("The end date can't be before the start date")
     if open_flag and getattr(m, open_flag) and m.end_year is not None:
-        raise ValueError("A current position has no end date")
+        raise ValueError(open_error)
     return m
 
 
@@ -687,12 +791,37 @@ class ApplicantExperienceCreate(_Dated):
     is_current: bool = False
     location: _text(200) = None
     workplace_type: WorkplaceType | None = None
-    description: Annotated[OptionalStr | None, Field(max_length=20_000), AfterValidator(_empty_to_none)] = None
+    description: Annotated[OptionalStr | None, Field(max_length=100_000), AfterValidator(_empty_to_none)] = None
     technologies: _str_list(50, 60) = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_dates(self) -> "ApplicantExperienceCreate":
         return _check_dates(self, "is_current")
+
+
+def _github_repository(url: HttpUrl) -> HttpUrl:
+    """A GitHub repository link: github.com/<owner>/<repository>[/...]."""
+    if (url.host or "").lower() not in ("github.com", "www.github.com") or len([p for p in (url.path or "").split("/") if p]) < 2:
+        raise ValueError("Enter a GitHub repository link (https://github.com/owner/repository)")
+    return url
+
+
+class ApplicantProjectCreate(_Dated):
+    """A project (personal, academic, open-source or within a job). `technologies` are the ones used on this project
+    only, so they can be attributed to it; the Skills list stays global. Dates are optional."""
+
+    name: _required(200)
+    role: _text(200) = None  # role or context: "Personal project", "Capstone, team of 4", ...
+    url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # http(s) only; an unlabelled link
+    repository_url: Annotated[HttpUrl, Field(max_length=2048), AfterValidator(_github_repository)] | None = None
+    demo_url: Annotated[HttpUrl, Field(max_length=2048)] | None = None  # live demo, http(s) only
+    is_ongoing: bool = False
+    description: Annotated[OptionalStr | None, Field(max_length=100_000), AfterValidator(_empty_to_none)] = None
+    technologies: _str_list(50, 60) = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "ApplicantProjectCreate":
+        return _check_dates(self, "is_ongoing", "An ongoing project has no end date")
 
 
 class ApplicantSkillCreate(BaseModel):
@@ -714,6 +843,7 @@ ApplicantLinkUpdate = _partial(ApplicantLinkCreate)
 ApplicantEducationUpdate = _partial(ApplicantEducationCreate)
 ApplicantExperienceUpdate = _partial(ApplicantExperienceCreate)
 ApplicantSkillUpdate = _partial(ApplicantSkillCreate)
+ApplicantProjectUpdate = _partial(ApplicantProjectCreate)
 
 
 class _RecordRead(BaseModel):
@@ -757,6 +887,22 @@ class ApplicantExperienceRead(_RecordRead):
     is_current: bool
     location: str | None
     workplace_type: str | None
+    description: str | None
+    technologies: list[str]
+
+
+class ApplicantProjectRead(_RecordRead):
+    position: int
+    name: str
+    role: str | None
+    url: str | None
+    repository_url: str | None
+    demo_url: str | None
+    start_year: int | None
+    start_month: int | None
+    end_year: int | None
+    end_month: int | None
+    is_ongoing: bool
     description: str | None
     technologies: list[str]
 
@@ -806,6 +952,7 @@ class ApplicantProfileRead(BaseModel):
     education: list[ApplicantEducationRead] = Field(default_factory=list)
     experience: list[ApplicantExperienceRead] = Field(default_factory=list)
     skills: list[ApplicantSkillRead] = Field(default_factory=list)
+    projects: list[ApplicantProjectRead] = Field(default_factory=list)
     completeness: ProfileCompleteness | None = None
 
 
@@ -919,10 +1066,11 @@ class ResumeImportResult(ResumeImportSummary):
 
 
 # --- Application-specific applicant information (Stage 2B) ---
-# Data contract for later document generation and ATS autofill: ApplicantSnapshot, schema_version 1. `profile` has the
-# same fields as the Applicant Profile (null = not provided / not answered); each record has the profile's Create
-# fields plus a stable `id` and `source_id` (the My Profile record it was copied from; null = added for this
-# application). List order is the user's order.
+# Data contract for later document generation and ATS autofill: ApplicantSnapshot, schema_version 2 (2 added
+# `projects`; a stored version-1 snapshot reads as one without projects and is written as version 2 on its next
+# save). `profile` has the same fields as the Applicant Profile (null = not provided / not answered); each record
+# has the profile's Create fields plus a stable `id` and `source_id` (the My Profile record it was copied from;
+# null = added for this application). List order is the user's order.
 
 
 class _SnapshotRecord(BaseModel):
@@ -946,20 +1094,25 @@ class SnapshotSkill(ApplicantSkillCreate, _SnapshotRecord):
     pass
 
 
+class SnapshotProject(ApplicantProjectCreate, _SnapshotRecord):
+    pass
+
+
 class ApplicantSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     profile: ApplicantProfileUpdate = Field(default_factory=ApplicantProfileUpdate)
     links: Annotated[list[SnapshotLink], Field(max_length=50)] = Field(default_factory=list)
     education: Annotated[list[SnapshotEducation], Field(max_length=50)] = Field(default_factory=list)
     experience: Annotated[list[SnapshotExperience], Field(max_length=50)] = Field(default_factory=list)
     skills: Annotated[list[SnapshotSkill], Field(max_length=200)] = Field(default_factory=list)
+    projects: Annotated[list[SnapshotProject], Field(max_length=50)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_records(self) -> "ApplicantSnapshot":
         """The same uniqueness rules as My Profile (no values in the messages)."""
-        for name in ("links", "education", "experience", "skills"):
+        for name in ("links", "education", "experience", "skills", "projects"):
             ids = [r.id for r in getattr(self, name)]
             if len(ids) != len(set(ids)):
                 raise ValueError(f"{name}: record ids must be unique")
@@ -996,6 +1149,7 @@ class ApplicantInfoUpdate(BaseModel):
     education: Annotated[list[SnapshotEducation], Field(max_length=50)] | None = None
     experience: Annotated[list[SnapshotExperience], Field(max_length=50)] | None = None
     skills: Annotated[list[SnapshotSkill], Field(max_length=200)] | None = None
+    projects: Annotated[list[SnapshotProject], Field(max_length=50)] | None = None
 
 
 class FieldDifference(BaseModel):
@@ -1021,6 +1175,7 @@ class ApplicantInfoComparison(BaseModel):
     education: list[RecordDifference]
     experience: list[RecordDifference]
     skills: list[RecordDifference]
+    projects: list[RecordDifference]
 
 
 class ApplicantInfoRefresh(BaseModel):
@@ -1035,6 +1190,7 @@ class ApplicantInfoRefresh(BaseModel):
     education: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     experience: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
     skills: Annotated[list[uuid.UUID], Field(max_length=200)] = Field(default_factory=list)
+    projects: Annotated[list[uuid.UUID], Field(max_length=50)] = Field(default_factory=list)
 
 
 # --- Document library (Stage 2C). Metadata only: file bytes are only ever returned by the download endpoint. ---
@@ -1105,3 +1261,82 @@ class ApplicationDocuments(BaseModel):
     editable: bool  # Preparing drafts only; a submitted application's selections never change
     selections: list[ApplicationDocumentSelectionRead]  # at most one per kind
     own_documents: list[DocumentRead]  # documents owned by this application (may or may not be selected)
+
+
+# --- AI document generation (Stage 2D): read-only status. No secrets; money as decimal strings (USD). ---
+
+
+class GenerationModelRead(BaseModel):
+    id: str  # what a client sends to choose this model; anything else is refused
+    provider: Literal["ollama", "openrouter"]
+    model: str
+    local: bool
+    available: bool  # cloud models need an OpenRouter API key
+
+
+class GenerationBudget(BaseModel):
+    """CareerOps' own estimates for the current UTC month. The only hard cap is the OpenRouter key's spending limit."""
+
+    month: str
+    monthly_budget_usd: Decimal
+    max_cost_per_generation_usd: Decimal
+    reported_spent_usd: Decimal  # actual costs reported by OpenRouter
+    estimated_spent_usd: Decimal  # charged at the estimate because the actual cost wasn't reported
+    reserved_usd: Decimal  # requests in progress (worst case)
+    remaining_usd: Decimal
+
+
+class GenerationPrivacy(BaseModel):
+    data_collection: Literal["deny"]
+    zdr_required: bool
+    disclosure: str
+
+
+class GenerationStatus(BaseModel):
+    cloud_configured: bool
+    default_model: str | None
+    writer_model: str | None = None  # résumé writing (generation, revision, page fitting); None = the chosen model
+    assistant_model: str | None = None  # consultation and conversation; None = the chosen model
+    models: list[GenerationModelRead]
+    max_output_tokens: int
+    budget: GenerationBudget
+    privacy: GenerationPrivacy
+
+
+# --- Document drafts (Stage 2D.2B) ---
+
+
+class DocumentDraftCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: Annotated[str, Field(min_length=1, max_length=220)]  # an id from GET /api/ai/generation; nothing else
+    idempotency_key: uuid.UUID  # the same key again returns the same draft (no second generation)
+
+
+class DocumentDraftSummary(BaseModel):
+    id: uuid.UUID
+    application_id: uuid.UUID
+    kind: str
+    status: Literal["generating", "ready", "failed", "discarded"]
+    model_id: str
+    created_at: datetime
+    updated_at: datetime
+    error_type: str | None
+    error: str | None
+    version: int = 1  # >1: edited by hand after generation (updated_at = the last edit)
+    revision_of: uuid.UUID | None = None  # written as a revision of this draft, on the applicant's request:
+    instruction: str | None = None
+    verification: dict[str, Any] | None = None  # requested changes checked after generation (v8)
+    blocking_issues: int | None  # None until generated; 0 means no blocking finding, not "verified"
+    warnings: int | None
+
+
+class DraftUsage(BaseModel):
+    provider: str
+    model: str
+    status: str
+    cost_status: str  # none / reserved / reported / assumed (see the AI usage ledger)
+    estimated_cost_usd: Decimal | None
+    reported_cost_usd: Decimal | None
+    input_tokens: int | None
+    output_tokens: int | None

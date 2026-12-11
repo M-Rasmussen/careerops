@@ -16,6 +16,7 @@ from app.main import app
 from app.models import AgentRun, Application, CandidateProfile, Company, DiscoveredJob, Job, JobMatch
 from app.services.aggregators import parse_himalayas, parse_jsearch
 from app.services.job_sources import parse_ashby, parse_greenhouse, parse_lever
+from tests.test_matching import JD, fill_my_profile, happy_script, use_ai  # noqa: F401 (fixture)
 from tests.discovery_fixtures import LEVER_URL, fake_client, himalayas_job, jsearch_job, lever_posting
 
 NOW = datetime.now(timezone.utc)
@@ -48,7 +49,7 @@ def test_counts_cover_the_whole_table_and_exclude_duplicates(client: TestClient,
     originals = [lead(db_session, title=f"Backend Engineer {i}", filter_result="match" if i < 3 else "unknown") for i in range(5)]
     lead(db_session, title="Backend Engineer 0 (via feed)", provider="himalayas", duplicate_of_id=originals[0].id)
     summary = get(client, "/api/discovery/jobs/summary", hide_duplicates=True)
-    assert summary == {"total": 5, "matching": 5, "by_result": {"match": 3, "unknown": 2, "rejected": 0},
+    assert summary == {"total": 5, "matching": 5, "excluded_occupations": 0, "by_result": {"match": 3, "unknown": 2, "rejected": 0},
                        "by_source": {"greenhouse": 5}, "archived": 0, "non_vacancies": 0, "closed": 0}
     filtered = get(client, "/api/discovery/jobs/summary", hide_duplicates=True, filter_result="match")
     assert (filtered["total"], filtered["matching"]) == (5, 3)
@@ -65,7 +66,7 @@ def test_counts_cover_the_whole_table_and_exclude_duplicates(client: TestClient,
 
 
 def test_empty_summary(client: TestClient) -> None:
-    assert get(client, "/api/discovery/jobs/summary") == {"total": 0, "matching": 0, "by_result": {"match": 0, "unknown": 0, "rejected": 0},
+    assert get(client, "/api/discovery/jobs/summary") == {"total": 0, "matching": 0, "excluded_occupations": 0, "by_result": {"match": 0, "unknown": 0, "rejected": 0},
                                                           "by_source": {}, "archived": 0, "non_vacancies": 0, "closed": 0}
 
 
@@ -168,8 +169,9 @@ def test_card_links_technologies_and_company_website(client: TestClient, db_sess
     assert f["company_info"]["website"] is None  # identity not verified: no website shown
     h = cards[str(hima.id)]
     assert h["posting_link"]["kind"] == "aggregator" and h["posting_link"]["url"].startswith("https://himalayas.app/")
-    assert h["experience_match"] == {"status": "not_evaluated", "match_id": None, "overall_match": None,
-                                     "evaluated_at": None, "recommendation": None}
+    assert h["experience_match"] == {"status": "insufficient", "match_id": None, "overall_match": None, "classification": None,
+                                     "evaluated_at": None, "recommendation": None, "stale_reasons": [], "error_type": None,
+                                     "retry_at": None}
 
 
 def test_details_requirements_and_missing_data(client: TestClient, db_session: Session) -> None:
@@ -185,30 +187,6 @@ def test_details_requirements_and_missing_data(client: TestClient, db_session: S
     assert d2["requirements"]["sections_found"] is False and d2["requirements"]["required"] == []
     assert (d2["posted_at"], d2["employment_type"], d2["salary_min"], d2["location"]) == (None, None, None, None)
     assert client.get(f"/api/discovery/jobs/{uuid.uuid4()}").status_code == 404
-
-
-def test_experience_match_states_read_existing_assessments(client: TestClient, db_session: Session) -> None:
-    job = lead(db_session)
-    saved = client.post(f"/api/discovery/jobs/{job.id}/save").json()
-    assert saved["experience_match"]["status"] == "not_evaluated"
-    profile = db_session.get(CandidateProfile, 1) or CandidateProfile(id=1, resume_text="Python dev")
-    db_session.add(profile)
-    db_session.commit()
-    run = AgentRun(kind="job_match", job_id=uuid.UUID(saved["saved_job_id"]), status="succeeded", provider="openai", model="m", steps=1, tool_calls=[])
-    db_session.add(run)
-    db_session.flush()
-    db_session.add(JobMatch(run_id=run.id, job_id=run.job_id, overall_match="moderate", job_description="d", input_hash="h" * 64,
-                            assessment={"overall_match": "moderate", "recommendation": "Worth applying.", "supported": [], "partial": [], "missing": [], "uncertainties": []}))
-    db_session.commit()
-    # Same transaction => created_at equals the profile's updated_at => current.
-    em = get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]
-    assert (em["status"], em["overall_match"], em["recommendation"]) == ("evaluation_available", "moderate", "Worth applying.")
-    db_session.execute(update(CandidateProfile).values(updated_at=func.now() + timedelta(minutes=5)))
-    db_session.commit()
-    assert get(client, f"/api/discovery/jobs/{job.id}")["experience_match"]["status"] == "previously_evaluated"
-
-
-# --- Save / Unsave lifecycle ---
 
 
 def test_save_unsave_resave_lifecycle(client: TestClient, db_session: Session) -> None:
@@ -349,6 +327,26 @@ def test_required_experience_prefers_requirement_section_and_stays_short() -> No
     assert got[1] == "3+ years with Python" and "1+ year of Rust experience" in got
 
 
+def test_experience_requirements_are_whole_sentences_most_important_first() -> None:
+    from app.services.job_insights import experience_requirements
+
+    long = ("7+ years of professional software engineering experience building distributed systems at large scale, "
+            "including on-call ownership of customer-facing services")
+    text = ("About us: we have 20 years of history in freight. Founded 2006.\n"
+            "Nice to have:\n- 2+ years of Kubernetes experience\n- Experience with Terraform\n"
+            "Requirements:\n- Experience with Python and PostgreSQL\n- " + long + "\n- Strong communication skills\n"
+            "Responsibilities:\nYou will build APIs. Ideally you bring 3-5 years working on payment systems. You enjoy mentoring.")
+    got = experience_requirements(text)
+    assert got[0] == long  # required years first, complete and in the employer's words (no "…")
+    assert got[1] == "Ideally you bring 3-5 years working on payment systems."  # stated years elsewhere, whole sentence
+    assert got[2] == "Experience with Python and PostgreSQL"  # a required item naming technologies
+    assert got[3] == "2+ years of Kubernetes experience"  # preferred years last
+    assert "Strong communication skills" not in got and "Experience with Terraform" not in got
+    assert not any("20 years of history" in x for x in got)  # company history isn't a requirement
+    assert experience_requirements("Build APIs in Python.") == [] and experience_requirements(None) == []
+    assert len(experience_requirements("Requirements:\n" + "\n".join(f"- {n}+ years of Go experience" for n in range(1, 12)))) == 8
+
+
 @pytest.mark.parametrize(
     ("raw", "title", "expected"),
     [
@@ -405,5 +403,7 @@ def test_card_shows_required_experience_or_nothing(client: TestClient, db_sessio
     silent = lead(db_session, title="Senior Backend Engineer II", description="Build APIs in Python.")
     cards = {j["id"]: j for j in get(client, "/api/discovery/jobs")}
     assert cards[str(stated.id)]["experience_required"] == ["5+ years in backend development"]
+    assert cards[str(stated.id)]["experience_requirements"] == ["5+ years in backend development"]
+    assert cards[str(silent.id)]["experience_requirements"] == []
     assert cards[str(silent.id)]["experience_required"] == []  # never inferred from "Senior" or "II"
-    assert cards[str(silent.id)]["experience_match"]["status"] == "not_evaluated"  # a separate concept
+    assert cards[str(silent.id)]["experience_match"]["status"] == "insufficient"  # a separate concept (and too short to assess)

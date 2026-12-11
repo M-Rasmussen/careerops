@@ -162,7 +162,8 @@ function matches(d: DiscoveredJob, f: DiscoveredJobQuery, includeResult = true):
     (!f.employment_type?.length || f.employment_type.includes(d.employment_type === null ? "unknown" : (d.employment_type as EmploymentTypeFilter))) &&
     (f.saved_state !== "saved" || d.review_status === "saved") &&
     (f.saved_state !== "unsaved" || (!!d.unsaved_at && d.review_status !== "saved")) &&
-    (f.saved_state !== "never" || (!d.saved_job_id && d.review_status !== "saved"))
+    (f.saved_state !== "never" || (!d.saved_job_id && d.review_status !== "saved")) &&
+    (f.occupations === "all" || (f.occupations === "excluded" ? d.role_eligibility === "excluded" : d.role_eligibility !== "excluded"))
   );
 }
 
@@ -203,7 +204,7 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
         website: c.verification_status === "verified" ? c.website : null } : null,
       posting_link: d.posting_url ? { url: d.posting_url, kind: ATS.includes(d.provider) ? "employer" : "aggregator", via: d.provider } : null,
       experience_match: m
-        ? { status: "evaluation_available", match_id: m.id, overall_match: m.overall_match, evaluated_at: m.created_at, recommendation: m.assessment.recommendation }
+        ? { status: "current", match_id: m.id, overall_match: m.overall_match, evaluated_at: m.created_at, recommendation: m.assessment.recommendation }
         : { status: "not_evaluated", match_id: null, overall_match: null, evaluated_at: null, recommendation: null },
     };
   };
@@ -421,6 +422,7 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
         archived: 0,
         non_vacancies: 0,
         closed: 0,
+        excluded_occupations: all.filter((d) => matches(d, { ...f, occupations: "excluded" })).length,
         by_result: { match: count("match"), unknown: count("unknown"), rejected: count("rejected") },
       };
     },

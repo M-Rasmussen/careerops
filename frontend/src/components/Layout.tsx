@@ -1,8 +1,10 @@
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { useData } from "../api/context";
 
 export function Layout() {
   const data = useData();
+  const location = useLocation();
 
   function resetDemo() {
     if (!window.confirm("Reset the demo? All your changes will be replaced with the original sample data.")) return;
@@ -36,7 +38,7 @@ export function Layout() {
           </div>
         )}
         <main id="main" tabIndex={-1}>
-          <Outlet />
+          <ErrorBoundary label="This page" resetKey={location.pathname}><Outlet /></ErrorBoundary>
         </main>
       </div>
     </div>

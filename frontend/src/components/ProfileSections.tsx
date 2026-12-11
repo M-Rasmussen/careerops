@@ -3,12 +3,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ErrorBox, ExternalLink, safeExternalUrl } from "./ui";
 import {
-  EDUCATION_FIELDS, EXPERIENCE_FIELDS, FieldsForm, LINK_FIELDS, LINK_KINDS, SECTION_LABELS, SKILL_FIELDS, dateError, dateRange,
+  EDUCATION_FIELDS, EXPERIENCE_FIELDS, FieldsForm, LINK_FIELDS, LINK_KINDS, PROJECT_DATE_ERROR, PROJECT_FIELDS, SECTION_LABELS,
+  SKILL_FIELDS, dateError, dateRange,
   type Field, type Payload,
 } from "./ProfileFields";
 import {
   PROFILE_SECTIONS, type ApplicantProfile, type ProfileCollection, type ProfileEducation, type ProfileExperience, type ProfileLink,
-  type ProfileSkill,
+  type ProfileProject, type ProfileSkill,
 } from "../types";
 
 type Content<T> = Omit<T, "id" | "created_at" | "updated_at" | "position">;
@@ -85,7 +86,36 @@ export const SKILL_SPEC: SectionSpec<Content<ProfileSkill>> = {
   ),
 };
 
-export const SPECS = { links: LINK_SPEC, education: EDUCATION_SPEC, experience: EXPERIENCE_SPEC, skills: SKILL_SPEC } as const;
+export const PROJECT_SPEC: SectionSpec<Content<ProfileProject>> = {
+  collection: "projects", title: "Projects", fields: PROJECT_FIELDS, addLabel: "Add project", emptyText: "No projects added yet.",
+  check: (x) => dateError(x, "is_ongoing", PROJECT_DATE_ERROR),
+  intro: "Optional. List the technologies you used on each project there, so they're credited to that project and not to a job.",
+  name: (r) => r.name,
+  summary: (r) => {
+    const links = ([["GitHub repository", r.repository_url], ["Live demo", r.demo_url], ["Link", r.url]] as [string, string | null][])
+      .filter((l): l is [string, string] => Boolean(l[1]));
+    const dates = r.start_year != null || r.end_year != null || r.is_ongoing ? dateRange(r, r.is_ongoing, "Ongoing") : null;
+    return (
+      <>
+        <strong>{r.name}</strong>{r.role && <> · {r.role}</>}
+        {dates && <div className="muted small">{dates}</div>}
+        {links.map(([label, href]) => {
+          const safe = safeExternalUrl(href);
+          return <div key={label} className="small">{label}: {safe ? <ExternalLink href={safe}>{href}</ExternalLink> : href}</div>;
+        })}
+        {(r.description || r.technologies.length > 0) && (
+          <details>
+            <summary>Description and technologies</summary>
+            {r.description ? <div className="multiline">{r.description}</div> : <p className="muted small">None added.</p>}
+            {r.technologies.length > 0 && <ul className="chips" aria-label="Technologies used">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul>}
+          </details>
+        )}
+      </>
+    );
+  },
+};
+
+export const SPECS = { links: LINK_SPEC, education: EDUCATION_SPEC, experience: EXPERIENCE_SPEC, skills: SKILL_SPEC, projects: PROJECT_SPEC } as const;
 
 interface SectionProps<T extends { id: string }> extends SectionSpec<T> {
   items: T[];

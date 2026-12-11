@@ -16,6 +16,11 @@ from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 os.environ["DISCOVERY_WORKER_ENABLED"] = "false"  # before app import: the background worker must never start in tests
+os.environ["AI_PROVIDER"] = ""  # AI is off unless a test configures it (never the developer's own .env model)
+for _name in ("GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL", "GENERATION_REASONING_EFFORT"):
+    os.environ.pop(_name, None)  # the developer's .env task models never apply to tests (they configure their own)
+os.environ["MATCHING_WORKER_ENABLED"] = "false"  # tests run the matching queue inline (match_queue.run_next)
+os.environ["RESUME_WORKER_ENABLED"] = "false"  # tests run resume_preparation.run_next inline
 os.environ["DISCOVERY_MIN_RESYNC_MINUTES"] = "0"  # tests re-run discovery back to back (the gap has its own tests)
 
 from app.api.discovery import get_run_executor  # noqa: E402

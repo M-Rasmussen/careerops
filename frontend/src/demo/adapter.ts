@@ -2,7 +2,7 @@
 // network request is for its own static sample workbook. AI matching replays recorded, fictional
 // assessments: no AI provider is ever contacted. Job discovery and the company directory are simulated over
 // fictional employers (see ./discovery.ts): no job board or provider is contacted.
-import type { Application, ApplicationFilters, Assessment, CandidateProfile, DataAdapter, Job, JobMatch, OverallMatch } from "../types";
+import type { Application, ApplicationFilters, Assessment, CandidateProfile, DataAdapter, Job, JobMatch, OverallMatch, ResumePreparation } from "../types";
 import { STATUSES } from "../types";
 import { addDays, today } from "../dates";
 import seed from "./seed.json";
@@ -12,6 +12,7 @@ import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
 import { resumeMethods } from "./resume";
 import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
 import { demoDocuments } from "./documents";
+import { ApiError } from "../api/errors";
 
 const KEY = "careerops-demo-v1";
 type StoredApp = Omit<Application, "job">;
@@ -49,8 +50,11 @@ function withMatching(s: Pick<State, "jobs" | "apps"> & Partial<State>): Omit<St
   return { profile: { resume_text: matching.profile, created_at: at, updated_at: at }, matches, applicant: seedApplicant(), applicantInfo: {}, ...s };
 }
 
-/** Every demo draft has its copy of the demo profile (also for drafts saved before Stage 2B). */
+/** Every demo draft has its copy of the demo profile (also for drafts saved before Stage 2B). Demo states saved before
+ * projects existed get none: an empty Projects list, and their copies read like the API's version-1 snapshots. */
 function withApplicantInfo(s: State): State {
+  s = { ...s, applicant: { ...s.applicant, projects: s.applicant.projects ?? [] } };
+  for (const info of Object.values(s.applicantInfo ?? {})) info.snapshot.projects ??= [];
   const missing = s.apps.filter((a) => a.status === "preparing" && !s.applicantInfo?.[a.id]);
   if (!missing.length && s.applicantInfo) return s;
   return { ...s, applicantInfo: { ...s.applicantInfo, ...Object.fromEntries(missing.map((a) => [a.id, newInfo(a.id, s.applicant)])) } };
@@ -138,6 +142,8 @@ function matches(f: ApplicationFilters, a: Application): boolean {
 // Same ordering as the backend: newest applied first, then newest created.
 const byApplied = (a: Application, b: Application) =>
   (b.applied_date ?? "").localeCompare(a.applied_date ?? "") || b.created_at.localeCompare(a.created_at);
+
+const DEMO_NO_QUEUE = "Demo mode doesn't run automatic AI matching. The private app assesses jobs in the background with your local model.";
 
 export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications.xlsx"): DataAdapter {
   let state = load();
@@ -228,12 +234,14 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async getProfile() {
       return state.profile;
     },
-    async saveProfile(text) {
-      const resume_text = text.trim();
-      if (!resume_text) throw new Error("resume_text: String should have at least 1 character");
-      state = { ...state, profile: { ...state.profile, resume_text, updated_at: nowIso() } };
-      commit();
-      return state.profile;
+    async getMatchingProfile() {
+      const a = state.applicant; // the fictional My Profile; demo assessments are recorded traces
+      const lines = (d?: string | null) => (d ?? "").split("\n").filter((l) => l.trim()).length;
+      return {
+        experience: a.experience.length, projects: a.projects.length, skills: a.skills.length, education: a.education.length,
+        statements: [...a.experience, ...a.projects].reduce((n, r) => n + lines(r.description), 0), detailed_entries: 0,
+        empty: !a.experience.length && !a.projects.length && !a.skills.length,
+      };
     },
     async requestMatch(p) {
       const job = state.jobs.find((j) => j.id === p.job_id);
@@ -257,6 +265,27 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
         .slice(offset, offset + limit)
         .map((m) => ({ ...m, job: state.jobs.find((j) => j.id === m.job_id)! }));
     },
+    async getMatch(id) {
+      const m = state.matches.find((x) => x.id === id);
+      if (!m) throw new Error("Match not found");
+      return { ...m, job: state.jobs.find((j) => j.id === m.job_id)! };
+    },
+    // Automatic matching isn't simulated: the demo has only recorded traces, and never invents an assessment.
+    async getMatchingQueue() {
+      const eligible = (await discovery.getDiscoverySummary({})).total;
+      return {
+        eligible, by_state: { not_evaluated: eligible, queued: 0, running: 0, current: 0, stale: 0, failed: 0, insufficient: 0 },
+        by_result: {}, retry_scheduled: 0, failures: {}, paused: false, provider_unavailable_until: null, provider_error_type: null,
+        idle_reason: "not_local", runs_today: 0, max_runs_per_day: 20, concurrency: 1, provider: "demo", model: "recorded-trace",
+        local_problem: "Demo mode: automatic matching isn't simulated. The private app assesses jobs with your local model.",
+      };
+    },
+    async reassessWithProfile() { throw new Error(DEMO_NO_QUEUE); },
+    async assessDiscoveredJob() { throw new Error(DEMO_NO_QUEUE); },
+    async retryFailedMatching() { throw new Error(DEMO_NO_QUEUE); },
+    async pauseMatching() {},
+    async resumeMatching() {},
+    async cancelQueuedMatching() { return { cancelled: 0 }; },
     ...discovery,
     async startApplicationDraft(jobId) {
       const job = state.jobs.find((j) => j.id === jobId);
@@ -290,6 +319,45 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       commit();
     }),
     ...resumeMethods(() => state.applicant, setApplicant, applicantMethods),
+    // The demo never generates resumes (no model is contacted): no models, no drafts.
+    async getGenerationStatus() {
+      return {
+        cloud_configured: false, default_model: null, models: [], max_output_tokens: 4000,
+        budget: { month: today().slice(0, 7), monthly_budget_usd: "0", max_cost_per_generation_usd: "0", reported_spent_usd: "0",
+          estimated_spent_usd: "0", reserved_usd: "0", remaining_usd: "0" },
+        privacy: { data_collection: "deny", zdr_required: false, disclosure: "The demo doesn't send anything to an AI provider." },
+      };
+    },
+    // The demo has no assistant: nothing is sent to an AI provider.
+    async getConversation(id) {
+      getApp(id);
+      return { messages: [], learned: [], preparation: notStarted(id), projects: [] };
+    },
+    async sendConversationMessage() { throw new ApiError(400, "The demo doesn't contact an AI provider."); },
+    async updateLearned() { throw new ApiError(404, "Not found"); },
+    async updateLearnedGroup() { throw new ApiError(404, "Not found"); },
+    async rememberDraftLine() { throw new ApiError(400, "The demo doesn't change My Profile from a résumé."); },
+    async listResumePreparations() { return []; },
+    async startResumePreparation() { throw new ApiError(400, "The demo doesn't prepare résumés: no AI provider is contacted."); },
+    async restoreResumeRevision() { throw new ApiError(404, "That résumé revision isn't available."); },
+    async removeResumeRequest() { throw new ApiError(404, "That change request isn't pending."); },
+    async listDocumentDrafts(id) {
+      getApp(id);
+      return [];
+    },
+    async getDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async createDocumentDraft() { throw new ApiError(422, "The demo doesn't generate resumes."); },
+    async updateDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async estimateDraftPages() { throw new ApiError(404, "Draft or application not found"); },
+    // The demo has no drafts, so "Requirements to Verify" (the only caller) never appears.
+    async evidenceTargets() { return []; },
+    async previewEvidence() { throw new ApiError(404, "Not available in the demo"); },
+    async saveEvidence() { throw new ApiError(404, "Not available in the demo"); },
+    async discardDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async approveDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async previewDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async downloadDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async createDocumentFromApproval() { throw new ApiError(404, "Approval or application not found"); },
     ...documents.methods,
     async exportApplications() {
       // shortcut: static pre-generated workbook (ignores filters and demo edits); generate in-browser if it matters.
@@ -303,4 +371,9 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       commit();
     },
   };
+}
+
+function notStarted(applicationId: string): ResumePreparation {
+  return { application_id: applicationId, status: "not_started", task: null, draft_id: null, error: null,
+    instruction: null, updated_at: null };
 }

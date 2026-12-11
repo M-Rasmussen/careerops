@@ -435,7 +435,7 @@ def test_update_existing_merges_and_never_deletes(client: TestClient, db_session
         "employer": "Fictional Analytics Co.", "title": "Software Engineer", "start_year": 2021, "is_current": True}}]))
     assert r.status_code == 200 and r.json()["updated"]["experience"] == 1
     row = client.get("/api/applicant-profile").json()["experience"][0]
-    assert (row["title"], row["location"], row["description"]) == ("Software Engineer", "Portland, OR", "Hand-written notes")
+    assert (row["title"], row["location"], row["description"]) == ("Software Engineer", "Portland, OR", "- Hand-written notes")
     assert (row["start_year"], row["end_year"], row["is_current"]) == (2021, None, True)  # dates move as a unit
     assert len(client.get("/api/applicant-profile").json()["education"]) == 1
     r = client.post(IMPORT, json=body(experience=[{"action": "update", "target_id": other["id"], "record": EXPERIENCE}]))

@@ -2,18 +2,22 @@
 no authentication in CareerOps, so anyone who can reach the API can read this profile (it listens on 127.0.0.1)."""
 
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ValidationError
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.models import ApplicantEvidenceEntry
 from app.schemas import (
     ApplicantEducationUpdate, ApplicantExperienceUpdate, ApplicantLinkUpdate, ApplicantProfileRead,
-    ApplicantProfileUpdate, ApplicantSkillUpdate, RecordOrder,
+    ApplicantProfileUpdate, ApplicantProjectUpdate, ApplicantSkillUpdate, RecordOrder,
 )
 from app.services import applicant_profile as service
+from app.services import profile_evidence as evidence
+from app.services import profile_statements
 
 router = APIRouter(prefix="/api/applicant-profile", tags=["applicant profile"])
 
@@ -28,6 +32,25 @@ def get_profile(session: Session = Depends(get_db)) -> ApplicantProfileRead:
 def update_profile(payload: ApplicantProfileUpdate, session: Session = Depends(get_db)) -> ApplicantProfileRead:
     """Contact details and common answers. Omitted fields are unchanged; null clears a field."""
     return service.update_profile(session, payload)
+
+
+class ResumePreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[str, Field(max_length=service.MAX_PREFERENCES)]
+
+
+@router.get("/resume-preferences", response_model=ResumePreferences)
+def get_resume_preferences(session: Session = Depends(get_db)) -> ResumePreferences:
+    return ResumePreferences(text=service.resume_preferences(session))
+
+
+@router.put("/resume-preferences", response_model=ResumePreferences)
+def put_resume_preferences(payload: ResumePreferences, session: Session = Depends(get_db)) -> ResumePreferences:
+    """Standing résumé-writing preferences for every application (the writer follows them within its factual limits)."""
+    value = service.set_resume_preferences(session, payload.text)
+    session.commit()
+    return ResumePreferences(text=value)
 
 
 def _call(fn: Any) -> Any:
@@ -73,5 +96,57 @@ def _register(name: str, update: type[BaseModel]) -> None:
 
 
 for _name, _update in (("links", ApplicantLinkUpdate), ("education", ApplicantEducationUpdate),
-                       ("experience", ApplicantExperienceUpdate), ("skills", ApplicantSkillUpdate)):
+                       ("experience", ApplicantExperienceUpdate), ("skills", ApplicantSkillUpdate),
+                       ("projects", ApplicantProjectUpdate)):
     _register(_name, _update)
+
+
+@router.get("/statements", name="list_statements")
+def list_statements(history: bool = False, session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Professional statements (active; with `history`, superseded and retracted ones too): owner, client/context
+    group, the skills each shows, provenance. Read-only."""
+    return profile_statements.list_statements(session, history)
+
+
+# --- Requirements to Verify: detailed experience in the applicant's own words (2D.7A; long-form since 2D.8A) ---
+
+
+@router.get("/evidence/targets", name="evidence_targets")
+def evidence_targets(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Employment and project records detailed experience can be added to, with each job's client/context groups."""
+    return evidence.targets(session)
+
+
+@router.get("/evidence", name="list_evidence")
+def list_evidence(session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Every saved entry (oldest first), exactly as written."""
+    rows = session.scalars(select(ApplicantEvidenceEntry).order_by(ApplicantEvidenceEntry.created_at, ApplicantEvidenceEntry.id))
+    return [evidence.entry_read(e) for e in rows]
+
+
+@router.post("/evidence/preview", name="preview_evidence")
+def preview_evidence(payload: evidence.EntryInput, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """What would be saved, how it will be read (statements) and what the checks found. Changes nothing."""
+    try:
+        p = evidence.preview(session, payload)
+    except evidence.TargetError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    return {"record_name": p.record_name, "group": p.group, "statements": p.statements, "issues": p.issues,
+            "new_skills": p.new_skills, "base_sha256": p.base_sha256, "blocked": p.blocked}
+
+
+@router.post("/evidence", name="save_evidence")
+def save_evidence(payload: evidence.EntrySave, response: Response, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """201 saved; 200 this idempotency key was already saved (nothing changes); 409 the record changed since the
+    preview; 422 blocking findings, or the record/group is gone."""
+    try:
+        created, entry = evidence.save(session, payload)
+    except evidence.TargetError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except evidence.StaleRecordError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="This record changed in My Profile since the preview. Review it again.") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return {"saved": created, "entry": evidence.entry_read(entry)}

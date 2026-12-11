@@ -58,11 +58,11 @@ function fieldError(fields: Field[], values: Values): string | null {
   return null;
 }
 
-export function dateError(p: Payload, currentKey?: string): string | null {
+export function dateError(p: Payload, currentKey?: string, currentError = "A current position has no end date. Clear the end date or untick “current”."): string | null {
   for (const k of ["start", "end"]) if (p[`${k}_month`] != null && p[`${k}_year`] == null) return "Add a year for the month you picked.";
   const [sy, sm, ey, em] = ["start_year", "start_month", "end_year", "end_month"].map((k) => p[k] as number | null);
   if (sy != null && ey != null && ey * 100 + (em ?? 12) < sy * 100 + (sm ?? 1)) return "The end date can't be before the start date.";
-  if (currentKey && p[currentKey] && ey != null) return "A current position has no end date. Clear the end date or untick “current”.";
+  if (currentKey && p[currentKey] && ey != null) return currentError;
   return null;
 }
 
@@ -220,9 +220,23 @@ export const EXPERIENCE_FIELDS: Field[] = [
   { key: "end_month", label: "End month", type: "month" }, { key: "end_year", label: "End year", type: "year" },
   { key: "is_current", label: "I currently work here", type: "checkbox" },
   { key: "location", label: "Location", max: 200, wide: true },
-  { key: "description", label: "Responsibilities and accomplishments", type: "textarea", max: 20000 },
+  { key: "description", label: "Responsibilities and accomplishments", type: "textarea", max: 100000 },
   { key: "technologies", label: "Technologies used", type: "tags" },
 ];
+
+export const PROJECT_FIELDS: Field[] = [
+  { key: "name", label: "Project name", required: true, max: 200 },
+  { key: "role", label: "Role or context", max: 200 },
+  { key: "repository_url", label: "GitHub repository", type: "url", max: 2048, wide: true },
+  { key: "demo_url", label: "Live demo", type: "url", max: 2048, wide: true },
+  { key: "url", label: "Other link", type: "url", max: 2048, wide: true },
+  { key: "start_month", label: "Start month", type: "month" }, { key: "start_year", label: "Start year", type: "year" },
+  { key: "end_month", label: "End month", type: "month" }, { key: "end_year", label: "End year", type: "year" },
+  { key: "is_ongoing", label: "Ongoing", type: "checkbox" },
+  { key: "description", label: "Description and accomplishments", type: "textarea", max: 100000 },
+  { key: "technologies", label: "Technologies used on this project", type: "tags" },
+];
+export const PROJECT_DATE_ERROR = "An ongoing project has no end date. Clear the end date or untick “Ongoing”.";
 
 export const SKILL_FIELDS: Field[] = [
   { key: "name", label: "Skill", required: true, max: 100 },

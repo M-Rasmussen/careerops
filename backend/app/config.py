@@ -1,7 +1,9 @@
 """Application settings read from environment variables."""
 
 import os
+import re
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import URL
 
@@ -95,6 +97,126 @@ def _bool_env(name: str, default: bool) -> bool:
     return default if not value else value in ("1", "true", "yes", "on")
 
 
+# --- AI document generation (Stage 2D): local Ollama and cloud OpenRouter models, server-side configuration only ---
+# Clients choose a model only by its id from GENERATION_MODELS; base URLs are never taken from a request. Independent
+# of the AI_* job-matching settings above.
+
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+GENERATION_PROVIDERS = ("ollama", "openrouter")
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+
+
+@dataclass(frozen=True)
+class GenerationModel:
+    provider: str  # "ollama" (local, no cost) or "openrouter" (cloud, metered)
+    model: str  # the provider's model id, e.g. "qwen3:8b-q4_K_M" or "vendor/model-name"
+
+    @property
+    def id(self) -> str:
+        return f"{self.provider}:{self.model}"
+
+    @property
+    def local(self) -> bool:
+        return self.provider == "ollama"
+
+
+@dataclass(frozen=True)
+class GenerationSettings:
+    models: tuple[GenerationModel, ...] = ()
+    default_model: str | None = None  # never a paid model unless explicitly configured
+    openrouter_api_key: str = field(default="", repr=False)  # never logged, returned by the API, or sent to the frontend
+    ollama_base_url: str = "http://ollama:11434/v1"
+    monthly_budget_usd: Decimal = Decimal("5.00")  # cloud spending per UTC calendar month (CareerOps' own guard)
+    max_cost_per_generation_usd: Decimal = Decimal("0.25")  # worst-case estimate for one whole generation
+    max_output_tokens: int = 4000  # includes reasoning tokens on OpenRouter
+    timeout_seconds: int = 300  # per connect / socket read
+    require_zdr: bool = False  # OpenRouter: route only to zero-data-retention endpoints
+    reasoning_effort: str = ""  # "" = cap reasoning at half the output limit; else OpenRouter reasoning.effort
+    writer_model: str | None = None  # résumé generation, revision and page fitting (GENERATION_WRITER_MODEL)
+    assistant_model: str | None = None  # consultation questions and the conversation (GENERATION_ASSISTANT_MODEL)
+
+    @property
+    def cloud_configured(self) -> bool:
+        return bool(self.openrouter_api_key)
+
+    def find(self, model_id: str) -> GenerationModel | None:
+        """Only allowlisted models; anything else (including arbitrary ids from a client) is None."""
+        return next((m for m in self.models if m.id == model_id), None)
+
+    def model_for(self, task: str, requested: str | None = None) -> str | None:
+        """The model a task uses: the configured writer/assistant model when set, else the requested one, else the
+        default. Configured task models take precedence over a client's choice."""
+        configured = self.writer_model if task == "writer" else self.assistant_model if task == "assistant" else None
+        return configured or requested or self.default_model or (self.models[0].id if self.models else None)
+
+
+def _effort(raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in ("", "none", "minimal", "low", "medium", "high"):
+        raise RuntimeError("GENERATION_REASONING_EFFORT must be one of none, minimal, low, medium, high (or empty)")
+    return value
+
+
+def _decimal_env(name: str, default: str) -> Decimal:
+    raw = os.environ.get(name, "").strip() or default
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise RuntimeError(f"{name} must be a decimal amount in USD") from None
+    if not value.is_finite() or value < 0:
+        raise RuntimeError(f"{name} must be a non-negative amount in USD")
+    return value
+
+
+def _http_url(name: str, default: str) -> str:
+    value = (os.environ.get(name, "").strip() or default).rstrip("/")
+    if not re.match(r"^https?://[^\s/]+", value):
+        raise RuntimeError(f"{name} must be an http(s) URL")
+    return value
+
+
+def parse_generation_models(raw: str) -> tuple[GenerationModel, ...]:
+    """"ollama:qwen3:8b-q4_K_M, openrouter:vendor/model" -> allowlist. Invalid entries stop startup (no guessing)."""
+    models: list[GenerationModel] = []
+    for entry in (e.strip() for e in raw.split(",")):
+        if not entry:
+            continue
+        provider, _, model = entry.partition(":")
+        if provider not in GENERATION_PROVIDERS or not _MODEL_ID.match(model) or "//" in model:  # an id, never a URL
+            raise RuntimeError("GENERATION_MODELS entries must look like ollama:<model> or openrouter:<vendor/model>")
+        if all(m.id != entry for m in models):
+            models.append(GenerationModel(provider, model))
+    return tuple(models)
+
+
+def get_generation_settings() -> GenerationSettings:
+    models = parse_generation_models(os.environ.get("GENERATION_MODELS", ""))
+    default = os.environ.get("GENERATION_DEFAULT_MODEL", "").strip() or None
+    if default and all(m.id != default for m in models):
+        raise RuntimeError("GENERATION_DEFAULT_MODEL must be one of GENERATION_MODELS")
+    if default is None:  # a local model may be the implicit default; a paid one never is
+        default = next((m.id for m in models if m.local), None)
+    tasks = {}
+    for name in ("GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL"):
+        tasks[name] = os.environ.get(name, "").strip() or None
+        if tasks[name] and all(m.id != tasks[name] for m in models):
+            raise RuntimeError(f"{name} must be one of GENERATION_MODELS")
+    return GenerationSettings(
+        models=models,
+        default_model=default,
+        openrouter_api_key=os.environ.get("OPENROUTER_API_KEY", "").strip(),
+        ollama_base_url=_http_url("GENERATION_OLLAMA_BASE_URL", "http://ollama:11434/v1"),
+        monthly_budget_usd=_decimal_env("GENERATION_MONTHLY_BUDGET_USD", "5.00"),
+        max_cost_per_generation_usd=_decimal_env("GENERATION_MAX_COST_USD", "0.25"),
+        max_output_tokens=_int_env("GENERATION_MAX_OUTPUT_TOKENS", 4000),
+        timeout_seconds=_int_env("GENERATION_TIMEOUT_SECONDS", 300),
+        require_zdr=_bool_env("OPENROUTER_REQUIRE_ZDR", False),
+        reasoning_effort=_effort(os.environ.get("GENERATION_REASONING_EFFORT", "")),
+        writer_model=tasks["GENERATION_WRITER_MODEL"],
+        assistant_model=tasks["GENERATION_ASSISTANT_MODEL"],
+    )
+
+
 @dataclass(frozen=True)
 class DiscoverySettingsEnv:
     """Discovery provider switches and request budgets. JSearch is off unless explicitly enabled with a key."""
@@ -134,6 +256,30 @@ def get_discovery_env() -> DiscoverySettingsEnv:
         sync_concurrency=_int_env("DISCOVERY_SYNC_CONCURRENCY", 2),
         min_resync_minutes=_int_env("DISCOVERY_MIN_RESYNC_MINUTES", 60, minimum=0),
         max_verifications_per_run=_int_env("DISCOVERY_MAX_VERIFICATIONS_PER_RUN", 5, minimum=0),
+    )
+
+
+@dataclass(frozen=True)
+class MatchingQueueEnv:
+    """Automatic AI matching queue (Stage 2D.9B). The model, its timeout and the daily limit are the AI_* settings."""
+
+    worker_enabled: bool = True  # off = queued assessments wait (tests)
+    concurrency: int = 1  # model calls at the same time, across every API process (enforced at claim)
+    max_attempts: int = 3  # per task; provider outages don't count (they pause the whole queue instead)
+    max_enqueue: int = 5000  # jobs queued by one action; the rest are queued by the next one
+    retry_base_seconds: int = 60  # backoff after a failed attempt: base, 2x base, ...
+    outage_backoff_seconds: int = 300  # first pause after the local model is unreachable (doubles, at most 1 h)
+    poll_seconds: float = 5.0
+
+
+def get_matching_queue_env() -> MatchingQueueEnv:
+    return MatchingQueueEnv(
+        worker_enabled=_bool_env("MATCHING_WORKER_ENABLED", True),
+        concurrency=min(_int_env("MATCHING_CONCURRENCY", 1), 4),
+        max_attempts=_int_env("MATCHING_MAX_ATTEMPTS", 3),
+        max_enqueue=_int_env("MATCHING_MAX_ENQUEUE", 5000),
+        retry_base_seconds=_int_env("MATCHING_RETRY_BASE_SECONDS", 60),
+        outage_backoff_seconds=_int_env("MATCHING_OUTAGE_BACKOFF_SECONDS", 300),
     )
 
 

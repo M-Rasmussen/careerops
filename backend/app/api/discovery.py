@@ -157,10 +157,15 @@ def _job_query(
         [], description="Repeatable. Jobs without a stated type are included only when 'unknown' is selected"
     ),
     sort: DiscoverySort = "discovered",
+    experience_fit: Literal[service.FIT_FILTERS] | None = Query(None, description="AI experience fit"),  # type: ignore[valid-type]
+    occupations: Literal["relevant", "excluded", "all"] = Query(
+        "relevant", description="Career-role eligibility: relevant = hide excluded occupations (eligible, unclear and "
+                                "not yet classified stay); excluded = only excluded ones; all"),
 ) -> service.JobQuery:
     return service.JobQuery(
         filter_result, review_status, provider, q, hide_duplicates, company_id, role_family, location, workplace,
-        seniority, min_salary, salary_currency, posted_within_days, saved_state, tuple(employment_type), sort,
+        seniority, min_salary, salary_currency, posted_within_days, saved_state, tuple(employment_type), sort, experience_fit,
+        occupations,
     )
 
 

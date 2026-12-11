@@ -19,7 +19,7 @@ from app.schemas import (
 from app.services.applicant_profile import COLLECTIONS, completeness, get_profile
 
 FIELDS = tuple(ApplicantProfileUpdate.model_fields)
-SECTIONS = tuple(COLLECTIONS)  # links, education, experience, skills
+SECTIONS = tuple(COLLECTIONS)  # links, education, experience, skills, projects
 
 
 class InfoNotFoundError(Exception):
@@ -107,7 +107,9 @@ def _save(session: Session, application_id: uuid.UUID, version: int, change: Any
             raise NotEditableError
         if row.version != version:
             raise VersionConflictError
-        snapshot = ApplicantSnapshot.model_validate(change(ApplicantSnapshot.model_validate(row.snapshot).model_dump(mode="json")))
+        # A stored version-1 snapshot is upgraded on save: it reads as version 2 with no projects.
+        changed = change(ApplicantSnapshot.model_validate(row.snapshot).model_dump(mode="json")) | {"schema_version": 2}
+        snapshot = ApplicantSnapshot.model_validate(changed)
         row.snapshot = snapshot.model_dump(mode="json")
         row.version += 1
         session.commit()
