@@ -181,3 +181,34 @@ def test_retries_are_bounded(client: TestClient, db_session: Session, factory: C
     work(factory, provider)
     assert writer_calls(provider) - before == resume_preparation.MAX_WRITER_CALLS == 4
     assert ok(client.get(prep_url(app_id)))["status"] == "ready" and not work(factory, provider)
+
+
+# E. A change the revision didn't make stays pending (marked), the applied ones leave; page fitting keeps each applied
+# change (a shorter version that trades one requested change for another is refused).
+def test_unapplied_requests_stay_and_shortening_keeps_each_applied_change(
+        client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any,  # noqa: F811
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    app_id, provider = ready(client, factory, model)
+    flows = change("Mention flows.", {"action": "add", "where": "", "old": "", "new": "flows"})
+    kafka = change("Add my Kafka streaming work.", {"action": "add", "where": "", "old": "",
+                                                    "new": "Built Kafka streaming pipelines for claims"})
+    with factory() as session:
+        for c in (flows, kafka):
+            resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
+                                       change=c, start=False)
+        session.commit()
+    measured = iter([2, 1, 9, 9])
+    monkeypatch.setattr(resume_preparation, "_pages", lambda *_: next(measured))
+    traded = {**FIRST, "experience": [{"ref": "X1", "bullets": [
+        b("Resolved failures across 152 daily automated tests", "X1.5"),
+        b("Built Kafka streaming pipelines for claims", "X1.5")]}]}  # shorter, but "flows" is gone
+    provider._replies += [reply(FIRST), reply(FIRST), reply(traded)]  # revision, corrected attempt, shortening
+    ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)
+    assert work(factory, provider)
+    prep = ok(client.get(prep_url(app_id)))
+    kept = db_session.get(DocumentDraft, uuid.UUID(prep["draft_id"]))
+    assert "flows" in json.dumps(kept.content)  # the shortened version lost an applied change: not used
+    assert kept.verification["page"] == {"pages": 2, "attempted": True, "corrected": False, "fits": False}
+    assert [(r["instruction"], r["unapplied"]) for r in prep["requests"]] == [("Add my Kafka streaming work.", True)]
+    assert prep["status"] == "ready"  # nothing re-queued by itself
+    assert "kept the request" in ok(client.get(url(app_id)))["messages"][-1]["content"]

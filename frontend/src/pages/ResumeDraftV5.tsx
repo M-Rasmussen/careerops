@@ -19,10 +19,11 @@ type Part = "experience" | "projects";
 type Kinds = Record<string, "heading" | "context" | "accomplishment">;
 const LINK_LABELS: Record<string, string> = { repository: "GitHub", demo: "Live demo", link: "Link" };
 
-// resume-draft-v6, v7 and resume-revise-v1 have v5's structure (only the generation instructions and context differ).
-const V5_FAMILY = [V5, "resume-draft-v6", "resume-draft-v7", "resume-revise-v1"];
+/** The v5-family structure (skill_groups, grouped bullets): the server says so (`layout`, from its one list of versions);
+ * without it, the content's own shape decides. The client keeps no list of prompt versions. */
 export function isV5(draft: DocumentDraft): boolean {
-  return V5_FAMILY.includes(draft.prompt_version);
+  if (draft.layout) return draft.layout === "sections";
+  return !!draft.content && "skill_groups" in draft.content;
 }
 
 const clone = (c: ResumeDraftV5Content): ResumeDraftV5Content => JSON.parse(JSON.stringify(c)) as ResumeDraftV5Content;
@@ -173,7 +174,6 @@ export function availableProjects(c: ResumeDraftV5Content, ev: DraftEvidence): {
   return ev.projects.filter((r) => !included.has(r.ref)).map((record) => ({ record, listed: c.omitted.includes(record.ref) }));
 }
 
-const V8 = new Set(["resume-draft-v8", "resume-revise-v2", "resume-draft-v9", "resume-revise-v3"]); // groups follow the bullets
 
 export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
   draft: DocumentDraft; work: ResumeDraftV5Content; editable: boolean; dirty: boolean;
@@ -228,7 +228,7 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
           ))}</p>
         )}
         {issuesAt(`${part}[${i}]`).map((x, n) => <p key={n} className="error-text small">{x.message}</p>)}
-        {grouped(ev, kinds, s, V8.has(draft.prompt_version)).map(({ key, items }) => (
+        {grouped(ev, kinds, s, !!draft.groups_follow_bullets).map(({ key, items }) => (
           <div key={key ?? "none"} className="draft-group" role="group" aria-label={key ? fact(ev, key)?.text : "Without a heading"}>
             {key && <h5 title="From your evidence, exactly as written (read-only)">{fact(ev, key)?.text}</h5>}
             <ul className="draft-lines">
@@ -421,6 +421,19 @@ function SkillsEditor({ work, options, editable, onChange }: {
   );
 }
 
+/** The whole summary replaced by the applicant's own paragraph: its sentences take the old ones' place (never added
+ * after them). Each new sentence cites what the old summary cited (citations are evidence links, the wording is the
+ * applicant's, so no claim checks apply to it). Up to 3 sentences of at most 300 characters (the schema's limits). */
+export function replaceSummary(work: ResumeDraftV5Content, paragraph: string): ResumeDraftV5Content | string {
+  const sentences = paragraph.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+(?=\S)/).filter(Boolean);
+  if (!sentences.length) return "Write the new summary first.";
+  if (sentences.length > 3) return "A summary has at most 3 sentences: combine or shorten some.";
+  if (sentences.some((x) => x.length > 300)) return "Each sentence can be at most 300 characters: split or shorten it.";
+  const cited = [...new Set([...work.summary, ...work.experience.flatMap((x) => x.bullets)].flatMap((x) => x.facts))].slice(0, 6);
+  if (!cited.length) return "There's no evidence on the résumé to link the summary to.";
+  return { ...work, summary: sentences.map((text) => ({ text, facts: [...cited] })) };
+}
+
 /** One paragraph; "Edit summary" opens its sentences (each keeps its own citations, so evidence is never reassigned)
  * with a live preview. Cancel returns to the saved sentences. */
 function SummaryEditor({ draft, work, editable, onChange, lines }: {
@@ -428,6 +441,8 @@ function SummaryEditor({ draft, work, editable, onChange, lines }: {
   lines: (editing: boolean) => ReactNode;
 }) {
   const [editing, setEditing] = useState(false);
+  const [replacing, setReplacing] = useState<string | null>(null); // the new paragraph being written
+  const [problem, setProblem] = useState<string | null>(null);
   const saved = draft.content && "skill_groups" in draft.content ? draft.content.summary : [];
   const paragraph = work.summary.map((s) => s.text).join(" ");
   const words = paragraph.split(/\s+/).filter(Boolean).length;
@@ -435,7 +450,13 @@ function SummaryEditor({ draft, work, editable, onChange, lines }: {
     <section aria-label="Summary">
       <div className="draft-section-head">
         <h3>Summary</h3>
-        {editable && !editing && <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit summary</button>}
+        {editable && !editing && replacing === null && (
+          <>
+            <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit summary</button>
+            <button type="button" className="btn btn-small" onClick={() => { setReplacing(paragraph); setProblem(null); }}>
+              Replace summary</button>
+          </>
+        )}
         {editing && (
           <>
             <button type="button" className="btn btn-small" onClick={() => setEditing(false)}>Done</button>
@@ -444,7 +465,22 @@ function SummaryEditor({ draft, work, editable, onChange, lines }: {
           </>
         )}
       </div>
-      {work.summary.length ? <p className="draft-summary">{paragraph}</p> : <p className="muted small">No summary.</p>}
+      {replacing !== null ? (
+        <div className="draft-replace">
+          <label>
+            <span>New summary (replaces the whole paragraph)</span>
+            <textarea value={replacing} rows={4} onChange={(e) => setReplacing(e.target.value)} />
+          </label>
+          {problem && <p className="error small" role="alert">{problem}</p>}
+          <button type="button" className="btn btn-small btn-primary" onClick={() => {
+            const next = replaceSummary(work, replacing);
+            if (typeof next === "string") return setProblem(next);
+            onChange(next); setReplacing(null);
+          }}>Use this summary</button>{" "}
+          <button type="button" className="btn btn-small btn-ghost" onClick={() => setReplacing(null)}>Cancel</button>
+          <p className="muted small">Then choose Save changes below: the preview and downloads use the saved revision.</p>
+        </div>
+      ) : work.summary.length ? <p className="draft-summary">{paragraph}</p> : <p className="muted small">No summary.</p>}
       {editing ? (
         <>
           <p className="muted small" role="note">

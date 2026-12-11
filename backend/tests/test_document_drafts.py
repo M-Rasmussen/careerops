@@ -148,6 +148,7 @@ def test_missing_cost_stays_charged_at_the_estimate(client: TestClient, app_id: 
     draft = generated(client, app_id, reply(cost=None), model=model)
     assert draft["status"] == "ready" and draft["usage"]["cost_status"] == "assumed"
     assert Decimal(draft["usage"]["estimated_cost_usd"]) > 0 and draft["usage"]["reported_cost_usd"] is None
+    assert (draft["layout"], draft["groups_follow_bullets"]) == ("text", False)  # v4: flat skills
 
 
 def test_budget_refusals_fail_the_draft_without_a_model_call(client: TestClient, app_id: str, model: Any) -> None:

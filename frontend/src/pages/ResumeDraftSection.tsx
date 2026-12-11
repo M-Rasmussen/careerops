@@ -9,6 +9,7 @@ import { useUnsavedWarning } from "../components/ProfileSections";
 import { formatTimestamp } from "../dates";
 import { Checks, DraftLine, recordFor, recordHeading } from "./DraftParts";
 import { V5DraftContent, isV5 } from "./ResumeDraftV5";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import type {
   CitedText, DocumentDraft, DocumentDraftSummary, GenerationStatus,
   RenderFormat, AnyDraftContent, ResumeDraftContent, ResumeDraftV5Content,
@@ -264,13 +265,19 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
           onDownloaded={() => { loaded.reload(); onDocumentCreated?.(); }} />
       )}
 
-      {draft.content && (work ? (
-        <V5DraftContent draft={draft} work={work} editable={draft.editable} dirty={dirty}
-          onChange={(next) => { setWork(next); setState({ kind: "idle" }); }} />
-      ) : (
-        <DraftContent draft={draft} edits={edits} editable={draft.editable}
-          onEdit={(at, text) => { setEdits((e) => ({ ...e, [at]: text })); setState({ kind: "idle" }); }} />
-      ))}
+      {draft.content && (
+        <ErrorBoundary label="This résumé draft" resetKey={`${draft.id}:${draft.version}`}>
+          {work ? (
+            <V5DraftContent draft={draft} work={work} editable={draft.editable} dirty={dirty}
+              onChange={(next) => { setWork(next); setState({ kind: "idle" }); }} />
+          ) : isV5(draft) ? (
+            <p className="error" role="alert">This draft's content is incomplete, so it can't be shown for editing. Preview and download still use the saved revision.</p>
+          ) : (
+            <DraftContent draft={draft} edits={edits} editable={draft.editable}
+              onEdit={(at, text) => { setEdits((e) => ({ ...e, [at]: text })); setState({ kind: "idle" }); }} />
+          )}
+        </ErrorBoundary>
+      )}
 
       {state.kind === "conflict" && (
         <div className="error" role="alert">

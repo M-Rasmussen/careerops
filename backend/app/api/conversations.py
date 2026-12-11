@@ -19,7 +19,7 @@ from app.api.resume_preparation import PreparationRead
 from app.services import ai_usage, conversation_memory, resume_preparation
 from app.services import conversations as service
 from app.services.worker import RESUME_WAKE
-from app.models import ApplicantProject
+from app.models import ApplicantExperience, ApplicantProject
 from sqlalchemy import select
 
 router = APIRouter(prefix="/api/applications/{application_id}/conversation", tags=["conversations"])
@@ -59,7 +59,8 @@ class ConversationRead(BaseModel):
     messages: list[MessageRead]
     learned: list[ProposalRead]
     preparation: PreparationRead
-    projects: list[ProjectRef]  # My Profile's projects (to choose one for details that need a project)
+    projects: list[ProjectRef]  # My Profile's projects (to choose one for details that need a job or project)
+    jobs: list[ProjectRef] = []  # My Profile's jobs ("Employer — Title"), the other choice
 
 
 class GroupAction(BaseModel):
@@ -69,6 +70,9 @@ class GroupAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["confirm", "dismiss", "undo"]
+    experience_id: uuid.UUID | None = None  # or a job (one of these three at most)
+    # confirm: "profile" saves to My Profile; "application" = true, but only for this application's résumés
+    scope: Literal["profile", "application"] = "profile"
     project_id: uuid.UUID | None = None
     new_project: Annotated[str, Field(min_length=1, max_length=200)] | None = None
 
@@ -91,14 +95,27 @@ def get_conversation(application_id: uuid.UUID, session: Session = Depends(get_d
 
 
 def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> ConversationRead:
+    projects = [ProjectRef(id=p.id, name=p.name) for p in session.scalars(
+        select(ApplicantProject).order_by(ApplicantProject.position))]
+    jobs = [ProjectRef(id=e.id, name=f"{e.employer} — {e.title}") for e in session.scalars(
+        select(ApplicantExperience).order_by(ApplicantExperience.position))]
+    names = {("projects", str(r.id)): r.name for r in projects} | {("experience", str(r.id)): r.name for r in jobs}
+
+    def where(payload: dict[str, Any]) -> str | None:
+        """Where a detail is (or would be) saved, for the applicant: "Employer — Title · Client: X" / "Project"."""
+        owner = payload.get("owner")
+        if not owner:
+            return None
+        label = names.get((owner[0], owner[1]), "a record no longer in My Profile")
+        return f"{label} · {payload['context']}" if payload.get("context") else label
+
     return ConversationRead(
         messages=[MessageRead.model_validate(m) for m in service.messages(session, conversation)],
-        learned=[ProposalRead.model_validate(p).model_copy(update={"payload": {**p.payload,
-                                                                         "needs_record": conversation_memory.needs_record(p)}})
+        learned=[ProposalRead.model_validate(p).model_copy(update={"payload": {
+            **p.payload, "needs_record": conversation_memory.needs_record(p), "where": where(p.payload)}})
                  for p in (conversation_memory.for_conversation(session, conversation.id) if conversation else [])],
         preparation=PreparationRead(**resume_preparation.view(session, application_id)),
-        projects=[ProjectRef(id=p.id, name=p.name) for p in session.scalars(
-            select(ApplicantProject).order_by(ApplicantProject.position))])
+        projects=projects, jobs=jobs)
 
 
 @router.post("/messages", response_model=ConversationRead)
@@ -188,7 +205,8 @@ def learned_group(application_id: uuid.UUID, message_id: uuid.UUID, payload: Gro
             raise conversation_memory.ProposalError("Not found", 404)
         if payload.action == "confirm":
             conversation_memory.resolve(session, conversation.id, message_id, application_id,
-                                        project_id=payload.project_id, new_project=payload.new_project)
+                                        project_id=payload.project_id, new_project=payload.new_project,
+                                        experience_id=payload.experience_id, scope=payload.scope)
         elif payload.action == "dismiss":
             conversation_memory.dismiss_group(session, conversation.id, message_id)
         else:

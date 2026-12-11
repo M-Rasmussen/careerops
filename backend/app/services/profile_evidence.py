@@ -221,11 +221,18 @@ def entries(session: Session) -> tuple[Entry, ...]:
                        r.context) for r in rows)
 
 
-def current_evidence(session: Session) -> ResumeEvidence:
+def current_evidence(session: Session, application_id: uuid.UUID | None = None) -> ResumeEvidence:
     """My Profile as evidence now (records, then their detailed entries), read under the shared profile lock so a
-    concurrent profile write is wholly in or wholly out. The one source for resume generation and job matching."""
+    concurrent profile write is wholly in or wholly out. The one source for resume generation and job matching.
+    `application_id`: also that application's details the applicant confirmed for its résumé only (not My Profile),
+    each after its own job's or project's statements; matching never passes one."""
     lock_profile(session, shared=True)
-    return build_evidence(snapshot_from_profile(get_profile(session)), items=profile_statements.evidence_items(session))
+    items = profile_statements.evidence_items(session)
+    if application_id is not None:
+        from app.services.conversation_memory import application_items
+        for record_id, extra in application_items(session, application_id, items).items():
+            items[record_id] = (*items.get(record_id, ()), *extra)
+    return build_evidence(snapshot_from_profile(get_profile(session)), items=items)
 
 
 def entry_read(e: ApplicantEvidenceEntry) -> dict[str, Any]:

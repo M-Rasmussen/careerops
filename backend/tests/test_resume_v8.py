@@ -136,7 +136,9 @@ def test_a_change_not_made_is_retried_once_and_reported(
         assert final.revision_of == attempt.revision_of != None  # both revise the résumé the change was for  # noqa: E711
         assert final.verification["retried"] is True
         assert final.verification["requests"][0]["status"] == "not_applied"
-        assert prep.requests == []  # handled (and reported), not repeated forever
+        # Kept in Pending changes (marked) for the applicant to reword or retry; never retried again by itself.
+        assert [(r["verbatim"], r["unapplied"]) for r in prep.requests] == [("Take Jira out of the Telecom work.", True)]
+        assert prep.status == "ready"
     note = ok(client.get(url(app_id)))["messages"][-1]["content"]
     assert "couldn't confirm" in note and "Jira" in note
 

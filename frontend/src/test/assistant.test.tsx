@@ -112,8 +112,9 @@ describe("Career assistant", () => {
   });
 });
 
-const learned = (id: string, status: LearnedItem["status"], text: string, reason: string | null = null): LearnedItem =>
-  ({ id, message_id: "u0", action: "add", status, auto: status === "accepted", payload: { text, nature: "experience" },
+const learned = (id: string, status: LearnedItem["status"], text: string, reason: string | null = null,
+  where = "Example Corp — Engineer"): LearnedItem =>
+  ({ id, message_id: "u0", action: "add", status, auto: status === "accepted", payload: { text, nature: "experience", where },
      reason, created_at: "2026-12-10T10:00:00Z" });
 
 describe("Résumé assistant", () => {
@@ -126,12 +127,12 @@ describe("Résumé assistant", () => {
                   message_id: "u2" }],
     });
     const { id, section } = await open(adapter);
-    expect(await within(section).findByText(/Saved to My Profile: experience: “Migrated 3 services/)).toBeInTheDocument();
+    expect(await within(section).findByText(/Saved to My Profile: Example Corp — Engineer: experience: “Migrated 3 services/)).toBeInTheDocument();
     await userEvent.click(within(section).getByRole("button", { name: "Undo" }));
     expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "undo" });
     expect(within(section).getByText(/You sounded unsure/)).toBeInTheDocument();
     await userEvent.click(within(section).getByRole("button", { name: "Save" }));
-    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u2", { action: "confirm" });
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u2", { action: "confirm", scope: "profile" });
   });
 
   it("summarizes a new project and its details in one line", async () => {
@@ -139,21 +140,59 @@ describe("Résumé assistant", () => {
       payload: { name: "Java Test Automation Framework", new: true, fields: { technologies: ["Selenium WebDriver", "TestNG"] } } };
     const { adapter } = adapterWith(CLOUD, {}, {
       messages: [msg("u0", "user", "I built a Java Test Automation Framework.")],
-      learned: [project, learned("l1", "accepted", "Implemented parallel test execution"),
-                learned("l2", "accepted", "Implemented automated screenshot capture")],
+      learned: [project, learned("l1", "accepted", "Implemented parallel test execution", null, "Java Test Automation Framework"),
+                learned("l2", "accepted", "Implemented automated screenshot capture", null, "Java Test Automation Framework")],
     });
     const { section } = await open(adapter);
     expect(await within(section).findByText(
-      /Saved to My Profile: new project “Java Test Automation Framework” · 2 details · Selenium WebDriver, TestNG/)).toBeInTheDocument();
+      /Saved to My Profile: Java Test Automation Framework: new project, 2 details, Selenium WebDriver, TestNG/)).toBeInTheDocument();
     expect(within(section).queryByText(/“Implemented parallel test execution”/)).not.toBeInTheDocument();
     await userEvent.click(within(section).getByRole("button", { name: "Details" }));
     expect(within(section).getByText(/“Implemented parallel test execution”/)).toBeInTheDocument();
   });
 
+  it("keeps each detail with its own job, client or project (one message, several places)", async () => {
+    const at = (id: string, text: string, where: string, technologies: string[]): LearnedItem =>
+      ({ ...learned(id, "accepted", text, null, where), payload: { text, nature: "experience", where, technologies } });
+    const { adapter } = adapterWith(CLOUD, {}, {
+      messages: [msg("u0", "user", "Apex and an LWC component at AT&T; React and Vite on CareerOps.")],
+      learned: [at("l1", "Developed a custom LWC component", "Example Consulting — Engineer · Client: AT&T", ["Lightning Web Components"]),
+                at("l2", "Tested it in Chrome and Edge", "Example Consulting — Engineer · Client: AT&T", []),
+                at("l3", "Built the frontend with React", "CareerOps", ["React"])],
+    });
+    const { section } = await open(adapter);
+    const line = await within(section).findByText(/Saved to My Profile/);
+    expect(line).toHaveTextContent(
+      "Example Consulting — Engineer · Client: AT&T: 2 details, Lightning Web Components · CareerOps: experience: “Built the frontend with React”, React");
+  });
+
+  it("offers My Profile's jobs as well as projects, so a detail can always be saved", async () => {
+    const need: LearnedItem = { ...learned("l1", "pending", "Used Vite for builds", "Which job or project is this part of?"),
+      payload: { text: "Used Vite for builds", nature: "experience", needs_record: "experience", where: null } };
+    const { adapter } = adapterWith(CLOUD, {}, {
+      messages: [msg("u0", "user", "I used Vite for builds.")], learned: [need],
+      projects: [{ id: "p1", name: "CareerOps" }], jobs: [{ id: "j1", name: "Example Consulting — Engineer" }],
+    });
+    const { id, section } = await open(adapter);
+    const save = await within(section).findByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await userEvent.selectOptions(within(section).getByRole("combobox", { name: "Where does this belong?" }), "Example Consulting — Engineer");
+    await userEvent.click(save);
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", scope: "profile", experience_id: "j1" });
+  });
+
+  it("keeps a detail for this résumé only without saving it to My Profile", async () => {
+    const need: LearnedItem = { ...learned("l1", "pending", "Wrote test plans for QA", "You sounded unsure, so I didn't save it automatically.") };
+    const { adapter } = adapterWith(CLOUD, {}, { messages: [msg("u0", "user", "I think I wrote test plans for QA.")], learned: [need] });
+    const { id, section } = await open(adapter);
+    await userEvent.click(await within(section).findByRole("button", { name: "Only for this résumé" }));
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", scope: "application" });
+  });
+
   it("asks once for the project of details that need one", async () => {
     const need = (id: string, text: string): LearnedItem =>
       ({ ...learned(id, "pending", text, "Which job or project is this part of?"),
-         payload: { text, nature: "project", needs_record: "projects" } });
+         payload: { text, nature: "project", needs_record: "projects", where: null } });
     const { adapter } = adapterWith(CLOUD, {}, {
       messages: [msg("u0", "user", "I implemented parallel test execution and screenshot capture.")],
       learned: [need("l1", "Implemented parallel test execution"), need("l2", "Implemented screenshot capture")],
@@ -161,12 +200,12 @@ describe("Résumé assistant", () => {
     });
     const { id, section } = await open(adapter);
     const save = await within(section).findByRole("button", { name: "Save" });
-    expect(within(section).getAllByRole("combobox", { name: "Project" })).toHaveLength(1); // one choice for the message
+    expect(within(section).getAllByRole("combobox", { name: "Where does this belong?" })).toHaveLength(1); // one choice for the message
     expect(save).toBeDisabled();
-    await userEvent.selectOptions(within(section).getByRole("combobox", { name: "Project" }), "New project…");
+    await userEvent.selectOptions(within(section).getByRole("combobox", { name: "Where does this belong?" }), "New project…");
     await userEvent.type(within(section).getByRole("textbox", { name: "New project name" }), "Java Test Automation Framework");
     await userEvent.click(save);
-    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", new_project: "Java Test Automation Framework" });
+    expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", scope: "profile", new_project: "Java Test Automation Framework" });
   });
 
   it("consults before writing, and Skip generates the résumé now", async () => {

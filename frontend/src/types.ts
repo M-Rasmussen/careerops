@@ -945,6 +945,10 @@ export interface DocumentDraft extends DocumentDraftSummary {
   /** Ready, and the application is still being prepared. */
   editable: boolean;
   prompt_version: string;
+  /** How to show it, from the server: sections = the v5-family structure, text = v2-v4. */
+  layout?: "sections" | "text";
+  /** v8-style drafts: a job's client groups follow the order of its bullets. */
+  groups_follow_bullets?: boolean;
   snapshot_version: number;
   evidence: DraftEvidence;
   generated: AnyDraftContent | null;
@@ -1042,7 +1046,8 @@ export interface ResumePreparation {
   updated_at: string | null;
   /** Change requests waiting for, or in, a revision (kept until a revision applies them). */
   pending_requests?: number;
-  requests?: { id: string | null; instruction: string; at: string | null }[];
+  /** unapplied: the last revision tried it and it wasn't found on the résumé (kept for another try). */
+  requests?: { id: string | null; instruction: string; at: string | null; unapplied?: boolean }[];
 }
 
 /** Something the assistant learned from the conversation: accepted = saved to My Profile's professional knowledge,
@@ -1059,17 +1064,30 @@ export interface LearnedItem {
     text?: string; nature?: string; old_text?: string; context?: string | null; technologies?: string[];
     needs_record?: "experience" | "projects" | null; name?: string; new?: boolean;
     fields?: { technologies?: string[] }; changes?: Record<string, unknown>;
+    /** Where it is (or would be) saved: "Employer — Title · Client: X" or the project's name. */
+    where?: string | null;
+    retract?: boolean;
+    /** Confirmed for this application's résumés only (not saved to My Profile). */
+    application_only?: boolean;
   };
   reason: string | null;
   created_at: string;
+}
+
+/** Confirm/dismiss/undo everything learned from one message; confirm names at most one job or project. */
+export interface GroupBody {
+  action: "confirm" | "dismiss" | "undo"; experience_id?: string; project_id?: string; new_project?: string;
+  /** confirm: application = true, but used only for this application's résumés (My Profile unchanged). */
+  scope?: "profile" | "application";
 }
 
 export interface Conversation {
   messages: ConversationMessage[];
   learned: LearnedItem[];
   preparation: ResumePreparation;
-  /** My Profile's projects (to choose one for details that need a project). */
+  /** My Profile's projects and jobs ("Employer — Title"): the choices for details that need one. */
   projects: { id: string; name: string }[];
+  jobs?: { id: string; name: string }[];
 }
 
 export interface DataAdapter {
@@ -1192,7 +1210,7 @@ export interface DataAdapter {
   updateLearned(applicationId: string, itemId: string, action: "confirm" | "dismiss" | "undo"): Promise<Conversation>;
   /** Everything learned from one message at once; confirm may name the project for details that need one. */
   updateLearnedGroup(applicationId: string, messageId: string,
-    body: { action: "confirm" | "dismiss" | "undo"; project_id?: string; new_project?: string }): Promise<Conversation>;
+    body: GroupBody): Promise<Conversation>;
   /** Saves a résumé line the applicant wrote to My Profile, under the job/project (and client group) it's on.
    * `added` false: My Profile already says exactly that. */
   rememberDraftLine(applicationId: string, draftId: string, line: { ref: string; text: string; facts: string[] }):

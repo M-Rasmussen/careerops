@@ -438,6 +438,32 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
   (N) / Formatting issue (preview over one page) / Résumé ready / Generation failed (current résumé unchanged, requests
   kept). Pending changes panel with Remove and Generate updated résumé.
 
+**Résumé assistant reliability, context and attribution (no migration):**
+- **Draft layout comes from the server:** `GET …/document-drafts/{id}` adds `layout` ("sections" = any `resume_draft_v5.FAMILY`
+  version, "text" = v2-v4) and `groups_follow_bullets` (`V8_VERSIONS`). The frontend keeps no prompt-version lists
+  (`isV5` reads `layout`, else the content's shape); before this, v8/v9/revise-v2/v3 drafts fell into the v4 view and
+  crashed the page. `components/ErrorBoundary.tsx` wraps every page (Layout) and the draft view: a render error shows a
+  contained message with Try again, never a blank app.
+- **Attribution** (`conversation_memory.assess`): a denial (`DENIAL`: "did not", "no … experience", "haven't"…) is never
+  saved; as a correction it takes the old statement back (`payload.retract`; undo restores it). A fact labelled job
+  experience whose own words say "personal/side project" is project work. The group confirm also takes
+  `experience_id` (one of My Profile's jobs; at most one of experience_id / project_id / new_project), so a detail
+  without an owner can always be saved; the UI offers one "Where does this belong?" selector (Jobs, Projects, New
+  project…). `GET …/conversation` adds `jobs` and each learned item's `payload.where` ("Employer — Title · Client: X" /
+  project); the saved line is grouped by place.
+- **This résumé only:** confirm with `scope: "application"` = true but not saved to My Profile (proposal `dismissed` +
+  `payload.application_only`; refused for new projects and corrections). `profile_evidence.current_evidence(session,
+  application_id)` (generation, revision, questions; never matching) appends them to their job/project as facts
+  (`Item.origin` "conversation" → source `conversation:<proposal id>`, under the job's client group), frozen with the
+  draft; exact duplicates of My Profile skipped. Undo ("Stop using") → `undone`. Not now = not used anywhere.
+- **Revisions:** a request whose checklist was found `not_applied` stays in Pending changes (`unapplied: true`, never
+  re-queued by itself); the page-fitting attempt is kept only if every change applied before is still applied (per
+  change, not a count).
+- **Manual editing:** "Replace summary" (`ResumeDraftV5.replaceSummary`): one paragraph replaces every old sentence (≤3
+  sentences of ≤300 chars), each citing the old summary's facts; the applicant's wording gets no claim checks.
+- Tests: `test_experience_attribution.py` (Scenarios A, B, F, this-résumé-only), version/boundary tests in
+  `resumeDraftsV5.test.tsx`; conftest clears the developer's task-model/effort variables.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

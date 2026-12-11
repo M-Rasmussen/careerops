@@ -125,7 +125,7 @@ def start(session: Session, settings: GenerationSettings, application_id: uuid.U
             raise DraftConflictError("A resume is already being generated for this application.")
         # The latest saved My Profile, captured here, before the model is called: this draft's evidence never changes
         # afterwards, whatever happens to My Profile or the application's own (historical) applicant information.
-        evidence = replace(require_evidence(profile_evidence.current_evidence(session)), baseline=baseline)
+        evidence = replace(require_evidence(profile_evidence.current_evidence(session, application_id)), baseline=baseline)
         if version in V8_VERSIONS:  # v8: standing preferences, withdrawn statements and the requests, frozen too
             evidence = replace(evidence, preferences=resume_preferences(session),
                                withdrawn=profile_statements.withdrawn_texts(session), stated=stated)
@@ -506,6 +506,10 @@ def view(session: Session, draft: DocumentDraft, editable: bool) -> dict[str, An
     return {
         **summary(draft), "version": draft.version, "editable": editable, "prompt_version": draft.prompt_version,
         "snapshot_version": draft.snapshot_version, "evidence": draft.evidence, "generated": generated,
+        # How the client shows it, decided here from the recorded version (the one list of versions, resume_versions):
+        # "sections" = the v5-family structure (skill_groups, grouped bullets), "text" = v2-v4 (flat skills).
+        "layout": "sections" if draft.prompt_version in V5_FAMILY else "text",
+        "groups_follow_bullets": draft.prompt_version in V8_VERSIONS,
         "content": content,
         "resume": assemble(evidence, content, generated, draft.prompt_version) if content else None,
         "report": report,

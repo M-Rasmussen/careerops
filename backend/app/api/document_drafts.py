@@ -81,6 +81,8 @@ class DocumentDraftRead(DocumentDraftSummary):
     version: int
     editable: bool  # ready, and the application is still being prepared
     prompt_version: str
+    layout: Literal["sections", "text"]  # sections = v5-family structure; the client never keeps its own version list
+    groups_follow_bullets: bool  # v8-style: a job's client groups follow the order of its bullets
     snapshot_version: int
     evidence: dict[str, Any]  # the facts the draft was generated and is checked against
     generated: Content | None  # the model's original output (never changes)

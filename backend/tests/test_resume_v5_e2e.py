@@ -170,3 +170,10 @@ def test_a_stale_version_is_refused(client: TestClient, e_draft: tuple[str, dict
     app_id, draft = e_draft
     save(client, app_id, draft, copy.deepcopy(draft["content"]))  # version 1 -> 2 (e.g. another tab)
     assert client.patch(url(app_id, f"/{draft['id']}"), json={"version": 1, "content": draft["content"]}).status_code == 409
+
+
+def test_the_server_says_how_to_show_a_draft(client: TestClient, e_draft: tuple[str, dict]) -> None:
+    """The client keeps no list of prompt versions: the read tells it the structure (any v5-family version)."""
+    _, draft = e_draft
+    assert draft["prompt_version"] == "resume-draft-v9"
+    assert draft["layout"] == "sections" and draft["groups_follow_bullets"] is True

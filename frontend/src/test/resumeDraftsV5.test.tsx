@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
-import { addSkill, availableProjects, grouped, moveBullet, moveSkill, restoreRecord, unusedFacts } from "../pages/ResumeDraftV5";
+import { addSkill, availableProjects, grouped, moveBullet, moveSkill, replaceSummary, restoreRecord, unusedFacts } from "../pages/ResumeDraftV5";
 import type { DataAdapter, DocumentDraft, ResumeDraftV5Content } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 
@@ -135,6 +135,60 @@ describe("v5 structure", () => {
     expect(draftArea().queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
     expect(draftArea().queryByRole("button", { name: /Add skill/ })).not.toBeInTheDocument();
     expect(draftArea().queryByRole("textbox")).not.toBeInTheDocument();
+  });
+});
+
+describe("résumé versions are shown by their structure, not a client-side version list", () => {
+  it.each(["resume-draft-v8", "resume-revise-v2", "resume-draft-v9", "resume-revise-v3", "resume-draft-v42"])(
+    "opens a %s draft in the structured editor", async (version) => {
+      await open(adapterWith(makeDraft({ prompt_version: version, layout: "sections", groups_follow_bullets: true })));
+      expect(draftArea().getByRole("region", { name: "Technical skills" })).toBeInTheDocument();
+    });
+
+  it("falls back to the content's shape when the server doesn't say", async () => {
+    await open(adapterWith(makeDraft({ prompt_version: "resume-draft-v9", layout: undefined })));
+    expect(draftArea().getByRole("region", { name: "Technical skills" })).toBeInTheDocument();
+  });
+
+  it("contains malformed content to the draft panel instead of blanking the page", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const broken = makeDraft({ layout: "text", content: { summary: [] } as unknown as ResumeDraftV5Content });
+    const adapter = adapterWith(broken);
+    const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    renderAt(`/applications/drafts/${app.id}`, adapter);
+    expect(await screen.findByText(/This résumé draft couldn't be displayed/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Employer application" })).toBeInTheDocument(); // the rest of the page stays
+    spy.mockRestore();
+  });
+});
+
+describe("replacing the whole summary (Scenario D)", () => {
+  it("replaces every old sentence instead of keeping them after the new text", () => {
+    const next = replaceSummary(CONTENT, "QA engineer focused on test automation.  Writes clear test plans.") as ResumeDraftV5Content;
+    expect(next.summary.map((x) => x.text)).toEqual(["QA engineer focused on test automation.", "Writes clear test plans."]);
+    expect(next.summary[0].facts).toEqual(["X2.3", "X1.1", "X2.6", "X2.4"]); // what the old summary cited, then the jobs'
+    expect(next.experience).toBe(CONTENT.experience); // nothing else changes
+  });
+
+  it("explains limits instead of saving something the server would refuse", () => {
+    expect(replaceSummary(CONTENT, "  ")).toMatch(/Write the new summary/);
+    expect(replaceSummary(CONTENT, "One. Two. Three. Four.")).toMatch(/at most 3 sentences/);
+    expect(replaceSummary(CONTENT, `${"x".repeat(301)}.`)).toMatch(/300 characters/);
+  });
+
+  it("saves the replacement through the usual version-checked save", async () => {
+    const adapter = adapterWith(makeDraft());
+    await open(adapter);
+    await userEvent.click(draftArea().getByRole("button", { name: "Replace summary" }));
+    const box = draftArea().getByRole("textbox", { name: "New summary (replaces the whole paragraph)" });
+    await userEvent.clear(box);
+    await userEvent.click(box);
+    await userEvent.paste("QA engineer focused on test automation.");
+    await userEvent.click(draftArea().getByRole("button", { name: "Use this summary" }));
+    await save();
+    expect(saved(adapter).summary).toEqual([{ text: "QA engineer focused on test automation.", facts: ["X2.3", "X1.1", "X2.6", "X2.4"] }]);
+    expect((await draftArea().findAllByText("QA engineer focused on test automation.")).length).toBeGreaterThan(0);
+    expect(draftArea().queryByText(/Backend engineer who builds Java REST APIs/)).not.toBeInTheDocument();
   });
 });
 

@@ -217,6 +217,7 @@ function PendingChanges({ prep, busy, hasResume, onRemove, onGenerate }: {
         {requests.map((r, i) => (
           <li key={r.id ?? i}>
             {r.instruction}{" "}
+            {r.unapplied && <span className="warn-text">(not applied last time: reword it or try again) </span>}
             {r.id && (
               <button type="button" className="btn btn-small btn-ghost" disabled={busy} onClick={() => onRemove(r.id!)}>
                 Remove<span className="sr-only"> change {i + 1}</span>

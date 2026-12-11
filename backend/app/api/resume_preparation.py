@@ -22,6 +22,7 @@ class PendingRequest(BaseModel):
     id: str | None  # None only for a request stored before ids existed (it can't be removed individually)
     instruction: str
     at: str | None
+    unapplied: bool = False  # the last revision tried it and the check found it not applied: kept for another try
 
 
 class PreparationRead(BaseModel):

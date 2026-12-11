@@ -93,7 +93,8 @@ def test_model_allowlist_and_default(monkeypatch: pytest.MonkeyPatch) -> None:
     for bad in ("openai:gpt", "openrouter:", "openrouter:https://evil.example/x", "openrouter:a b", "qwen3"):
         with pytest.raises(RuntimeError):
             parse_generation_models(bad)
-    for name in ("GENERATION_MODELS", "GENERATION_DEFAULT_MODEL", "OPENROUTER_API_KEY"):
+    for name in ("GENERATION_MODELS", "GENERATION_DEFAULT_MODEL", "GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL",
+                 "GENERATION_MONTHLY_BUDGET_USD", "GENERATION_MAX_COST_USD", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     empty = get_generation_settings()
     assert (empty.models, empty.default_model, empty.cloud_configured) == ((), None, False)

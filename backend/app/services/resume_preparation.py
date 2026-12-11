@@ -264,7 +264,7 @@ def run_next(factory: Callable[[], Session], settings: GenerationSettings, *, pr
 
 
 def _finish(factory: Callable[[], Session], item: Claimed, *, note: str | None = None, consumed: bool = False,
-            **values: Any) -> bool:
+            unapplied: set[str] | frozenset[str] = frozenset(), **values: Any) -> bool:
     """Stores the outcome only if this process still holds the claim (else another worker took over: nothing kept).
     `consumed`: the claimed requests were applied, so they leave the list; requests that arrived meanwhile stay and
     queue the next revision."""
@@ -276,8 +276,9 @@ def _finish(factory: Callable[[], Session], item: Claimed, *, note: str | None =
             setattr(prep, name, value)
         prep.runner = prep.claimed_at = None
         if consumed:
-            claimed = {r.get("id") for r in item.requests}
-            prep.requests = [r for r in prep.requests or [] if r.get("id") not in claimed] if None not in claimed else \
+            claimed = {r.get("id") for r in item.requests} - set(unapplied)  # unapplied ones stay, marked
+            prep.requests = [{**r, "unapplied": True, "apply": False} if r.get("id") in unapplied else r
+                             for r in prep.requests or [] if r.get("id") not in claimed] if None not in claimed else \
                 list(prep.requests or [])[len(item.requests):]
         if prep.status == "ready" and any(r.get("apply") for r in prep.requests or []):
             # the applicant asked for these to be applied now while this revision ran: the next revision follows
@@ -299,7 +300,8 @@ def ask(factory: Callable[[], Session], settings: GenerationSettings, item: Clai
         provider: ModelProvider | None, catalog: pricing.PriceCatalog | None) -> list[str]:
     with factory() as session:
         baseline = resume_baseline.original_resume(session)
-        evidence = replace(profile_evidence.current_evidence(session), preferences=resume_preferences(session),
+        evidence = replace(profile_evidence.current_evidence(session, item.application_id),
+                           preferences=resume_preferences(session),
                            withdrawn=profile_statements.withdrawn_texts(session))
         application = session.get(Application, item.application_id)
         job = application.job  # type: ignore[union-attr]
@@ -380,8 +382,10 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
             fitted = _load(factory, fit_id)
             fit_results = revision_check.verify(fitted, items) if fitted and items else []
             fit_pages = _pages(factory, item.application_id, fit_id)
-            applied = sum(x["status"] == "applied" for x in results)
-            if fit_pages < page["pages"] and sum(x["status"] == "applied" for x in fit_results) >= applied:
+            # Kept only if shorter and every change applied before is still applied (each one, not just as many).
+            kept_all = all(f["status"] == "applied" for r, f in zip(results, fit_results) if r["status"] == "applied") \
+                and len(fit_results) == len(results)
+            if fit_pages < page["pages"] and kept_all:
                 _discard(factory, item.application_id, draft_id)
                 draft_id, after, results = fit_id, fitted, fit_results or results
                 page |= {"pages": fit_pages, "corrected": True}
@@ -409,8 +413,19 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
                  "so the one-page check failed. Ask me to shorten it, or edit it below.")
     elif page["corrected"]:
         note += "\n\nThe first version ran over one page, so I shortened it to fit."
+    # A request with a change found not applied stays pending (marked), so it's never lost with the ones that were.
+    unapplied, at = set(), 0
+    for r in requests:
+        n = len(r.get("checklist", []))
+        if any(x["status"] == "not_applied" for x in results[at:at + n]) and r.get("id"):
+            unapplied.add(r["id"])
+        at += n
+    if unapplied:
+        note += ("\n\nI kept the request" + ("s" if len(unapplied) > 1 else "") +
+                 " I couldn't apply in Pending changes: remove or reword them, then Generate updated résumé.")
     note += "\n\nTell me anything you'd like changed: I'll collect your changes until you choose Generate updated résumé."
-    _finish(factory, item, status="ready", draft_id=draft_id, questions_asked=True, note=note, consumed=True)
+    _finish(factory, item, status="ready", draft_id=draft_id, questions_asked=True, note=note, consumed=True,
+            unapplied=unapplied)
 
 
 def _draft(factory: Callable[[], Session], draft_id: uuid.UUID) -> DocumentDraft:
@@ -516,5 +531,5 @@ def read(prep: ResumePreparation | None, application_id: uuid.UUID) -> dict[str,
             "error": prep.error, "instruction": prep.instruction, "updated_at": prep.updated_at,
             "pending_requests": len(prep.requests or []),
             "requests": [{"id": r.get("id"), "instruction": (r.get("instruction") or r.get("verbatim") or "")[:500],
-                          "at": r.get("at")} for r in prep.requests or []]}
+                          "at": r.get("at"), "unapplied": bool(r.get("unapplied"))} for r in prep.requests or []]}
 

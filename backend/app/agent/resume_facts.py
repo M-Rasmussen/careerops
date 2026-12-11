@@ -183,6 +183,7 @@ class Item:
     text: str
     context_id: UUID | None = None  # accomplishments: their group (a heading item's id)
     technologies: tuple[str, ...] = ()  # named explicitly by the statement's source
+    origin: str = "statement"  # the fact's source prefix: "conversation" = confirmed for one application only
 
 
 def _item_facts(ref: str, items: tuple[Item, ...], grouped: bool) -> tuple[Fact, ...]:
@@ -198,7 +199,7 @@ def _item_facts(ref: str, items: tuple[Item, ...], grouped: bool) -> tuple[Fact,
         else:
             group = heads.get(it.context_id) if grouped and it.kind == "accomplishment" and it.context_id else None
             facts.append(Fact(fid, ref, "context" if it.kind == "context" else "accomplishment", it.text, group,
-                              f"statement:{it.id}"))
+                              f"{it.origin}:{it.id}"))
     return tuple(facts)
 
 
