@@ -541,6 +541,25 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
   résumés live with their application.
 - Tests: `backend/tests/test_frontend_simplification.py`, `frontend/src/test/simplification.test.tsx`.
 
+**Résumé workflow foundations, Phase 1A** (branch `feature/resume-workflow-foundations`, no migration):
+- **No cloud AI confirmations:** configuring a cloud model and its key on the server is the authorization. The
+  `window.confirm` before Career assistant messages and the per-session one before résumé work
+  (`pages/resumePreparation.ts`, sessionStorage `careerops-resume-cloud-confirmed`) are removed; nothing replaces them.
+  Spending caps, budgets, reservation/settlement, privacy routing and the server-side key are unchanged; destructive
+  actions keep their confirmations.
+- **Revision baseline = the résumé the workspace shows:** `resume_preparation.adopt_current` (called by `request()` unless a
+  worker is running) makes `current_draft()` (the preparation's ready draft, else the newest ready draft) the
+  preparation's `draft_id` when it names none that is still ready, so applications whose drafts predate preparations
+  revise that résumé (`resume-revise-v3`, `revision_of` set) instead of generating a new one. A valid current draft (a
+  restored revision) is never replaced; only v5-family drafts are adopted (v2-v4 text drafts and failed or other
+  applications' drafts never are: the next step is an initial generation). A change recorded on such an application
+  reads as ready with pending changes (task revise), not "ready to generate". No new model calls, retries or workers.
+- **Standing constraint for later phases:** every AI operation has a finite, backend-enforced budget (generation,
+  review, correction and provider retries all count; restarts never reset it); the model never decides how many calls
+  are made; limits reached = stop and keep the best valid résumé.
+- Tests: `backend/tests/test_resume_workflow_foundations.py`, "Cloud AI actions never ask for confirmation" in
+  `frontend/src/test/assistant.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

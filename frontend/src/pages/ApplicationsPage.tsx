@@ -57,8 +57,7 @@ export function ApplicationsPage() {
     setPrepError(null);
     try {
       for (const id of ids) {
-        const p = await startPreparation(data, generation.data, id);
-        if (!p) return;
+        const p = await startPreparation(data, id);
         setPreps((all) => ({ ...all, [id]: p }));
       }
     } catch (e) {

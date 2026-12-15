@@ -27,7 +27,6 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const [model, setModel] = useState("");
   const [waiting, setWaiting] = useState<string | null>(null); // the message being answered
   const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
   const log = useRef<HTMLDivElement>(null);
 
   const show = (c: Conversation) => {
@@ -57,11 +56,6 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const ask = async (content: string | null) => {
     if (!chosen || waiting !== null) return;
-    if (!chosen.local && !confirmed) {
-      if (!window.confirm(`Chat with ${chosen.model}? Each reply sends this job posting, your original resume, My Profile ` +
-        `(no contact details) and the conversation to OpenRouter, and may cost money.\n\n${status?.privacy.disclosure ?? ""}`)) return;
-      setConfirmed(true);
-    }
     setError(null);
     setWaiting(content ?? "");
     if (content !== null) setText("");
@@ -101,8 +95,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const writeNow = async () => {
     setError(null);
     try {
-      const p = await startPreparation(data, status, applicationId, "generate");
-      if (!p) return;
+      const p = await startPreparation(data, applicationId, "generate");
       setPreparation(p);
       onPreparation?.(p);
     } catch (e) {

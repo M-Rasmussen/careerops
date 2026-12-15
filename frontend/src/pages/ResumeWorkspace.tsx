@@ -30,7 +30,6 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
   onApplied: () => void; onDeleted: () => void;
 }) {
   const data = useData();
-  const generation = useAsync(() => data.getGenerationStatus(), [data]);
   const [params, setParams] = useSearchParams();
   // ?tab=assistant (older links, the dashboard) opens the résumé tab with the conversation.
   const tab: Tab = TABS.some((t) => t.id === params.get("tab")) ? (params.get("tab") as Tab) : "resume";
@@ -66,8 +65,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
     try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(null); }
   };
   const start = (task: "prepare" | "generate") => run(task, async () => {
-    const p = await startPreparation(data, generation.data, applicationId, task);
-    if (p) setPrep(p);
+    setPrep(await startPreparation(data, applicationId, task));
   });
   const download = (format: RenderFormat) => run(format, async () => {
     const draft = await data.getDocumentDraft(applicationId, draftId!);

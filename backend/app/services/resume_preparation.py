@@ -105,11 +105,15 @@ def request(session: Session, settings: GenerationSettings, application_id: uuid
         prep = ResumePreparation(application_id=application_id, questions_asked=False, status="new", task=task,
                                  model_id=model, requests=[])
         session.add(prep)
+    if prep.status != "preparing":  # a running worker keeps the résumé it claimed; it sets the new one when done
+        adopt_current(session, prep)
     if change:
         change = {"id": str(uuid.uuid4()), **change}
         prep.requests = [*(prep.requests or []), change]  # a new list: JSONB changes are tracked by assignment
     if not start:  # recorded only: pending until the applicant asks for the update
-        if prep.status == "new":  # no preparation yet: the requests wait for the first résumé
+        if prep.status == "new" and prep.draft_id is not None:  # an earlier résumé: the requests wait to revise it
+            prep.status, prep.task, prep.instruction, prep.questions_asked = "ready", "revise", describe(prep.requests), True
+        elif prep.status == "new":  # no résumé yet: the requests wait for the first one
             prep.status, prep.task, prep.instruction = "ready_to_generate", "generate", None
         session.commit()
         return prep
@@ -190,9 +194,10 @@ def restore(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) ->
     return prep
 
 
-def current_draft(session: Session, application_id: uuid.UUID) -> DocumentDraft | None:
+def current_draft(session: Session, application_id: uuid.UUID,
+                  prep: ResumePreparation | None = None) -> DocumentDraft | None:
     """The résumé the application works with: the preparation's current draft, else its newest ready draft."""
-    prep = session.get(ResumePreparation, application_id)
+    prep = prep if prep is not None else session.get(ResumePreparation, application_id)
     if prep is not None and prep.draft_id is not None:
         draft = session.get(DocumentDraft, prep.draft_id)
         if draft is not None and draft.status == "ready":
@@ -200,6 +205,18 @@ def current_draft(session: Session, application_id: uuid.UUID) -> DocumentDraft 
     return session.scalar(select(DocumentDraft).where(DocumentDraft.application_id == application_id,
                                                       DocumentDraft.status == "ready")
                           .order_by(DocumentDraft.created_at.desc()).limit(1))
+
+
+def adopt_current(session: Session, prep: ResumePreparation) -> None:
+    """The revision baseline is the résumé the workspace shows (`current_draft`). When the preparation names none that is
+    still ready (an application whose drafts predate preparations, or a draft no longer ready), that résumé becomes its
+    current one, so a change request revises it instead of writing a new résumé. Only a draft the revision writer can
+    read (the v5 family) is adopted; otherwise nothing changes and the next step is an initial generation. A valid
+    current draft (e.g. a restored revision) is never replaced. No model call; the caller holds the row lock."""
+    with session.no_autoflush:  # a new row isn't valid until request() sets its status
+        current = current_draft(session, prep.application_id, prep)
+    if current is not None and current.id != prep.draft_id and current.prompt_version in V5_FAMILY:
+        prep.draft_id = current.id
 
 
 # --- The worker's side ---

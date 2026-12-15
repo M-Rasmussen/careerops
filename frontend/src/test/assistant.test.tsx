@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
 import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation } from "../types";
@@ -74,7 +74,7 @@ describe("Career assistant", () => {
     expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
   });
 
-  it("sends a message, shows the reply, and confirms the cloud model once", async () => {
+  it("sends messages to the cloud model without asking for confirmation", async () => {
     const { adapter } = adapterWith(CLOUD);
     const { id, section } = await open(adapter);
     const box = await within(section).findByRole("textbox", { name: "Message" });
@@ -85,8 +85,7 @@ describe("Career assistant", () => {
     await userEvent.type(box, "Anything else?");
     await userEvent.click(within(section).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(adapter.sendConversationMessage).toHaveBeenCalledTimes(2));
-    expect(confirm).toHaveBeenCalledTimes(1); // once per visit, with the privacy disclosure
-    expect(confirm.mock.calls[0][0]).toContain("Fictional disclosure text.");
+    expect(confirm).not.toHaveBeenCalled(); // configuring the model on the server is the authorization
   });
 
   it("keeps a message whose reply failed and retries it", async () => {
@@ -364,7 +363,7 @@ describe("Applications: résumé preparation", () => {
     await userEvent.click(buttons[0]);
     expect(await within(card).findByText("Queued…")).toBeInTheDocument();
     expect(started).toHaveLength(1);
-    expect(confirm).toHaveBeenCalledTimes(1); // cloud model: confirmed once per session
+    expect(confirm).not.toHaveBeenCalled(); // no cloud confirmation
   });
 
   it("links to the workspace when answers are needed or the résumé is ready", async () => {
@@ -400,5 +399,59 @@ describe("Conversation timestamps", () => {
     const { section } = await open(adapter);
     await within(section).findByText("Hello");
     expect(within(section).queryAllByRole("separator")).toHaveLength(0);
+  });
+});
+
+describe("Cloud AI actions never ask for confirmation", () => {
+  // `confirm` answers No here: any remaining prompt would block the action and fail the test.
+  beforeEach(() => { confirm.mockReturnValue(false); });
+
+  it("Prepare all queues every application without a prompt or a remembered consent", async () => {
+    const started: string[] = [];
+    const adapter = spiedAdapter({
+      getGenerationStatus: async () => CLOUD,
+      listResumePreparations: async () => [],
+      startResumePreparation: async (id) => { started.push(id); return { ...prep("queued"), application_id: id }; },
+    });
+    const [existing] = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    const job = (await adapter.listJobs(50, 0)).find((j) => j.id !== existing.job_id)!;
+    await adapter.startApplicationDraft(job.id); // two applications in preparation: Prepare all is offered
+    const drafts = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    expect(drafts.length).toBeGreaterThan(1);
+    renderAt("/applications", adapter);
+    await userEvent.click(await screen.findByRole("button", { name: /Prepare all résumés/ }));
+    await waitFor(() => expect(started).toHaveLength(drafts.length));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it.each([
+    ["Retry", prep("failed", "d1"), "generate"],
+    ["Skip and generate résumé", prep("needs_attention"), "generate"],
+    ["Generate résumé", prep("ready_to_generate"), "generate"],
+  ] as const)("%s in the workspace starts the work directly", async (label, state, task) => {
+    const { adapter } = adapterWith(CLOUD, {
+      listDocumentDrafts: async () => [],
+      startResumePreparation: vi.fn(async () => prep("queued")),
+    }, { preparation: state });
+    const { id } = await open(adapter, "");
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    const buttons = await within(workspace).findAllByRole("button", { name: label });
+    await userEvent.click(buttons[0]);
+    await waitFor(() => expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, task));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("revisiting the workspace and chatting again never brings a prompt back", async () => {
+    const { adapter } = adapterWith(CLOUD);
+    for (const text of ["First visit", "Second visit"]) {
+      const view = await open(adapter);
+      const box = await within(view.section).findByRole("textbox", { name: "Message" });
+      await userEvent.type(box, `${text}{Enter}`);
+      await waitFor(() => expect(adapter.sendConversationMessage).toHaveBeenLastCalledWith(view.id, CLOUD.default_model, text));
+      cleanup();
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
   });
 });
