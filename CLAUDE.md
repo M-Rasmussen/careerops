@@ -464,6 +464,83 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
 - Tests: `test_experience_attribution.py` (Scenarios A, B, F, this-résumé-only), version/boundary tests in
   `resumeDraftsV5.test.tsx`; conftest clears the developer's task-model/effort variables.
 
+**Frontend simplification and workflow consolidation** (branch `feature/frontend-simplification`, no migration):
+- **Workflow:** Discover jobs → Save → Saved jobs "Prepare application" → Preparation workspace (Prepare résumé →
+  consultation → review / ask for changes / edit → Download PDF or DOCX → Open employer application) → Mark as applied.
+- **Navigation** (`components/Layout.tsx`):
+  - Job Search: Dashboard, Discover jobs, Saved jobs, Applications.
+  - Career Resources: Documents, My profile.
+  - `/matching` and `/companies` routes and deep links stay. Company Directory is now "Manage sources", linked from
+    Discover jobs; Discover jobs stays highlighted while it's open.
+- **Legacy AI matching is opt-in:**
+  - `MATCHING_WORKER_ENABLED` defaults to false (config, compose, `.env.example`). Nothing else in the workflow
+    depends on matching.
+  - Ollama is only used by matching (`GENERATION_MODELS` are OpenRouter), so it runs only with
+    `docker compose --profile local-ai up -d`. A container already started keeps running (`restart: unless-stopped`)
+    until `docker compose stop ollama`.
+  - To use legacy matching: set `AI_PROVIDER`/`AI_MODEL`/`AI_BASE_URL`, start Ollama with the profile, set
+    `MATCHING_WORKER_ENABLED=true` for queued work, and open `/matching`.
+  - Tables, history and the API are unchanged; cancelled match tasks are never re-queued.
+- **Discover jobs:**
+  - The default view is your explicit preferences: `filter_result` match + unknown. The API takes repeatable
+    `filter_result`; the page URL uses `filter_result=all` or a comma list, and an older single value still works.
+  - "All jobs" is one click; links with `company=` default to all of that employer's jobs.
+  - Compact cards: no coloured borders, and "Outside preferences" is neutral. Role classification, source, timestamps,
+    duplicates and filter reasons sit under Details.
+  - Run status and provider errors live in "Sources and coverage"; a failed or partial latest run shows one
+    dismissible line.
+- **Manage sources:** `GET /api/companies?sort=useful` (watchlist, then verified ATS, then job count, then name) is the
+  page default; the API default stays `name`.
+- **Saved jobs:**
+  - Shows "Not started" by default (`?show=preparing|submitted|all`).
+  - Prepare application (primary), Mark as applied (direct; works without a draft, same confirmed submission), and a
+    quiet Remove. Record application stays on Applications.
+- **Applications:**
+  - Preparing / Submitted views (`?view=submitted`).
+  - Preparing rows: résumé state, started date, Continue, Mark as applied, Delete draft.
+  - Submitted rows: Open workspace (read-only) and Edit.
+- **Delete draft** (`pages/DeleteDraft.tsx`, existing `DELETE /api/applications/{id}?documents=keep|delete`):
+  - Preparing only, with an explicit confirmation of what goes and what stays.
+  - Documents are kept by default when the application owns any.
+  - The saved job and everything in My Profile stay.
+- **Preparation workspace** (`pages/ResumeWorkspace.tsx`), the only generation and revision path in the UI:
+  - Action bar: Open employer application/posting next to Mark as applied; Delete draft at the end.
+  - Tabs (`?tab=edit|history`; `?tab=assistant` = the Résumé tab; panels stay mounted and hidden, so polling and
+    unsaved edits survive):
+    - Résumé: status, consultation, pending changes, the Career assistant conversation (collapsible, open by default),
+      then the preview header (revision, page check, Download PDF/DOCX of the current revision (preparing; disabled
+      while edits are unsaved), Open PDF, Refresh) and the preview. The preview draws the server's PDF bytes page by
+      page with pdf.js (`components/PdfPages.tsx`, `pdfjs-dist`, lazy chunk) as white sheets (max 60rem wide); if
+      pdf.js can't run it falls back to the browser's viewer in an iframe.
+    - Edit résumé: `ResumeDraftSection`, always the current revision, says "Editing Revision N"; no Generate, model
+      picker, draft picker, discard or duplicate downloads.
+    - Revision history, with Restore.
+  - Layout: `main` is centred up to 1640px; Discover jobs shows two card columns from 1700px, the Dashboard puts
+    follow-ups beside next steps from 1500px.
+  - Job details are collapsed; Application documents are collapsed (open once submitted).
+  - The Applicant profile card is gone.
+  - Legacy draft endpoints (`POST …/document-drafts`, approve/render, discard) remain in the API; nothing in the UI
+    calls them.
+- **Dashboard:** next steps from existing endpoints (overdue follow-ups, consultation questions, pending changes,
+  résumés ready, learned details waiting, saved jobs not started, new preference matches), compact totals (preparing
+  is never counted as submitted), and upcoming follow-ups.
+- **My Profile:**
+  - Section order: Professional experience, Personal projects, Technical skills, Education and qualifications, Other
+    knowledge, Contact information + links, Common application questions, Résumé preferences, completeness.
+  - Statements: `GET /api/applicant-profile/statements[?history=true]`; new `POST …/statements/{id}/correct {text}`
+    (supersede; source `profile`, `source_detail.via` `my_profile`), `…/retract` and `…/restore` (404 unknown, 409
+    not allowed).
+  - Each job and project lists its statements by client group, with source, Edit (correction), Remove (retract) and
+    History/Restore. Nothing is deleted permanently.
+  - "Waiting for your decision" (`GET /api/learned/pending`: pending proposals across applications, grouped by
+    message) reuses the conversation's PendingCard and group endpoint, and never blocks generation.
+  - Skills are chips by category behind "Edit technical skills". Category names that differ only by case or "&"/"and"
+    display together; the data is unchanged.
+  - The privacy note says relevant profile knowledge goes to the configured AI provider when AI help is requested.
+- **Documents:** a master résumé / cover letter summary, the master row highlighted, and a note that application
+  résumés live with their application.
+- Tests: `backend/tests/test_frontend_simplification.py`, `frontend/src/test/simplification.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

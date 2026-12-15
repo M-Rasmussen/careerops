@@ -1,18 +1,17 @@
 import { RequirementsToVerify } from "./RequirementsToVerify";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router";
 import { useData } from "../api/context";
 import { ApiError } from "../api/errors";
 import { useAsync } from "../hooks/useAsync";
-import { ErrorBox, Loading, saveBlob } from "../components/ui";
+import { ErrorBox, Loading } from "../components/ui";
+import type { Revision } from "./ResumeWorkspace";
 import { useUnsavedWarning } from "../components/ProfileSections";
 import { formatTimestamp } from "../dates";
 import { Checks, DraftLine, recordFor, recordHeading } from "./DraftParts";
 import { V5DraftContent, isV5 } from "./ResumeDraftV5";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import type {
-  CitedText, DocumentDraft, DocumentDraftSummary, GenerationStatus,
-  RenderFormat, AnyDraftContent, ResumeDraftContent, ResumeDraftV5Content,
+  CitedText, DocumentDraft, DocumentDraftSummary, AnyDraftContent, ResumeDraftContent, ResumeDraftV5Content,
 } from "../types";
 
 const POLL_MS = 3000;
@@ -21,124 +20,46 @@ const STATUS_LABELS: Record<DocumentDraftSummary["status"], string> = {
   generating: "Generating", ready: "Ready for review", failed: "Failed", discarded: "Discarded",
 };
 
-/** AI resume drafts of one application (Preparation page). Everything shown comes from the draft itself: the evidence
- * recorded when it was generated (this application's applicant information at the time, never My Profile), the
- * model's original output and the editable version. A draft is not a document: nothing here saves it to Documents or
- * selects it for the application. */
-export function ResumeDraftSection({ applicationId, preparing, onDocumentCreated, currentDraftId, onSaved }: {
-  applicationId: string; preparing: boolean; onDocumentCreated?: () => void;
+/** Manual editing of the application's current résumé revision (the workspace's "Edit résumé" tab). Everything shown
+ * comes from the draft itself: the evidence recorded when it was written, the model's original output and the
+ * editable version. Saving re-runs the deterministic checks on the server; it never calls a model. New résumés and
+ * revisions come only from the workspace (consultation, writer model, retries, one-page fitting). */
+export function ResumeDraftSection({ applicationId, preparing, currentDraftId, revision, onSaved, onDirty }: {
+  applicationId: string; preparing: boolean;
+  currentDraftId: string | null; // the workspace's current revision: the one edited here
+  revision?: Revision | null;
   onSaved?: () => void; // a saved manual edit: the workspace preview and page count follow it (no AI call)
-  currentDraftId?: string | null; // the résumé workspace's current revision: shown first
+  onDirty?: (dirty: boolean) => void;
 }) {
   const data = useData();
-  const drafts = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId]);
-  const generation = useAsync(() => data.getGenerationStatus(), [data]);
-  const [chosen, setChosen] = useState<string | null>(currentDraftId ?? null);
-
-  const list = drafts.data ?? [];
-  // The chosen draft, else the newest active one, else the newest (a discarded draft stays viewable, read-only).
-  const current = list.find((d) => d.id === chosen) ?? list.find((d) => d.status !== "discarded") ?? list[0] ?? null;
-  const generating = list.some((d) => d.status === "generating");
-
-  const started = (draft: DocumentDraft) => {
-    setChosen(draft.id);
-    drafts.reload();
-  };
+  const drafts = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, currentDraftId]);
+  const current = (drafts.data ?? []).find((d) => d.id === currentDraftId) ?? null;
+  useEffect(() => () => onDirty?.(false), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <section className="card" aria-labelledby="draft-h">
-      <h2 id="draft-h">Resume draft (AI)</h2>
+      <h2 id="draft-h">Edit résumé</h2>
       <p className="muted small">
-        A draft is written only from your saved My Profile as it was when you generated it; later profile changes reach
-        the next draft, never an existing one. Review every line against its evidence before using any of it. A draft isn't a document: it isn't saved to
-        Documents or selected for this application.
+        Each résumé is written only from your saved My Profile as it was when it was generated; later profile changes reach
+        the next revision, never an existing one. Review every line against its evidence before using it.
       </p>
-      <GenerateControls applicationId={applicationId} preparing={preparing} status={generation.data}
-        statusError={generation.error} busy={generating} hasDraft={!!current && current.status !== "discarded"} onStarted={started} />
-      {drafts.loading && !drafts.data ? <Loading what="resume drafts" />
-        : drafts.error ? <ErrorBox message={`Couldn't load resume drafts: ${drafts.error}`} onRetry={drafts.reload} />
-        : list.length === 0 ? <p className="muted">No resume draft yet.</p>
+      {!currentDraftId ? (
+        <p className="muted">No résumé yet. Prepare one in the Résumé tab; you can then edit it here.{!preparing && " This application is recorded as submitted, so its résumés are read-only."}</p>
+      ) : drafts.loading && !drafts.data ? <Loading what="the résumé" />
+        : drafts.error ? <ErrorBox message={`Couldn't load the résumé: ${drafts.error}`} onRetry={drafts.reload} />
+        : !current ? <p className="muted">This revision is no longer available. Choose another in Revision history.</p>
         : (
           <>
-            {list.length > 1 && (
-              <label>
-                <span>Draft</span>
-                <select value={current?.id ?? ""} onChange={(e) => setChosen(e.target.value)}>
-                  {!current && <option value="">Choose a draft</option>}
-                  {list.map((d) => (
-                    <option key={d.id} value={d.id}>{formatTimestamp(d.created_at)} · {STATUS_LABELS[d.status]}</option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {current && <DraftView key={current.id} applicationId={applicationId} preparing={preparing} summary={current}
-              onChanged={() => { drafts.reload(); onSaved?.(); }} onDocumentCreated={onDocumentCreated} />}
+            <p className="muted small editing-target">
+              Editing {revision ? <strong>Revision {revision.number}</strong> : "the current revision"}
+              {revision && <> ({revision.what} {formatTimestamp(revision.draft.created_at)})</>}, the résumé shown in the
+              preview. {preparing ? "Saving keeps your wording exactly; the assistant never rewrites lines you wrote." : ""}
+            </p>
+            <DraftView key={current.id} applicationId={applicationId} preparing={preparing} summary={current}
+              onChanged={() => { drafts.reload(); onSaved?.(); }} onDirty={onDirty} />
           </>
         )}
     </section>
-  );
-}
-
-function GenerateControls({ applicationId, preparing, status, statusError, busy, hasDraft, onStarted }: {
-  applicationId: string; preparing: boolean; status: GenerationStatus | null; statusError: string | null; busy: boolean;
-  hasDraft: boolean; onStarted: (d: DocumentDraft) => void;
-}) {
-  const data = useData();
-  const available = status?.models.filter((m) => m.available) ?? [];
-  const [model, setModel] = useState("");
-  const [sending, setSending] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const chosen = available.find((m) => m.id === (model || status?.default_model)) ?? null;
-
-  if (!preparing) return <p className="notice">This application is recorded as submitted, so its drafts are read-only.</p>;
-  if (data.mode === "demo") return <p className="notice">The demo doesn't generate resumes; no AI provider is contacted.</p>;
-  if (statusError) return <p className="notice notice-warn">Couldn't check whether resume generation is set up: {statusError}</p>;
-  if (!status) return null;
-  if (available.length === 0) {
-    return (
-      <p className="notice" role="note">
-        Resume generation isn't set up. It needs a generation model configured on the server
-        (<code>GENERATION_MODELS</code>{status.models.some((m) => !m.local) && <>, and an OpenRouter API key for cloud models</>}).
-        Nothing is sent to any AI provider until then.
-      </p>
-    );
-  }
-
-  const generate = async () => {
-    if (!chosen) return setProblem("Choose a model.");
-    if (!chosen.local && !window.confirm(`Generate with ${chosen.model}? This sends the evidence in this application's applicant ` +
-      `information (no contact details) to OpenRouter and may cost money.\n\n${status.privacy.disclosure}`)) return;
-    if (hasDraft && !window.confirm("Generate a new draft? The current draft stays available in the draft list.")) return;
-    setSending(true);
-    setProblem(null);
-    try {
-      onStarted(await data.createDocumentDraft(applicationId, chosen.id, crypto.randomUUID())); // one key per deliberate click
-    } catch (e) {
-      setProblem((e as Error).message);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  return (
-    <div className="draft-generate">
-      <label>
-        <span>Model</span>
-        <select value={chosen?.id ?? ""} onChange={(e) => setModel(e.target.value)}>
-          {!chosen && <option value="">Choose a model</option>}
-          {available.map((m) => <option key={m.id} value={m.id}>{m.model} ({m.local ? "local" : "cloud, paid"})</option>)}
-        </select>
-      </label>
-      <button type="button" className="btn btn-primary" disabled={sending || busy || !chosen} onClick={() => void generate()}>
-        {sending ? "Starting…" : hasDraft ? "Generate a new draft" : "Generate draft"}
-      </button>
-      {busy && <p className="muted small">A draft is being generated; you can start another once it finishes.</p>}
-      {problem && (
-        <div className="error" role="alert">
-          <span>{problem}</span> <Link to="/profile" className="btn btn-small">Open My Profile</Link>
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -162,9 +83,9 @@ function withEdits(content: ResumeDraftContent, edits: Edits): ResumeDraftConten
   };
 }
 
-function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCreated }: {
+function DraftView({ applicationId, preparing, summary, onChanged, onDirty }: {
   applicationId: string; preparing: boolean; summary: DocumentDraftSummary; onChanged: () => void;
-  onDocumentCreated?: () => void;
+  onDirty?: (dirty: boolean) => void;
 }) {
   const data = useData();
   const loaded = useAsync(() => data.getDocumentDraft(applicationId, summary.id), [data, applicationId, summary.id, summary.status]);
@@ -194,7 +115,8 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
   const dirty = useMemo(() => work
     ? JSON.stringify(work) !== JSON.stringify(draft?.content)
     : Object.entries(edits).some(([at, t]) => t !== textAt(draft?.content ?? null, at)), [edits, work, draft]);
-  useUnsavedWarning(dirty, "this resume draft"); // in-app links and closing/reloading the tab ask first
+  useUnsavedWarning(dirty, "this résumé"); // in-app links and closing/reloading the tab ask first
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
 
   if (!draft) {
     return loaded.error ? <ErrorBox message={`Couldn't load this draft: ${loaded.error}`} onRetry={loaded.reload} /> : <Loading what="draft" />;
@@ -223,34 +145,21 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
     }
   };
 
-  const discard = async () => {
-    if (!window.confirm("Discard this draft? It stays in the draft list as discarded and can't be edited again.")) return;
-    try {
-      const discarded = await data.discardDocumentDraft(applicationId, draft.id);
-      setDraft(discarded);
-      setEdits({});
-      setWork(v5Content(discarded));
-      setState({ kind: "idle" });
-      onChanged();
-    } catch (e) {
-      setState({ kind: e instanceof ApiError && e.status === 409 ? "conflict" : "error", message: (e as Error).message });
-    }
-  };
-
   const reloadLatest = () => {
     setState({ kind: "idle" });
     loaded.reload();
   };
 
-  const canDiscard = preparing && (draft.status === "ready" || draft.status === "failed");
-
   return (
     <div className="draft">
-      <p className="muted small">
-        {STATUS_LABELS[draft.status]} · {draft.model_id} · prompt {draft.prompt_version} · generated {formatTimestamp(draft.created_at)}
-        {draft.usage?.reported_cost_usd != null && <> · cost ${draft.usage.reported_cost_usd}</>}
-        {draft.usage?.input_tokens != null && <> · {draft.usage.input_tokens} in / {draft.usage.output_tokens ?? "?"} out tokens</>}
-      </p>
+      <details className="technical small">
+        <summary>Technical details</summary>
+        <p className="muted">
+          {STATUS_LABELS[draft.status]} · {draft.model_id} · prompt {draft.prompt_version} · generated {formatTimestamp(draft.created_at)}
+          {draft.usage?.reported_cost_usd != null && <> · cost ${draft.usage.reported_cost_usd}</>}
+          {draft.usage?.input_tokens != null && <> · {draft.usage.input_tokens} in / {draft.usage.output_tokens ?? "?"} out tokens</>}
+        </p>
+      </details>
 
       {draft.status === "generating" && <p role="status">Generating… This checks again every few seconds.</p>}
       {draft.status === "failed" && (
@@ -259,11 +168,6 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
         </div>
       )}
       {draft.status === "discarded" && <p className="notice">This draft was discarded. It's shown read-only.</p>}
-
-      {draft.status === "ready" && draft.content && (
-        <DraftActions applicationId={applicationId} draft={draft} dirty={dirty} preparing={preparing}
-          onDownloaded={() => { loaded.reload(); onDocumentCreated?.(); }} />
-      )}
 
       {draft.content && (
         <ErrorBoundary label="This résumé draft" resetKey={`${draft.id}:${draft.version}`}>
@@ -289,6 +193,7 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
       {state.kind === "saved" && <p className="saved small" role="status">{state.message}</p>}
 
       <div className="form-actions draft-actions">
+        {!draft.editable && <span className="muted small">{preparing ? "This revision can't be edited." : "This application is submitted, so its résumé is read-only."}</span>}
         {draft.editable && (
           <>
             <button type="button" className="btn btn-primary" disabled={!dirty || state.kind === "saving"} onClick={() => void save()}>
@@ -299,76 +204,7 @@ function DraftView({ applicationId, preparing, summary, onChanged, onDocumentCre
             {dirty && <span className="muted small" role="status">Unsaved changes</span>}
           </>
         )}
-        {canDiscard && <button type="button" className="btn btn-danger" onClick={() => void discard()}>Discard draft</button>}
       </div>
-    </div>
-  );
-}
-
-const FORMAT_LABELS: Record<RenderFormat, string> = { pdf: "PDF", docx: "DOCX" };
-
-/** Generate -> Review/Edit -> Download. Preview renders the saved revision in memory (nothing stored). Download keeps
- * the saved revision as this application's own document (the server records the revision and its advisory checks
- * automatically) and saves the file; nothing is selected for the application. */
-function DraftActions({ applicationId, draft, dirty, preparing, onDownloaded }: {
-  applicationId: string; draft: DocumentDraft; dirty: boolean; preparing: boolean; onDownloaded: () => void;
-}) {
-  const data = useData();
-  const [busy, setBusy] = useState<"preview" | RenderFormat | null>(null);
-  const [pages, setPages] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const preview = async () => {
-    setBusy("preview");
-    setError(null);
-    const tab = window.open("", "_blank"); // opened during the click, so it isn't blocked as a pop-up
-    try {
-      const { blob, pages: n } = await data.previewDocumentDraft(applicationId, draft.id);
-      setPages(n);
-      const href = URL.createObjectURL(blob);
-      if (tab) tab.location.href = href;
-      else window.open(href, "_blank");
-      window.setTimeout(() => URL.revokeObjectURL(href), 60_000);
-    } catch (e) {
-      tab?.close();
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const download = async (format: RenderFormat) => {
-    setBusy(format);
-    setError(null);
-    try {
-      const { blob, filename } = await data.downloadDocumentDraft(applicationId, draft.id, draft.version, format);
-      saveBlob(blob, filename);
-      onDownloaded();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return (
-    <div className="draft-download" role="group" aria-label="Preview and download">
-      <button type="button" className="btn btn-small" disabled={busy !== null || dirty} onClick={() => void preview()}>
-        {busy === "preview" ? "Rendering…" : "Preview PDF"}
-      </button>
-      {preparing && (["pdf", "docx"] as const).map((format) => (
-        <button key={format} type="button" className={`btn btn-small${format === "pdf" ? " btn-primary" : ""}`}
-          disabled={busy !== null || dirty} onClick={() => void download(format)}>
-          {busy === format ? "Preparing…" : `Download ${FORMAT_LABELS[format]}`}
-        </button>
-      ))}
-      {dirty && <span className="muted small"> Save your changes first: preview and download use the saved text.</span>}
-      {pages !== null && !dirty && (
-        <span className={`small${pages > 1 ? " warn-text" : ""}`} role="status">
-          {" "}{pages === 1 ? "Fits on one page." : `Runs to ${pages} pages: remove a bullet, a project or some skills to fit one page.`}
-        </span>
-      )}
-      {error && <p className="error small" role="alert">{error}</p>}
     </div>
   );
 }

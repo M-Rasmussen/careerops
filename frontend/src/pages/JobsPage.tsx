@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
@@ -8,13 +8,21 @@ import { formatTimestamp } from "../dates";
 import { MarkApplied } from "./MarkApplied";
 import type { Job, JobCreate } from "../types";
 
+const SHOW = ["not_started", "preparing", "submitted", "all"] as const;
+type Show = (typeof SHOW)[number];
+const SHOW_LABELS: Record<Show, string> = {
+  not_started: "Not started", preparing: "Preparing", submitted: "Applied", all: "All saved jobs",
+};
 const EMPTY_JOB = { company: "", title: "", location: "", posting_url: "", description: "", notes: "" };
 
 export function JobsPage() {
   const data = useData();
   const [search, setSearch] = useState("");
-  const [appliedFilter, setAppliedFilter] = useState<"all" | "open" | "applied">("all");
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  // Default: jobs you haven't started yet (prepare or apply next); the rest stay one choice away.
+  const show = (SHOW.find((v) => v === params.get("show")) ?? "not_started") as Show;
+  const setShow = (v: Show) => setParams(v === "not_started" ? {} : { show: v }, { replace: true });
+  const notice = (useLocation().state as { notice?: string } | null)?.notice; // e.g. after deleting a draft
   const [showForm, setShowForm] = useState(params.has("add")); // Dashboard "Add job" links here with ?add=1.
   const [actionError, setActionError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
@@ -60,10 +68,10 @@ export function JobsPage() {
   const appByJob = new Map(result?.[1].map((a) => [a.job_id, a]));
   const draftByJob = new Map(result?.[2].map((a) => [a.job_id, a]));
   const q = search.trim().toLowerCase();
+  const stateOf = (j: Job): Show => (appByJob.has(j.id) ? "submitted" : draftByJob.has(j.id) ? "preparing" : "not_started");
+  const counts = Object.fromEntries(SHOW.map((v) => [v, (result?.[0] ?? []).filter((j) => v === "all" || stateOf(j) === v).length]));
   const jobs = (result?.[0] ?? []).filter((j) => {
-    const applied = appByJob.has(j.id);
-    if (appliedFilter === "open" && applied) return false;
-    if (appliedFilter === "applied" && !applied) return false;
+    if (show !== "all" && stateOf(j) !== show) return false;
     return !q || [j.company, j.title, j.location ?? ""].some((v) => v.toLowerCase().includes(q));
   });
 
@@ -79,11 +87,12 @@ export function JobsPage() {
         </button>
       </div>
 
+      {notice && <p className="notice" role="status">{notice}</p>}
       {showForm && <JobForm onCreated={() => { setShowForm(false); reload(); }} />}
       {actionError && <ErrorBox message={actionError} />}
       {removed && (
         <p className="notice" role="status">
-          Removed “{removed}” from Saved Jobs. It's still in <Link to="/discovery?saved_state=unsaved&review_status=all">Job discovery</Link> if it came from there, and you can save it again.
+          Removed “{removed}” from Saved Jobs. It's still in <Link to="/discovery?saved_state=unsaved&review_status=all&filter_result=all">Discover jobs</Link> if it came from there, and you can save it again.
         </p>
       )}
 
@@ -94,10 +103,8 @@ export function JobsPage() {
         </label>
         <label>
           Show
-          <select value={appliedFilter} onChange={(e) => setAppliedFilter(e.target.value as typeof appliedFilter)}>
-            <option value="all">All saved jobs</option>
-            <option value="open">Not yet applied</option>
-            <option value="applied">Applied</option>
+          <select value={show} onChange={(e) => setShow(e.target.value as Show)}>
+            {SHOW.map((v) => <option key={v} value={v}>{SHOW_LABELS[v]}{result ? ` (${counts[v]})` : ""}</option>)}
           </select>
         </label>
       </div>
@@ -105,8 +112,8 @@ export function JobsPage() {
       {loading ? <Loading what="saved jobs" /> : error ? <ErrorBox message={error} onRetry={reload} /> :
         jobs.length === 0 ? (
           result?.[0].length ? (
-            <Empty action={<button type="button" className="btn btn-small" onClick={() => { setSearch(""); setAppliedFilter("all"); }}>Clear filters</button>}>
-              No jobs match your filters.
+            <Empty action={<button type="button" className="btn btn-small" onClick={() => { setSearch(""); setShow("all"); }}>Show all saved jobs</button>}>
+              {show === "not_started" && !q ? "Every saved job has an application in progress or submitted." : "No saved jobs match your filters."}
             </Empty>
           ) : (
             <Empty action={!showForm && <button type="button" className="btn btn-primary btn-small" onClick={() => setShowForm(true)}>Add your first job</button>}>
@@ -117,7 +124,7 @@ export function JobsPage() {
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th scope="col">Company</th><th scope="col">Title</th><th scope="col">Location</th><th scope="col">Saved</th><th scope="col">Posting</th><th scope="col">Application</th><th scope="col"><span className="sr-only">Actions</span></th></tr>
+                <tr><th scope="col">Company</th><th scope="col">Title</th><th scope="col">Location</th><th scope="col">Saved</th><th scope="col">Posting</th><th scope="col">Next step</th><th scope="col"><span className="sr-only">More actions</span></th></tr>
               </thead>
               <tbody>
                 {jobs.map((j) => {
@@ -131,15 +138,14 @@ export function JobsPage() {
                       <td data-label="Location">{j.location ?? "—"}</td>
                       <td data-label="Saved">{formatTimestamp(j.created_at)}</td>
                       <td data-label="Posting"><PostingLink url={j.posting_url} /></td>
-                      <td data-label="Application">
+                      <td data-label="Next step">
                         {app ? (
                           <span className="actions">
                             <StatusBadge status={app.status} />
-                            <Link className="small" to="/applications">View application{label}</Link>
+                            <Link className="small" to="/applications?view=submitted">View application{label}</Link>
                           </span>
                         ) : draft ? (
                           <span className="actions">
-                            <StatusBadge status="preparing" />
                             <Link className="btn btn-small btn-primary" to={`/applications/drafts/${draft.id}`}>Continue application{label}</Link>
                             <MarkApplied jobId={j.id} title={`${j.title} at ${j.company}`} onDone={reload} />
                           </span>
@@ -147,16 +153,16 @@ export function JobsPage() {
                           <span className="actions">
                             <button type="button" className="btn btn-small btn-primary" disabled={starting !== null}
                               aria-busy={starting === j.id} onClick={() => startApplication(j)}>
-                              {starting === j.id ? "Starting…" : "Start application"}{label}
+                              {starting === j.id ? "Starting…" : "Prepare application"}{label}
                             </button>
-                            <Link className="btn btn-small" to={`/applications?record=${j.id}`}>Record application{label}</Link>
+                            <MarkApplied jobId={j.id} title={`${j.title} at ${j.company}`} onDone={reload} />
                           </span>
                         )}
                       </td>
                       <td className="row-actions">
-                        {app ? <span className="muted small">Has an application</span> : (
-                          <button type="button" className="btn btn-small btn-danger" onClick={() => unsave(j.id, j.title, draft !== undefined)}>
-                            Remove from saved<span className="sr-only"> {j.title} at {j.company}</span>
+                        {!app && (
+                          <button type="button" className="btn btn-small btn-ghost" onClick={() => unsave(j.id, j.title, draft !== undefined)}>
+                            Remove<span className="sr-only"> {j.title} at {j.company} from saved jobs</span>
                           </button>
                         )}
                       </td>

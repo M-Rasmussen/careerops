@@ -19,7 +19,9 @@ from app.api.resume_preparation import PreparationRead
 from app.services import ai_usage, conversation_memory, resume_preparation
 from app.services import conversations as service
 from app.services.worker import RESUME_WAKE
-from app.models import ApplicantExperience, ApplicantProject
+from app.models import (
+    ApplicantExperience, ApplicantProject, Application, Conversation, ConversationMessage, Job, ProfileProposal,
+)
 from sqlalchemy import select
 
 router = APIRouter(prefix="/api/applications/{application_id}/conversation", tags=["conversations"])
@@ -94,11 +96,16 @@ def get_conversation(application_id: uuid.UUID, session: Session = Depends(get_d
     return _read(session, application_id, conversation)
 
 
-def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> ConversationRead:
+def _records(session: Session) -> tuple[list[ProjectRef], list[ProjectRef]]:
+    """My Profile's projects and jobs ("Employer — Title"), to choose where a detail belongs."""
     projects = [ProjectRef(id=p.id, name=p.name) for p in session.scalars(
         select(ApplicantProject).order_by(ApplicantProject.position))]
     jobs = [ProjectRef(id=e.id, name=f"{e.employer} — {e.title}") for e in session.scalars(
         select(ApplicantExperience).order_by(ApplicantExperience.position))]
+    return projects, jobs
+
+
+def _proposal_reads(proposals: list[Any], projects: list[ProjectRef], jobs: list[ProjectRef]) -> list[ProposalRead]:
     names = {("projects", str(r.id)): r.name for r in projects} | {("experience", str(r.id)): r.name for r in jobs}
 
     def where(payload: dict[str, Any]) -> str | None:
@@ -109,13 +116,68 @@ def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> Con
         label = names.get((owner[0], owner[1]), "a record no longer in My Profile")
         return f"{label} · {payload['context']}" if payload.get("context") else label
 
+    return [ProposalRead.model_validate(p).model_copy(update={"payload": {
+        **p.payload, "needs_record": conversation_memory.needs_record(p), "where": where(p.payload)}}) for p in proposals]
+
+
+def _read(session: Session, application_id: uuid.UUID, conversation: Any) -> ConversationRead:
+    projects, jobs = _records(session)
     return ConversationRead(
         messages=[MessageRead.model_validate(m) for m in service.messages(session, conversation)],
-        learned=[ProposalRead.model_validate(p).model_copy(update={"payload": {
-            **p.payload, "needs_record": conversation_memory.needs_record(p), "where": where(p.payload)}})
-                 for p in (conversation_memory.for_conversation(session, conversation.id) if conversation else [])],
+        learned=_proposal_reads(conversation_memory.for_conversation(session, conversation.id) if conversation else [],
+                                projects, jobs),
         preparation=PreparationRead(**resume_preparation.view(session, application_id)),
         projects=projects, jobs=jobs)
+
+
+# --- Learned details still waiting for a decision, across every application (My Profile's inbox) ---
+
+pending_router = APIRouter(prefix="/api/learned", tags=["conversations"])
+
+
+class PendingGroup(BaseModel):
+    """What one of the applicant's messages taught the assistant that still waits for them. Confirm, dismiss or undo
+    with POST /api/applications/{application_id}/conversation/learned/messages/{message_id}."""
+
+    application_id: uuid.UUID
+    company: str
+    title: str
+    application_status: str
+    message_id: uuid.UUID
+    message: str  # the applicant's message, shortened
+    created_at: datetime
+    learned: list[ProposalRead]  # every item learned from that message (pending ones wait; the rest are context)
+
+
+class PendingKnowledge(BaseModel):
+    groups: list[PendingGroup]
+    projects: list[ProjectRef]
+    jobs: list[ProjectRef]
+
+
+@pending_router.get("/pending", response_model=PendingKnowledge)
+def pending_knowledge(session: Session = Depends(get_db)) -> PendingKnowledge:
+    """Read-only. Messages with learned details waiting for a decision, newest first. Optional: nothing here ever
+    blocks résumé preparation."""
+    waiting = (select(ProfileProposal.message_id).where(ProfileProposal.status == "pending").distinct()).subquery()
+    rows = session.execute(
+        select(ConversationMessage, Conversation.application_id, Application.status, Job.company, Job.title)
+        .join(waiting, waiting.c.message_id == ConversationMessage.id)
+        .join(Conversation, Conversation.id == ConversationMessage.conversation_id)
+        .join(Application, Application.id == Conversation.application_id)
+        .join(Job, Job.id == Application.job_id)
+        .order_by(ConversationMessage.created_at.desc(), ConversationMessage.id)).all()
+    projects, jobs = _records(session)
+    groups = []
+    for message, application_id, app_status, company, title in rows:
+        proposals = list(session.scalars(select(ProfileProposal).where(ProfileProposal.message_id == message.id)
+                                         .order_by(ProfileProposal.created_at, ProfileProposal.id)))
+        text = " ".join(message.content.split())
+        groups.append(PendingGroup(
+            application_id=application_id, company=company, title=title, application_status=app_status,
+            message_id=message.id, message=text if len(text) <= 280 else text[:279] + "…", created_at=message.created_at,
+            learned=_proposal_reads(proposals, projects, jobs)))
+    return PendingKnowledge(groups=groups, projects=projects, jobs=jobs)
 
 
 @router.post("/messages", response_model=ConversationRead)

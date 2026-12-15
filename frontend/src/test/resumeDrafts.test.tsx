@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
 import { liveAdapter } from "../api/live";
@@ -61,8 +61,6 @@ const OFF: GenerationStatus = {
 };
 const LOCAL: GenerationStatus = { ...OFF, default_model: "ollama:qwen3:8b",
   models: [{ id: "ollama:qwen3:8b", provider: "ollama", model: "qwen3:8b", local: true, available: true }] };
-const CLOUD: GenerationStatus = { ...OFF, cloud_configured: true,
-  models: [{ id: "openrouter:anthropic/claude-haiku-5.5", provider: "openrouter", model: "anthropic/claude-haiku-5.5", local: false, available: true }] };
 
 /** A live-mode adapter (demo data underneath) whose draft endpoints serve `drafts` and keep a server-side version. */
 function adapterWith(drafts: DocumentDraft[], over: Partial<DataAdapter> = {}) {
@@ -101,7 +99,7 @@ function adapterWith(drafts: DocumentDraft[], over: Partial<DataAdapter> = {}) {
   });
 }
 
-const section = () => screen.getByRole("region", { name: "Resume draft (AI)" });
+const section = () => screen.getByRole("region", { name: "Edit résumé" });
 
 async function open(adapter: DataAdapter, submitted = false) {
   const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
@@ -109,8 +107,8 @@ async function open(adapter: DataAdapter, submitted = false) {
     await adapter.createApplication({ job_id: app.job_id, submission_confirmed: true, status: "applied", applied_date: today(),
       follow_up_date: null, notes: null });
   }
-  renderAt(`/applications/drafts/${app.id}`, adapter);
-  await screen.findByRole("region", { name: "Resume draft (AI)" });
+  renderAt(`/applications/drafts/${app.id}?tab=edit`, adapter);
+  await screen.findByRole("region", { name: "Edit résumé" });
   return app.id;
 }
 
@@ -119,46 +117,20 @@ beforeEach(() => { confirm = vi.fn(() => true); vi.stubGlobal("confirm", confirm
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("Resume draft review", () => {
-  it("shows no draft and explains that generation isn't set up, without offering a request", async () => {
-    const adapter = adapterWith([]);
+  it("offers no generation of its own: new résumés come only from the workspace", async () => {
+    const adapter = adapterWith([], { getGenerationStatus: async () => LOCAL });
     await open(adapter);
-    expect(await within(section()).findByText("No resume draft yet.")).toBeInTheDocument();
-    expect(within(section()).getByText(/Resume generation isn't set up/)).toBeInTheDocument();
+    expect(await within(section()).findByText(/No résumé yet\. Prepare one in the Résumé tab/)).toBeInTheDocument();
     expect(within(section()).queryByRole("button", { name: /Generate/ })).not.toBeInTheDocument();
+    expect(within(section()).queryByLabelText("Model")).not.toBeInTheDocument();
     expect(adapter.createDocumentDraft).not.toHaveBeenCalled();
   });
 
-  it("generates only on a deliberate click with one idempotency key, then follows the generating draft", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const ready = makeDraft();
-    let current: DocumentDraft | null = null;
-    const adapter = adapterWith([], {
-      getGenerationStatus: async () => LOCAL,
-      listDocumentDrafts: async () => (current ? [current] : []),
-      getDocumentDraft: async () => current!,
-      createDocumentDraft: async () => (current = makeDraft({ status: "generating", content: null, generated: null, report: null, editable: false })),
-    });
-    const appId = await open(adapter);
-    await userEvent.click(await within(section()).findByRole("button", { name: "Generate draft" }));
-    expect(adapter.createDocumentDraft).toHaveBeenCalledTimes(1);
-    expect(adapter.createDocumentDraft).toHaveBeenCalledWith(appId, "ollama:qwen3:8b", expect.stringMatching(/^[0-9a-f-]{36}$/));
-    expect(confirm).not.toHaveBeenCalled(); // a local model sends nothing out
-    expect(await within(section()).findByText(/Generating… This checks again/)).toBeInTheDocument();
-    current = ready;
-    await act(async () => { vi.advanceTimersByTime(3100); });
-    expect(await within(section()).findByDisplayValue("Backend engineer who builds Python APIs.")).toBeInTheDocument();
-    expect(adapter.createDocumentDraft).toHaveBeenCalledTimes(1); // nothing is retried or restarted
-  });
-
-  it("asks before sending anything to a cloud model, and sends nothing if declined", async () => {
-    confirm.mockReturnValue(false);
-    const adapter = adapterWith([], { getGenerationStatus: async () => CLOUD });
-    await open(adapter);
-    const model = await within(section()).findByLabelText("Model");
-    await userEvent.selectOptions(model, "openrouter:anthropic/claude-haiku-5.5");
-    await userEvent.click(within(section()).getByRole("button", { name: "Generate draft" }));
-    expect(confirm.mock.calls[0][0]).toMatch(/sends the evidence .* to OpenRouter and may cost money/s);
-    expect(adapter.createDocumentDraft).not.toHaveBeenCalled();
+  it("edits the workspace's current revision and says which one", async () => {
+    const older = makeDraft({ id: "draft-0", created_at: "2026-11-30T10:00:00Z" });
+    await open(adapterWith([older, makeDraft()]));
+    expect(await within(section()).findByText(/Editing/)).toHaveTextContent("Editing Revision 2");
+    expect(within(section()).queryByRole("combobox", { name: "Draft" })).not.toBeInTheDocument(); // no second draft picker
   });
 
   it("shows a ready draft with its checks, gaps, omissions, model and prompt version", async () => {
@@ -203,7 +175,7 @@ describe("Resume draft review", () => {
   it("shows the draft's recorded evidence only: neither the application's copy nor today's My Profile", async () => {
     const adapter = adapterWith([makeDraft({ snapshot_version: 0 })]);
     await open(adapter);
-    expect(await within(section()).findByText(/written only from your saved My Profile as it was when you generated it/)).toBeInTheDocument();
+    expect(await within(section()).findByText(/written only from your saved My Profile as it was when it was generated/)).toBeInTheDocument();
     expect(await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms")).toBeInTheDocument();
     expect(adapter.getApplicantInfo).not.toHaveBeenCalled();
     expect(adapter.getApplicantProfile).not.toHaveBeenCalled();
@@ -266,34 +238,11 @@ describe("Resume draft review", () => {
     expect(within(section()).getByDisplayValue("Cut p95 latency from 800 ms to 120 ms!")).toBeInTheDocument();
   });
 
-  it("discards only after confirmation, and a discarded draft is read-only", async () => {
-    confirm.mockReturnValueOnce(false);
-    const adapter = adapterWith([makeDraft()]);
-    await open(adapter);
-    const discard = await within(section()).findByRole("button", { name: "Discard draft" });
-    await userEvent.click(discard);
-    expect(adapter.discardDocumentDraft).not.toHaveBeenCalled();
-    await userEvent.click(discard);
-    expect(adapter.discardDocumentDraft).toHaveBeenCalledTimes(1);
-    expect(await within(section()).findByText(/This draft was discarded/)).toBeInTheDocument();
-    expect(within(section()).queryByRole("textbox")).not.toBeInTheDocument();
-    expect(within(section()).queryByRole("button", { name: "Discard draft" })).not.toBeInTheDocument();
-  });
-
-  it("shows a failed generation without retrying it", async () => {
-    const adapter = adapterWith([makeDraft({ status: "failed", content: null, generated: null, report: null, editable: false,
-      error_type: "truncated", error: "The model's answer was cut off." })]);
-    await open(adapter);
-    expect(await within(section()).findByText(/Generation failed \(truncated\): The model's answer was cut off\. It isn't retried/)).toBeInTheDocument();
-    expect(within(section()).getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
-    expect(adapter.createDocumentDraft).not.toHaveBeenCalled();
-  });
-
   it("keeps a submitted application's drafts read-only", async () => {
     const adapter = adapterWith([makeDraft({ editable: false })], { getGenerationStatus: async () => LOCAL });
     await open(adapter, true);
-    expect(await within(section()).findByText(/recorded as submitted, so its drafts are read-only/)).toBeInTheDocument();
     expect(await within(section()).findByText("Cut p95 latency from 800 ms to 120 ms")).toBeInTheDocument();
+    expect(within(section()).getByText(/application is submitted, so its résumé is read-only/)).toBeInTheDocument();
     expect(within(section()).queryByRole("textbox")).not.toBeInTheDocument();
     for (const name of [/Generate/, "Save changes", "Discard draft"]) {
       expect(within(section()).queryByRole("button", { name })).not.toBeInTheDocument();
@@ -304,7 +253,7 @@ describe("Resume draft review", () => {
     const adapter = spiedAdapter();
     (adapter as { mode: string }).mode = "demo";
     await open(adapter);
-    expect(await within(section()).findByText(/The demo doesn't generate resumes/)).toBeInTheDocument();
+    expect(await screen.findByText(/The demo doesn't prepare résumés/, {}, { timeout: 5000 })).toBeInTheDocument();
   });
 });
 
@@ -336,7 +285,7 @@ describe("live draft endpoints", () => {
 
 const CLEAN = { issues: [] };
 
-describe("Preview and download (no separate approval step)", () => {
+describe("Preview and download in the workspace (no separate approval step)", () => {
   function downloading(drafts: DocumentDraft[], over: Partial<DataAdapter> = {}) {
     return adapterWith(drafts, {
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"], { type: "application/pdf" }), pages: 1 }),
@@ -347,76 +296,79 @@ describe("Preview and download (no separate approval step)", () => {
       ...over,
     });
   }
-  let opened: { location: { href: string }; close: ReturnType<typeof vi.fn> };
   beforeEach(() => {
-    opened = { location: { href: "" }, close: vi.fn() };
-    vi.stubGlobal("open", vi.fn(() => opened));
     URL.createObjectURL = vi.fn(() => "blob:preview");
     URL.revokeObjectURL = vi.fn();
   });
-  const actions = () => within(within(section()).getByRole("group", { name: "Preview and download" }));
-  const loaded = () => within(section()).findByRole("group", { name: "Preview and download" });
+  const bar = () => within(screen.getByRole("group", { name: "Application actions" }));
+  // Downloads sit in the Résumé tab (hidden while another tab is open, so include hidden elements).
+  const dl = (name: string) => screen.getByRole("button", { name, hidden: true });
+  const findDl = (name: string) => screen.findByRole("button", { name, hidden: true });
+  async function openTab(adapter: DataAdapter, tab = "", submitted = false) {
+    const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    if (submitted) {
+      await adapter.createApplication({ job_id: app.job_id, submission_confirmed: true, status: "applied", applied_date: today(),
+        follow_up_date: null, notes: null });
+    }
+    renderAt(`/applications/drafts/${app.id}${tab}`, adapter);
+    await screen.findByRole("group", { name: "Application actions" });
+    return app.id;
+  }
 
-  it("previews the saved revision as a PDF in a new tab, with its page count, storing nothing", async () => {
+  it("previews the current revision in the page with its page count, storing nothing", async () => {
     const adapter = downloading([makeDraft({ report: CLEAN })]);
-    await open(adapter);
-    await loaded();
-    await userEvent.click(actions().getByRole("button", { name: "Preview PDF" }));
-    expect(await actions().findByText("Fits on one page.")).toBeInTheDocument();
-    expect(opened.location.href).toBe("blob:preview");
+    await openTab(adapter);
+    expect(await screen.findByText("✓ Fits on one page.")).toBeInTheDocument();
+    expect(screen.getByRole("document", { name: "Résumé preview" })).toHaveAttribute("data-src", "blob:preview");
     expect(adapter.downloadDocumentDraft).not.toHaveBeenCalled();
     expect(adapter.approveDocumentDraft).not.toHaveBeenCalled();
+    expect(adapter.createDocumentDraft).not.toHaveBeenCalled();
   });
 
   it("says when the résumé runs past one page", async () => {
-    await open(downloading([makeDraft({ report: CLEAN })], {
+    await openTab(downloading([makeDraft({ report: CLEAN })], {
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 2 }) }));
-    await loaded();
-    await userEvent.click(actions().getByRole("button", { name: "Preview PDF" }));
-    expect(await actions().findByText(/Runs to 2 pages: remove a bullet/)).toBeInTheDocument();
+    expect(await screen.findByText(/Formatting issue: 2 pages, so the one-page check failed/)).toBeInTheDocument();
   });
 
-  it("downloads PDF or DOCX straight from the draft, even with findings to review", async () => {
+  it("downloads PDF or DOCX of the current revision, even with findings to review", async () => {
     const adapter = downloading([makeDraft()]); // the fixture has a finding that isn't supported by the evidence
-    const appId = await open(adapter);
-    await loaded();
-    const pdf = actions().getByRole("button", { name: "Download PDF" });
+    const appId = await openTab(adapter);
+    const pdf = await findDl("Download PDF");
     await userEvent.click(pdf);
-    expect(actions().getByRole("button", { name: "Download DOCX" })).toBeDisabled(); // one request at a time
+    expect(dl("Download DOCX")).toBeDisabled(); // one request at a time
     await waitFor(() => expect(adapter.downloadDocumentDraft).toHaveBeenCalledWith(appId, "draft-1", 1, "pdf"));
-    await waitFor(() => expect(actions().getByRole("button", { name: "Download DOCX" })).toBeEnabled());
-    await userEvent.click(actions().getByRole("button", { name: "Download DOCX" }));
+    await waitFor(() => expect(dl("Download DOCX")).toBeEnabled());
+    await userEvent.click(dl("Download DOCX"));
     await waitFor(() => expect(adapter.downloadDocumentDraft).toHaveBeenCalledWith(appId, "draft-1", 1, "docx"));
     expect(adapter.approveDocumentDraft).not.toHaveBeenCalled(); // the server records the revision itself
     expect(adapter.selectApplicationDocument).not.toHaveBeenCalled();
-    expect(within(section()).queryByRole("button", { name: /^Approve/ })).not.toBeInTheDocument();
+    expect(adapter.createDocumentDraft).not.toHaveBeenCalled();
   });
 
-  it("uses only saved text: unsaved edits disable preview and download until saved", async () => {
-    await open(downloading([makeDraft({ report: CLEAN })]));
-    await loaded();
+  it("uses only saved text: unsaved edits disable downloads until saved", async () => {
+    await openTab(downloading([makeDraft({ report: CLEAN })]), "?tab=edit");
     const box = await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms");
     await userEvent.type(box, " overall");
-    expect(actions().getByRole("button", { name: "Preview PDF" })).toBeDisabled();
-    expect(actions().getByRole("button", { name: "Download PDF" })).toBeDisabled();
-    expect(actions().getByText(/Save your changes first/)).toBeInTheDocument();
+    expect(dl("Download PDF")).toBeDisabled();
+    expect(screen.getByText(/unsaved edits in Edit résumé/)).toBeInTheDocument();
     await userEvent.click(within(section()).getByRole("button", { name: "Save changes" }));
-    await waitFor(() => expect(actions().getByRole("button", { name: "Download PDF" })).toBeEnabled());
+    await waitFor(() => expect(dl("Download PDF")).toBeEnabled());
   });
 
   it("shows a server refusal without saving a file", async () => {
-    await open(downloading([makeDraft({ report: CLEAN })], {
+    await openTab(downloading([makeDraft({ report: CLEAN })], {
       downloadDocumentDraft: async () => { throw new ApiError(409, "Only a Preparing application's documents can be created."); } }));
-    await loaded();
-    await userEvent.click(actions().getByRole("button", { name: "Download PDF" }));
-    expect(actions().getByRole("alert")).toHaveTextContent("Only a Preparing application's documents can be created.");
+    await userEvent.click(await findDl("Download PDF"));
+    expect(await screen.findByText("Only a Preparing application's documents can be created.")).toHaveAttribute("role", "alert");
   });
 
-  it("offers preview but no download once the application is submitted", async () => {
-    await open(downloading([makeDraft({ report: CLEAN, editable: false })]), true);
-    await loaded();
-    expect(actions().getByRole("button", { name: "Preview PDF" })).toBeInTheDocument();
-    expect(actions().queryByRole("button", { name: /Download/ })).not.toBeInTheDocument();
+  it("shows the preview but no download or Mark as applied once the application is submitted", async () => {
+    await openTab(downloading([makeDraft({ report: CLEAN, editable: false })]), "", true);
+    expect(await screen.findByText("✓ Fits on one page.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Download/, hidden: true })).not.toBeInTheDocument();
+    expect(bar().queryByRole("button", { name: /Mark as applied/ })).not.toBeInTheDocument();
+    expect(bar().queryByRole("button", { name: /Delete draft/ })).not.toBeInTheDocument();
   });
 });
 
@@ -426,7 +378,7 @@ describe("Unsaved draft edits", () => {
     await userEvent.type(await within(section()).findByDisplayValue("Cut p95 latency from 800 ms to 120 ms"), " overall");
     confirm.mockReturnValueOnce(false);
     await userEvent.click(screen.getByRole("link", { name: "Saved jobs" }));
-    expect(confirm.mock.calls.at(-1)![0]).toMatch(/unsaved changes on this resume draft/);
+    expect(confirm.mock.calls.at(-1)![0]).toMatch(/unsaved changes on this résumé/);
     expect(window.location.pathname).toMatch(/^\/applications\/drafts\//);
     expect(within(section()).getByDisplayValue("Cut p95 latency from 800 ms to 120 ms overall")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Saved jobs" }));

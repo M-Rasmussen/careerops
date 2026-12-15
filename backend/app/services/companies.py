@@ -201,6 +201,8 @@ def list_companies(
         stmt = stmt.where(Company.watchlist.is_(watchlist))
     order = {
         "name": (func.lower(Company.name),),
+        # Useful sources first: watched, then a verified board, then current jobs; every company stays listed.
+        "useful": (Company.watchlist.desc(), (ats == "verified").desc(), count.desc(), func.lower(Company.name)),
         "jobs": (count.desc(), func.lower(Company.name)),
         "last_seen": (nulls_last(Company.last_seen_at.desc()), func.lower(Company.name)),
     }[sort]

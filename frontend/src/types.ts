@@ -394,7 +394,8 @@ export const DISCOVERY_SORTS = { discovered: "Newest discovered", posted: "Newes
 export type DiscoverySort = keyof typeof DISCOVERY_SORTS;
 
 export interface DiscoveredJobQuery {
-  filter_result?: FilterResult | "";
+  /** Explicit search-preference results to include (repeatable); empty = any. Never an AI assessment. */
+  filter_result?: FilterResult[];
   review_status?: ReviewStatus | "";
   provider?: JobProvider | "";
   q?: string;
@@ -522,7 +523,7 @@ export interface CompanyQuery {
   q?: string;
   ats_status?: Company["ats_status"] | "";
   origin?: Company["origin"] | "";
-  sort?: "name" | "jobs" | "last_seen";
+  sort?: "useful" | "name" | "jobs" | "last_seen";
 }
 
 export interface DiscoveryCoverage {
@@ -1097,7 +1098,9 @@ export interface DataAdapter {
   listApplications(filters: ApplicationFilters, limit: number, offset: number): Promise<Application[]>;
   createApplication(payload: ApplicationCreate): Promise<Application>;
   updateApplication(id: string, payload: ApplicationUpdate): Promise<Application>;
-  deleteApplication(id: string): Promise<void>;
+  /** Preparing drafts only. `documents` is required (409 otherwise) when the draft owns documents: keep them in the
+   * library, or delete them with the draft. */
+  deleteApplication(id: string, documents?: "keep" | "delete"): Promise<void>;
   exportApplications(filters: ApplicationFilters): Promise<{ blob: Blob; filename: string }>;
   getAIStatus(): Promise<AIStatus>;
   /** The pasted profile used before My Profile (read-only history; the demo's recorded traces quote it). */
@@ -1149,6 +1152,16 @@ export interface DataAdapter {
   /** Adds the lead to Saved Jobs (idempotent). Never records an application. */
   saveDiscoveredJob(id: string): Promise<DiscoveredJob>;
   getApplicantProfile(): Promise<ApplicantProfile>;
+  /** Professional knowledge statements (active; with `history`, corrected and removed ones too). */
+  listStatements(history: boolean): Promise<ProfileStatement[]>;
+  /** A correction: the old statement is kept as superseded. Each returns every statement with its history. */
+  correctStatement(id: string, text: string): Promise<ProfileStatement[]>;
+  /** Takes a statement out of My Profile (kept as retracted, never deleted). */
+  retractStatement(id: string): Promise<ProfileStatement[]>;
+  /** Undoes a removal, or a correction (restoring the earlier text). */
+  restoreStatement(id: string): Promise<ProfileStatement[]>;
+  /** Learned details still waiting for a decision, across applications (resolved with updateLearnedGroup). */
+  getPendingKnowledge(): Promise<PendingKnowledge>;
   /** Standing résumé-writing preferences, used for every application. */
   getResumePreferences(): Promise<{ text: string }>;
   saveResumePreferences(text: string): Promise<{ text: string }>;
@@ -1247,4 +1260,41 @@ export interface DataAdapter {
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */
   reset?(): void;
+}
+
+// --- Professional knowledge (My Profile; API: /api/applicant-profile/statements, /api/learned/pending) ---
+
+export type StatementSource = "profile" | "resume_import" | "detailed_experience" | "conversation";
+
+export interface ProfileStatement {
+  id: string;
+  owner: { source: "experience" | "projects" | "education" | "general"; record_id: string | null; name: string | null };
+  context: { id: string; name: string } | null; // a job's client/context group
+  kind: "accomplishment" | "context" | "learning";
+  text: string;
+  technologies: string[];
+  skills: string[];
+  status: "active" | "superseded" | "retracted";
+  supersedes_id: string | null;
+  source: StatementSource;
+  source_detail: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PendingKnowledgeGroup {
+  application_id: string;
+  company: string;
+  title: string;
+  application_status: RecordStatus;
+  message_id: string;
+  message: string;
+  created_at: string;
+  learned: LearnedItem[];
+}
+
+export interface PendingKnowledge {
+  groups: PendingKnowledgeGroup[];
+  projects: { id: string; name: string }[];
+  jobs: { id: string; name: string }[];
 }

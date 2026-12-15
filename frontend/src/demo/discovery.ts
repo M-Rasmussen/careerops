@@ -147,7 +147,7 @@ function matches(d: DiscoveredJob, f: DiscoveredJobQuery, includeResult = true):
   const days = f.posted_within_days === "" ? undefined : f.posted_within_days;
   const salary = comparable(d);
   return (
-    (!includeResult || !f.filter_result || d.filter_result === f.filter_result) &&
+    (!includeResult || !f.filter_result?.length || f.filter_result.includes(d.filter_result)) &&
     (!f.review_status || d.review_status === f.review_status) &&
     (!f.provider || d.provider === f.provider) &&
     (!f.hide_duplicates || !d.duplicate_of_id) &&
@@ -239,6 +239,8 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
       const byName = (a: Company, b: Company) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
       const sorters: Record<string, (a: Company, b: Company) => number> = {
         name: byName,
+        useful: (a, b) => Number(b.watchlist) - Number(a.watchlist) || Number(b.ats_status === "verified") - Number(a.ats_status === "verified")
+          || b.job_count - a.job_count || byName(a, b),
         jobs: (a, b) => b.job_count - a.job_count || byName(a, b),
         last_seen: (a, b) => (b.last_seen_at ?? "").localeCompare(a.last_seen_at ?? "") || byName(a, b),
       };

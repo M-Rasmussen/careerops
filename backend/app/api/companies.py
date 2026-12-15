@@ -32,7 +32,7 @@ def list_companies(
     ats_status: Literal["verified", "unverified", "needs_review", "failed", "none"] | None = None,
     origin: Literal["curated_seed", "manual", "discovered"] | None = None,
     watchlist: bool | None = None,
-    sort: Literal["name", "jobs", "last_seen"] = "name",
+    sort: Literal["name", "useful", "jobs", "last_seen"] = "name",
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     session: Session = Depends(get_db),

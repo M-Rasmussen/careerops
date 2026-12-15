@@ -9,6 +9,7 @@ import seed from "./seed.json";
 import matching from "./matching.json";
 import { discoveryMethods, seedDiscovery, type DiscoveryState } from "./discovery";
 import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
+import { statementMethods } from "./statements";
 import { resumeMethods } from "./resume";
 import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
 import { demoDocuments } from "./documents";
@@ -314,6 +315,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return { ...app, posting, experience_required: posting?.experience_required ?? [] };
     },
     ...applicantMethods,
+    ...statementMethods(() => state.applicant, setApplicant),
     ...applicantInfoMethods(() => state, (applicantInfo) => {
       state = { ...state, applicantInfo };
       commit();

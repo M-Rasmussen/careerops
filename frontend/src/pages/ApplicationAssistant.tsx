@@ -345,7 +345,7 @@ const NEW = "__new__";
 
 /** Waiting details of one message. Any that has no job or project yet gets one inline choice (My Profile's jobs and
  * projects, or a new project), so Save always works. */
-function PendingCard({ items, projects, jobs, onGroup }: {
+export function PendingCard({ items, projects, jobs, onGroup }: {
   items: LearnedItem[]; projects: Ref[]; jobs: Ref[];
   onGroup: (body: GroupBody) => void;
 }) {

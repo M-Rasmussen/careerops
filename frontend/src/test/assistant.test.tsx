@@ -54,10 +54,12 @@ function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}, 
   return { adapter, state };
 }
 
-async function open(adapter: DataAdapter) {
+/** Opens the workspace on the career assistant (or, with tab "", on the résumé preview). */
+async function open(adapter: DataAdapter, tab = "?tab=assistant") {
   const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
-  renderAt(`/applications/drafts/${app.id}`, adapter);
-  return { id: app.id, section: await screen.findByRole("region", { name: "Career assistant" }) };
+  renderAt(`/applications/drafts/${app.id}${tab}`, adapter);
+  const section = await screen.findByRole("region", tab ? { name: "Career assistant" } : { name: "Résumé workspace" });
+  return { id: app.id, section };
 }
 
 let confirm: ReturnType<typeof vi.fn>;
@@ -212,14 +214,14 @@ describe("Résumé assistant", () => {
     const { adapter } = adapterWith(CLOUD, {
       startResumePreparation: async () => prep("queued"),
     }, { messages: [msg("a0", "assistant", "Before I write your résumé, a quick question")], preparation: prep("needs_attention") });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     expect(await within(workspace).findAllByText(/Consulting/)).not.toHaveLength(0);
     await userEvent.click(within(workspace).getAllByRole("button", { name: "Skip and generate résumé" })[0]);
     expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, "generate");
   });
 
-  it("shows the current résumé beside the conversation with downloads and revision history", async () => {
+  it("shows the current résumé with downloads, and its revision history in its own tab", async () => {
     const drafts = [
       { id: "d2", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T11:00:00Z",
         updated_at: "2026-12-10T11:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0,
@@ -234,19 +236,21 @@ describe("Résumé assistant", () => {
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
       restoreResumeRevision: async () => prep("ready", "d1"),
     }, { preparation: prep("ready", "d2") });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findByTitle("Résumé preview")).toHaveAttribute("src", "blob:preview#navpanes=0&view=FitH&zoom=page-width");
-    expect(within(workspace).getByRole("button", { name: "Open full screen" })).toBeEnabled();
+    expect(await within(workspace).findByRole("document", { name: "Résumé preview" })).toHaveAttribute("data-src", "blob:preview");
+    expect(within(workspace).getByRole("button", { name: "Open PDF" })).toBeEnabled();
+    expect(within(workspace).getByRole("region", { name: "Career assistant" })).toBeVisible(); // the conversation, open above it
     expect(within(workspace).getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
     expect(within(workspace).getByText("✓ Fits on one page.")).toBeInTheDocument();
     expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d2");
-    expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
     expect(within(workspace).getByText(/^Current:/)).toHaveTextContent(`Revision 2 · revised ${formatDateTime("2026-12-10T11:00:00Z")}`);
+    await userEvent.click(within(workspace).getByRole("tab", { name: /Revision history/ }));
+    expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
     expect(within(workspace).getByText(/Conversational revision/)).toBeInTheDocument();
     expect(within(workspace).getByText(/Initial generation/)).toBeInTheDocument();
     expect(within(workspace).getByText(`· edited manually ${formatDateTime("2026-12-10T10:30:00Z")}`, { exact: false })).toBeInTheDocument();
-    const items = within(workspace).getAllByRole("listitem");
+    const items = within(within(workspace).getByRole("tabpanel", { name: /Revision history/ })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("Revision 2"); // newest first
     await userEvent.click(within(workspace).getByRole("button", { name: "Restore revision 1" }));
     expect(adapter.restoreResumeRevision).toHaveBeenCalledWith(id, "d1");
@@ -272,11 +276,12 @@ describe("Requested changes after a revision", () => {
       listDocumentDrafts: async () => drafts,
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
     }, { preparation: prep("ready", "d2") });
-    await open(adapter);
+    await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findByText(/Couldn't confirm this change/)).toBeInTheDocument();
-    expect(within(workspace).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
-    expect(within(workspace).getByText(/Others: 1 confirmed, 1 not checkable automatically/)).toBeInTheDocument();
+    const preview = await within(workspace).findByRole("tabpanel", { name: /Résumé/ });
+    expect(await within(preview).findByText(/Couldn't confirm this change/)).toBeInTheDocument();
+    expect(within(preview).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
+    expect(within(preview).getByText(/Others: 1 confirmed, 1 not checkable automatically/)).toBeInTheDocument();
   });
 
   it("after a failed change, says the résumé is unchanged and the requests are kept", async () => {
@@ -286,7 +291,7 @@ describe("Requested changes after a revision", () => {
     const { adapter } = adapterWith(CLOUD, {
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
     }, { preparation: failed });
-    await open(adapter);
+    await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     const alert = await within(workspace).findByRole("alert");
     expect(alert).toHaveTextContent("Your current résumé is unchanged.");
@@ -304,7 +309,7 @@ describe("Consultation, pending changes and the one-page check", () => {
   it("offers Generate résumé once the consultation has what it needs", async () => {
     const { adapter } = adapterWith(CLOUD, { startResumePreparation: async () => prep("queued") },
       { preparation: prep("ready_to_generate") });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     expect(await within(workspace).findAllByText(/Ready to generate/)).not.toHaveLength(0);
     await userEvent.click(within(workspace).getAllByRole("button", { name: "Generate résumé" })[0]);
@@ -319,7 +324,7 @@ describe("Consultation, pending changes and the one-page check", () => {
       removeResumeRequest: async () => ({ ...pending, pending_requests: 1, requests: [pending.requests[1]] }),
       startResumePreparation: async () => ({ ...pending, status: "queued", task: "revise" }),
     }, { preparation: pending });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const box = await screen.findByRole("region", { name: "Pending changes" });
     expect(within(box).getByText(/Shorten the summary/)).toBeInTheDocument();
     expect(screen.getAllByText("Pending changes (2)").length).toBeGreaterThan(0);
@@ -332,7 +337,7 @@ describe("Consultation, pending changes and the one-page check", () => {
 
   it("says when the résumé doesn't fit one page", async () => {
     const { adapter } = adapterWith(CLOUD, { previewDocumentDraft: pdf(2) }, { preparation: prep("ready", "d1") });
-    await open(adapter);
+    await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     expect(await within(workspace).findByText(/Formatting issue: 2 pages, so the one-page check failed/)).toBeInTheDocument();
     expect(within(workspace).getAllByText("Formatting issue").length).toBeGreaterThan(0);

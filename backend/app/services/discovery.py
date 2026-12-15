@@ -474,7 +474,7 @@ class JobQuery:
     """Inbox filters. Missing optional data (salary, posting date, seniority) never hides a job unless the
     filter asks for exactly that value."""
 
-    filter_result: str | None = None
+    filter_results: tuple[str, ...] = ()  # preference results (match / unknown / rejected); empty = any
     review_status: str | None = None
     provider: str | None = None
     q: str | None = None
@@ -522,8 +522,8 @@ def _conditions(q: JobQuery, include_result: bool = True) -> list[Any]:
     d = DiscoveredJob
     # Archived generations, non-vacancies, and postings the employer no longer lists never show.
     out: list[Any] = [d.generation == ACTIVE_GENERATION, d.non_vacancy_reason.is_(None), d.closed_at.is_(None)]
-    if include_result and q.filter_result:
-        out.append(d.filter_result == q.filter_result)
+    if include_result and q.filter_results:
+        out.append(d.filter_result.in_(q.filter_results))
     if q.review_status:
         out.append(d.review_status == q.review_status)
     if q.provider:

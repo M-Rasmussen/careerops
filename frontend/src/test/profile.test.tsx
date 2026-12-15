@@ -35,8 +35,8 @@ describe("My profile", () => {
     expect(await screen.findByRole("heading", { name: "My profile", level: 1 })).toBeInTheDocument();
     expect(await within(contactForm()).findByLabelText("First name")).toHaveValue("Jordan");
     expect(screen.getByText("Your profile has 6 of 6 sections completed.")).toBeInTheDocument();
-    expect(within(region("Employment history")).getByText("Software Engineer")).toBeInTheDocument();
-    expect(within(region("Employment history")).getByText(/Mar 2021 – Present/)).toBeInTheDocument();
+    expect(within(region("Professional experience")).getByText("Software Engineer")).toBeInTheDocument();
+    expect(within(region("Professional experience")).getByText(/Mar 2021 – Present/)).toBeInTheDocument();
     expect(within(region("Technical skills")).getByRole("heading", { name: "Databases" })).toBeInTheDocument();
   });
 
@@ -87,7 +87,7 @@ describe("My profile", () => {
 
   it("adds education with only a graduation year", async () => {
     const adapter = await openProfile();
-    const edu = region("Education");
+    const edu = region("Education and qualifications");
     await userEvent.click(within(edu).getByRole("button", { name: "Add education" }));
     const form = within(edu).getByRole("form", { name: "Add education" });
     await userEvent.click(within(form).getByRole("button", { name: "Add education" }));
@@ -104,7 +104,7 @@ describe("My profile", () => {
 
   it("edits employment, enforcing that a current job has no end date", async () => {
     const adapter = await openProfile();
-    const exp = region("Employment history");
+    const exp = region("Professional experience");
     await userEvent.click(within(exp).getByRole("button", { name: "Edit Software Engineer at Fictional Analytics Co." }));
     const form = within(exp).getByRole("form", { name: "Edit Software Engineer at Fictional Analytics Co." });
     expect(within(form).getByLabelText("Responsibilities and accomplishments")).toHaveValue(
@@ -122,7 +122,7 @@ describe("My profile", () => {
   it("removes and reorders records", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const adapter = await openProfile();
-    const exp = region("Employment history");
+    const exp = region("Professional experience");
     await userEvent.click(within(exp).getByRole("button", { name: "Move down Software Engineer at Fictional Analytics Co." }));
     await waitFor(() => expect(within(exp).getAllByRole("listitem")[0]).toHaveTextContent("Junior Developer"));
     expect(adapter.reorderProfileRecords).toHaveBeenCalledWith("experience", expect.any(Array));

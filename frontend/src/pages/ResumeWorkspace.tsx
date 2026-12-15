@@ -1,65 +1,64 @@
-// The résumé workspace (Stage 4): the conversation full width, the current résumé full width below it. The preview follows the current revision automatically; revisions are listed newest first and
-// any earlier one can be made current again. Downloads use the existing draft download (nothing is selected).
-import { useEffect, useRef, useState } from "react";
+// The résumé workspace: one place to prepare, discuss, edit and download an application's résumé. The action bar holds
+// what's needed to apply (employer link, Mark as applied); three tabs hold the résumé (the conversation, collapsible,
+// above the preview and its downloads), the manual editor and the revision history. Every tab stays mounted (hidden when not selected), so a
+// conversation, its polling and unsaved edits survive switching tabs; nothing here calls a model by itself: résumé
+// work starts only from an explicit Prepare / Generate / Retry click (or a chat message the applicant sends).
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { PdfPages } from "../components/PdfPages";
+import { useSearchParams } from "react-router";
 import { useData } from "../api/context";
-import { saveBlob } from "../components/ui";
+import { ExternalLink, saveBlob } from "../components/ui";
 import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
 import type { DocumentDraftSummary, DraftVerification, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
+import { DeleteDraft } from "./DeleteDraft";
+import { MarkApplied } from "./MarkApplied";
+import { ResumeDraftSection } from "./ResumeDraftSection";
 import { isWorking, startPreparation, stateLabel } from "./resumePreparation";
 
-export function ResumeWorkspace({ applicationId, preparing, onCurrent, savedKey = 0 }: {
-  applicationId: string; preparing: boolean; onCurrent?: (draftId: string | null) => void;
-  savedKey?: number; // changes when a manual edit is saved: the preview and page count are re-rendered
-}) {
-  const [prep, setPrep] = useState<ResumePreparation | null>(null);
-  const update = (p: ResumePreparation) => {
-    setPrep(p);
-    onCurrent?.(p.draft_id);
-  };
-  return (
-    <section className="workspace" id="workspace" aria-label="Résumé workspace">
-      <div className="workspace-chat"><ApplicationAssistant applicationId={applicationId} onPreparation={update} /></div>
-      <div className="workspace-resume">
-        <ResumePane applicationId={applicationId} preparing={preparing} prep={prep} onPrep={update} savedKey={savedKey} />
-      </div>
-    </section>
-  );
-}
+const TABS = [
+  { id: "resume", label: "Résumé" },
+  { id: "edit", label: "Edit résumé" },
+  { id: "history", label: "Revision history" },
+] as const;
+type Tab = (typeof TABS)[number]["id"];
 
-function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
-  applicationId: string; preparing: boolean; prep: ResumePreparation | null; onPrep: (p: ResumePreparation) => void;
-  savedKey: number;
+export function ResumeWorkspace({ applicationId, jobId, title, preparing, employer, onApplied, onDeleted }: {
+  applicationId: string; jobId: string; title: string; preparing: boolean;
+  employer: { label: string; url: string; note?: string } | null; // where the applicant applies (never opened automatically)
+  onApplied: () => void; onDeleted: () => void;
 }) {
   const data = useData();
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
-  const draftId = prep?.draft_id ?? null;
-  const revisions = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, draftId, prep?.status, savedKey]);
-  const [preview, setPreview] = useState<{ url: string; pages: number } | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const frame = useRef<HTMLIFrameElement>(null);
-  // Browser PDF viewers: no thumbnail sidebar, page fitted to the width (ignored where unsupported).
-  const viewerUrl = preview ? `${preview.url}#navpanes=0&view=FitH&zoom=page-width` : "";
-  const fullScreen = () => {
-    const el = frame.current;
-    if (el?.requestFullscreen) void el.requestFullscreen().catch(() => window.open(viewerUrl, "_blank"));
-    else window.open(viewerUrl, "_blank");
+  const [params, setParams] = useSearchParams();
+  // ?tab=assistant (older links, the dashboard) opens the résumé tab with the conversation.
+  const tab: Tab = TABS.some((t) => t.id === params.get("tab")) ? (params.get("tab") as Tab) : "resume";
+  const [chatOpen, setChatOpen] = useState(true);
+  const chatRef = useRef<HTMLDetailsElement>(null);
+  const openChat = () => {
+    setChatOpen(true);
+    if (tab !== "resume") setTab("resume");
+    setTimeout(() => chatRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }), 0);
   };
+  const setTab = (t: Tab) => {
+    const next = new URLSearchParams(params);
+    if (t === "resume") next.delete("tab"); else next.set("tab", t);
+    setParams(next, { replace: true });
+  };
+  const [prep, setPrep] = useState<ResumePreparation | null>(null);
+  const [saved, setSaved] = useState(0); // a saved manual edit: the preview, page count and history follow it
+  const [dirty, setDirty] = useState(false); // unsaved edits in the editor: downloads use the saved text, so wait
+  const revisions = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, prep?.draft_id, prep?.status, saved]);
+  // The current résumé: the preparation's, else (older applications) the newest ready draft, like the server's rule.
+  const newestReady = [...(revisions.data ?? [])].filter((d) => d.status === "ready")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.id ?? null;
+  const draftId = prep?.draft_id ?? newestReady;
+  const history = revisionHistory(revisions.data ?? [], draftId);
+  const current = history.find((r) => r.draft.id === draftId) ?? null;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => { // the preview follows the current revision
-    if (!draftId || data.mode === "demo") { setPreview(null); return; }
-    let url: string | null = null;
-    let live = true;
-    data.previewDocumentDraft(applicationId, draftId).then(({ blob, pages }) => {
-      if (!live) return;
-      url = URL.createObjectURL(blob);
-      setPreview({ url, pages });
-    }).catch((e: Error) => { if (live) setError(e.message); });
-    return () => { live = false; if (url) URL.revokeObjectURL(url); };
-  }, [data, applicationId, draftId, refresh, savedKey]);
+  const [pages, setPages] = useState<number | null>(null);
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -68,7 +67,7 @@ function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
   };
   const start = (task: "prepare" | "generate") => run(task, async () => {
     const p = await startPreparation(data, generation.data, applicationId, task);
-    if (p) onPrep(p);
+    if (p) setPrep(p);
   });
   const download = (format: RenderFormat) => run(format, async () => {
     const draft = await data.getDocumentDraft(applicationId, draftId!);
@@ -76,33 +75,127 @@ function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
     saveBlob(blob, filename);
   });
   const restore = (d: DocumentDraftSummary) => run(`restore-${d.id}`, async () => {
-    onPrep(await data.restoreResumeRevision(applicationId, d.id));
+    setPrep(await data.restoreResumeRevision(applicationId, d.id));
   });
 
-  const history = revisionHistory(revisions.data ?? [], draftId);
-  const current = history.find((r) => r.draft.id === draftId) ?? null;
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const onTabKey = (e: KeyboardEvent) => { // arrow keys move between tabs (WAI-ARIA tabs pattern)
+    const i = TABS.findIndex((t) => t.id === tab);
+    const next = e.key === "ArrowRight" ? (i + 1) % TABS.length : e.key === "ArrowLeft" ? (i + TABS.length - 1) % TABS.length
+      : e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    setTab(TABS[next].id);
+    tabRefs.current[TABS[next].id]?.focus();
+  };
+  const status = prep?.status ?? "not_started";
+  const canDownload = preparing && draftId !== null && data.mode !== "demo";
+  const panel = (id: Tab, children: ReactNode) => (
+    <div role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} hidden={tab !== id} className="workspace-panel">
+      {children}
+    </div>
+  );
+
+  return (
+    <section className="workspace" id="workspace" aria-label="Résumé workspace">
+      <div className="workspace-bar" role="group" aria-label="Application actions">
+        {employer ? (
+          <ExternalLink href={employer.url} className="btn btn-primary">{employer.label}</ExternalLink>
+        ) : <span className="muted small">No employer application or posting link for this job.</span>}
+        {preparing && <MarkApplied jobId={jobId} title={title} onDone={onApplied} />}
+        <span className={`prep-status prep-${status} workspace-state${(pages ?? 0) > 1 ? " warn-text" : ""}`} role="status">
+          {status === "needs_attention" && <span aria-hidden="true">! </span>}
+          {stateLabel(prep, pages)}
+        </span>
+        {preparing && <span className="workspace-bar-end"><DeleteDraft applicationId={applicationId} title={title} onDeleted={onDeleted} /></span>}
+      </div>
+      {employer?.note && <p className="muted small">{employer.note}</p>}
+      {dirty && <p className="muted small" role="status">You have unsaved edits in Edit résumé. Downloads use the last saved version.</p>}
+      {error && <p className="error small" role="alert">{error}</p>}
+
+      <div className="tabs" role="tablist" aria-label="Workspace sections" onKeyDown={onTabKey}>
+        {TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" id={`tab-${t.id}`} aria-controls={`panel-${t.id}`}
+            aria-selected={tab === t.id} tabIndex={tab === t.id ? 0 : -1} ref={(el) => { tabRefs.current[t.id] = el; }}
+            className={tab === t.id ? "tab tab-active" : "tab"} onClick={() => setTab(t.id)}>
+            {t.label}
+            {t.id === "history" && history.length > 0 && <span className="tab-count"> ({history.length})</span>}
+            {t.id === "resume" && status === "needs_attention" && <span className="tab-dot" aria-label=" (questions waiting)">●</span>}
+          </button>
+        ))}
+      </div>
+
+      {panel("resume", (
+        <ResumePane applicationId={applicationId} preparing={preparing} prep={prep} draftId={draftId} current={current}
+          busy={busy} savedKey={saved} onStart={start} onPages={setPages} onTab={setTab} onChat={openChat}
+          onRemoveRequest={(id) => void run(`remove-${id}`, async () => setPrep(await data.removeResumeRequest(applicationId, id)))}
+          conversation={(
+            <details ref={chatRef} className="card conversation" open={chatOpen}
+              onToggle={(e) => setChatOpen((e.currentTarget as HTMLDetailsElement).open)}>
+              <summary>Career assistant{status === "needs_attention" && <span className="tab-dot" aria-hidden="true"> ●</span>}</summary>
+              <ApplicationAssistant applicationId={applicationId} onPreparation={setPrep} />
+            </details>
+          )}
+          downloads={canDownload && (["pdf", "docx"] as const).map((f) => (
+            <button key={f} type="button" className="btn btn-small" disabled={busy !== null || dirty}
+              title={dirty ? "Save or undo your edits in Edit résumé first: downloads use the saved text." : undefined}
+              onClick={() => void download(f)}>
+              {busy === f ? "Preparing…" : `Download ${f.toUpperCase()}`}
+            </button>
+          ))} />
+      ))}
+      {panel("edit", (
+        <ResumeDraftSection applicationId={applicationId} preparing={preparing} currentDraftId={draftId}
+          revision={current} onSaved={() => setSaved((n) => n + 1)} onDirty={setDirty} />
+      ))}
+      {panel("history", (
+        <RevisionHistory history={history} draftId={draftId} prep={prep} preparing={preparing} busy={busy} onRestore={(d) => void restore(d)} />
+      ))}
+    </section>
+  );
+}
+
+function ResumePane({ applicationId, preparing, prep, draftId, current, busy, savedKey, onStart, onPages, onTab, onChat, onRemoveRequest, conversation, downloads }: {
+  applicationId: string; preparing: boolean; prep: ResumePreparation | null; draftId: string | null; current: Revision | null;
+  busy: string | null; savedKey: number; onStart: (task: "prepare" | "generate") => void; onPages: (n: number | null) => void;
+  onTab: (t: Tab) => void; onChat: () => void; onRemoveRequest: (id: string) => void; conversation: ReactNode; downloads: ReactNode;
+}) {
+  const data = useData();
+  const [preview, setPreview] = useState<{ url: string; pages: number } | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const openPdf = () => { if (preview) window.open(preview.url, "_blank"); }; // the browser's own viewer (zoom, print)
+
+  useEffect(() => { // the preview follows the current revision (rendered in memory by the server; no AI call)
+    if (!draftId || data.mode === "demo") { setPreview(null); onPages(null); return; }
+    let url: string | null = null;
+    let live = true;
+    setPreviewError(null);
+    data.previewDocumentDraft(applicationId, draftId).then(({ blob, pages }) => {
+      if (!live) return;
+      url = URL.createObjectURL(blob);
+      setPreview({ url, pages });
+      onPages(pages);
+    }).catch((e: Error) => { if (live) setPreviewError(e.message); });
+    return () => { live = false; if (url) URL.revokeObjectURL(url); };
+  }, [data, applicationId, draftId, refresh, savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const status = prep?.status ?? "not_started";
   return (
-    <section className="card resume-pane" aria-labelledby="resume-pane-h">
-      <div className="card-head">
-        <h2 id="resume-pane-h">Résumé</h2>
-        <span className={`prep-status prep-${status}`} role="status">
-          {status === "needs_attention" && <span aria-hidden="true">! </span>}
-          {stateLabel(prep, preview?.pages)}
-        </span>
-      </div>
+    <div className="resume-pane">
       {data.mode === "demo" && <p className="notice">The demo doesn't prepare résumés: no AI provider is contacted.</p>}
-      {status === "not_started" && preparing && data.mode !== "demo" && (
-        <p>
-          <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void start("prepare")}>
+      {status === "not_started" && !draftId && preparing && data.mode !== "demo" && (
+        <div className="empty">
+          <p>No résumé yet for this application.</p>
+          <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => onStart("prepare")}>
             Prepare résumé
-          </button>{" "}
-          <span className="muted small">The assistant reviews the job and your profile, asks only if something would
-            materially strengthen the résumé, and otherwise writes it straight away.</span>
-        </p>
+          </button>
+          <p className="muted small">The assistant reviews the job and My Profile, asks only if something would materially
+            strengthen the résumé, and otherwise writes it straight away.</p>
+        </div>
       )}
       {isWorking(prep) && (
-        <p className="muted" role="status">
+        <p className="notice" role="status">
           {prep?.task === "revise" ? `Applying your ${(prep.pending_requests ?? 0) > 1 ? `${prep.pending_requests} changes` : "change"}…`
             : prep?.task === "prepare" ? "Reviewing the job and your experience…" : "Writing your résumé…"}{" "}
           This continues if you leave the page.{draftId && <> The current résumé stays until the new one is ready.</>}
@@ -110,9 +203,9 @@ function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
       )}
       {status === "needs_attention" && (
         <p className="notice" role="note">
-          Consulting: the assistant asked a few questions in the conversation. No résumé is written until you choose to
-          generate it.{" "}
-          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void start("generate")}>
+          The assistant asked a few questions. Nothing is written until you choose to generate.{" "}
+          <button type="button" className="btn btn-small btn-primary" onClick={onChat}>Answer in the conversation</button>{" "}
+          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => onStart("generate")}>
             Skip and generate résumé
           </button>
         </p>
@@ -120,15 +213,14 @@ function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
       {status === "ready_to_generate" && preparing && (
         <p className="notice" role="note">
           The assistant has what it needs.{" "}
-          <button type="button" className="btn btn-small btn-primary" disabled={busy !== null} onClick={() => void start("generate")}>
+          <button type="button" className="btn btn-small btn-primary" disabled={busy !== null} onClick={() => onStart("generate")}>
             Generate résumé
           </button>
         </p>
       )}
       {!isWorking(prep) && preparing && (prep?.requests?.length ?? 0) > 0 && status !== "failed" && (
-        <PendingChanges prep={prep!} busy={busy !== null} hasResume={draftId !== null}
-          onRemove={(id) => void run(`remove-${id}`, async () => onPrep(await data.removeResumeRequest(applicationId, id)))}
-          onGenerate={() => void start("generate")} />
+        <PendingChanges prep={prep!} busy={busy !== null} hasResume={draftId !== null} onRemove={onRemoveRequest}
+          onGenerate={() => onStart("generate")} />
       )}
       {status === "failed" && (
         <p className="error" role="alert">
@@ -137,71 +229,80 @@ function ResumePane({ applicationId, preparing, prep, onPrep, savedKey }: {
           {(prep?.pending_requests ?? 0) > 0 && (
             <>{prep!.pending_requests === 1 ? "Your request is kept" : `Your ${prep!.pending_requests} requests are kept`}: Retry applies {prep!.pending_requests === 1 ? "it" : "them"}. </>
           )}
-          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => void start(draftId ? "generate" : "prepare")}>Retry</button>
+          {preparing && <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => onStart(draftId ? "generate" : "prepare")}>Retry</button>}
         </p>
       )}
-      {error && <p className="error small" role="alert">{error}</p>}
+      {conversation}
+      {!preparing && <p className="muted small">This application is submitted: its résumé is shown as it was prepared. Files you downloaded are under Application documents below.</p>}
       {draftId && (
         <>
-          <div className="draft-download" role="group" aria-label="Download">
-            {preparing && (["pdf", "docx"] as const).map((f) => (
-              <button key={f} type="button" className={`btn btn-small${f === "pdf" ? " btn-primary" : ""}`}
-                disabled={busy !== null} onClick={() => void download(f)}>
-                {busy === f ? "Preparing…" : `Download ${f.toUpperCase()}`}
-              </button>
-            ))}
-            <button type="button" className="btn btn-small" disabled={!preview} onClick={fullScreen}>Open full screen</button>
-            <button type="button" className="btn btn-small btn-ghost" onClick={() => setRefresh((n) => n + 1)}>Refresh preview</button>
+          <div className="preview-head">
+            {current && (
+              <p className="revision-current">
+                Current: <strong>Revision {current.number}</strong> <span className="muted">· {current.what} {formatDateTime(current.draft.created_at)}
+                {current.edited && <> · edited manually {formatDateTime(current.draft.updated_at)}</>}
+                {current.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}</span>
+              </p>
+            )}
             {preview && (
-              <span className={`small${preview.pages > 1 ? " warn-text" : ""}`} role="status">
-                {" "}{preview.pages === 1 ? "✓ Fits on one page." :
-                  `Formatting issue: ${preview.pages} pages, so the one-page check failed. Ask the assistant to shorten it, or edit it below.`}
+              <span className={`small${preview.pages > 1 ? " warn-text" : " ok-text"}`} role="status">
+                {preview.pages === 1 ? "✓ Fits on one page." :
+                  `Formatting issue: ${preview.pages} pages, so the one-page check failed. Ask the assistant to shorten it, or edit it in Edit résumé.`}
                 {preview.pages === 1 && current?.draft.verification?.page?.corrected && " (shortened automatically)"}
               </span>
             )}
+            <span className="preview-tools">
+              {downloads}
+              <button type="button" className="btn btn-small" disabled={!preview} onClick={openPdf}>Open PDF</button>
+              <button type="button" className="btn btn-small btn-ghost" onClick={() => setRefresh((n) => n + 1)}>Refresh preview</button>
+            </span>
           </div>
-          {current && (
-            <p className="revision-current muted">
-              Current: <strong>Revision {current.number}</strong> · {current.what} {formatDateTime(current.draft.created_at)}
-              {current.edited && <> · edited manually {formatDateTime(current.draft.updated_at)}</>}
-              {current.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}
+          {current?.draft.verification && <ChangeChecks verification={current.draft.verification} />}
+          {previewError && <p className="error small" role="alert">Couldn't render the preview: {previewError}</p>}
+          {preview ? <PdfPages url={preview.url} label="Résumé preview" />
+            : !previewError && <p className="muted" role="status">Rendering the preview…</p>}
+          {preparing && (
+            <p className="muted small">
+              Ask for changes in the <button type="button" className="btn-link" onClick={onChat}>conversation</button> (each
+              set of changes becomes a new revision), or change the text yourself in{" "}
+              <button type="button" className="btn-link" onClick={() => onTab("edit")}>Edit résumé</button>.
             </p>
           )}
-          {current?.draft.verification && <ChangeChecks verification={current.draft.verification} />}
-          {history.length > 1 && (
-            <details className="revisions">
-              <summary>Revision history ({history.length})</summary>
-              <ol className="list" reversed>
-                {history.map((r) => (
-                  <li key={r.draft.id}>
-                    <span className="list-main">
-                      <span><strong>Revision {r.number}</strong> · {r.label}</span>
-                      {r.draft.instruction && <span className="small">“{r.draft.instruction}”</span>}
-                      {r.draft.verification && <ChangeChecks verification={r.draft.verification} compact />}
-                      <span className="muted small">
-                        <time dateTime={r.draft.created_at}>{formatDateTime(r.draft.created_at)}</time>
-                        {r.edited && <> · edited manually {formatDateTime(r.draft.updated_at)}</>}
-                        {r.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}
-                      </span>
-                    </span>
-                    {r.draft.id === draftId ? <span className="badge">Current</span> : (
-                      <button type="button" className="btn btn-small" disabled={busy !== null || isWorking(prep)}
-                        onClick={() => void restore(r.draft)}>Restore<span className="sr-only"> revision {r.number}</span></button>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
-          {preview ? <iframe ref={frame} className="resume-preview" title="Résumé preview" src={viewerUrl} allowFullScreen />
-            : <p className="muted">Rendering the preview…</p>}
-          <p className="muted small">
-            Ask for changes in the conversation; each change is saved as a new revision. To edit text yourself, use{" "}
-            <a href="#draft-h">Resume draft</a> below.
-          </p>
         </>
       )}
-    </section>
+    </div>
+  );
+}
+
+function RevisionHistory({ history, draftId, prep, preparing, busy, onRestore }: {
+  history: Revision[]; draftId: string | null; prep: ResumePreparation | null; preparing: boolean; busy: string | null;
+  onRestore: (d: DocumentDraftSummary) => void;
+}) {
+  if (!history.length) return <p className="muted">No revisions yet. Each generated or revised résumé is kept here.</p>;
+  return (
+    <>
+      <p className="muted small">Every revision is kept. Restore makes an earlier one current again (nothing is deleted or regenerated).</p>
+      <ol className="list revisions" reversed>
+        {history.map((r) => (
+          <li key={r.draft.id}>
+            <span className="list-main">
+              <span><strong>Revision {r.number}</strong> · {r.label}</span>
+              {r.draft.instruction && <span className="small">“{r.draft.instruction}”</span>}
+              {r.draft.verification && <ChangeChecks verification={r.draft.verification} compact />}
+              <span className="muted small">
+                <time dateTime={r.draft.created_at}>{formatDateTime(r.draft.created_at)}</time>
+                {r.edited && <> · edited manually {formatDateTime(r.draft.updated_at)}</>}
+                {r.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}
+              </span>
+            </span>
+            {r.draft.id === draftId ? <span className="badge badge-offer">Current</span> : preparing && (
+              <button type="button" className="btn btn-small" disabled={busy !== null || isWorking(prep)}
+                onClick={() => onRestore(r.draft)}>Restore<span className="sr-only"> revision {r.number}</span></button>
+            )}
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }
 
@@ -235,7 +336,7 @@ function PendingChanges({ prep, busy, hasResume, onRemove, onGenerate }: {
   );
 }
 
-interface Revision {
+export interface Revision {
   draft: DocumentDraftSummary;
   number: number; // 1 = the oldest ready draft
   label: string; // how it was made
