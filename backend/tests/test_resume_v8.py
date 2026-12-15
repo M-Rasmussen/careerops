@@ -140,7 +140,7 @@ def test_a_change_not_made_is_retried_once_and_reported(
         assert [(r["verbatim"], r["unapplied"]) for r in prep.requests] == [("Take Jira out of the Telecom work.", True)]
         assert prep.status == "ready"
     note = ok(client.get(url(app_id)))["messages"][-1]["content"]
-    assert "couldn't confirm" in note and "Jira" in note
+    assert "Not applied (kept in Pending changes)" in note and "Jira" in note
 
 
 def test_verify_scopes_removals_to_the_named_client() -> None:
@@ -222,7 +222,7 @@ def test_the_chat_passes_the_applicants_words_and_checklist(
     with factory() as session:
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
         assert prep.status == "ready" and prep.requests[0]["verbatim"] == "jira wasn't really mine at telecom, take it out"
-        assert prep.requests[0]["checklist"] == [item] and prep.requests[0]["instruction"] == "Remove Jira from the Telecom work"
+        assert prep.requests[0]["checklist"] == [{**item, "optional": False}] and prep.requests[0]["instruction"] == "Remove Jira from the Telecom work"
         assert prep.requests[0]["id"]  # every request has an id (removable)
 
 
@@ -295,6 +295,9 @@ def test_verification_reads_wording_by_stem_and_reports_partial_matches() -> Non
     items = [ChecklistItem(action="add", where=where, old="", new="Include my experience writing test plans"),
              ChecklistItem(action="add", where=where, old="", new="Test plan writing and collaboration with testers"),
              ChecklistItem(action="add", where=where, old="", new="Kubernetes cluster upgrades"),
+             ChecklistItem(action="add", where=where, old="", new="Name Spring Boot directly in the bullets"),
              ChecklistItem(action="edit", where=where, old="", new="Name Spring Boot directly in the bullets"),
              ChecklistItem(action="edit", where="summary", old="", new="Make it warmer")]
-    assert [x["status"] for x in verify(resume, items)] == ["applied", "partial", "not_applied", "applied", "unverified"]
+    # An explicit addition is checked; an edit (rewording, depth, polish) is never established by the words present.
+    assert [x["status"] for x in verify(resume, items)] == ["applied", "partial", "not_applied", "applied", "unverified",
+                                                            "unverified"]

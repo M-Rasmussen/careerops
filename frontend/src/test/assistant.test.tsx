@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
-import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation } from "../types";
+import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation, VerifiedChange } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 import { formatDateTime, formatTime } from "../dates";
 import { ChangeChecks } from "../pages/ResumeWorkspace";
@@ -280,7 +280,26 @@ describe("Requested changes after a revision", () => {
     const preview = await within(workspace).findByRole("tabpanel", { name: /Résumé/ });
     expect(await within(preview).findByText(/Couldn't confirm this change/)).toBeInTheDocument();
     expect(within(preview).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
-    expect(within(preview).getByText(/Others: 1 confirmed, 1 not checkable automatically/)).toBeInTheDocument();
+    expect(within(preview).getByText(/Couldn't be verified automatically/)).toBeInTheDocument();
+    expect(within(preview).getByText("1 requested change confirmed.")).toBeInTheDocument();
+    const checks = within(preview).getByText("1 requested change confirmed.").closest(".change-checks")!;
+    expect(checks).not.toHaveTextContent("✓"); // not presented as a success
+  });
+
+  it("lists unverified, unsupported and optional changes instead of counting them as done", () => {
+    const v = (requests: VerifiedChange[]) => ({ checked_at: "", retried: false, unrelated_kept: null, requests });
+    const { rerender } = render(<ChangeChecks verification={v([
+      { action: "edit", where: "Example Robotics", old: "", new: "React", status: "unverified" },
+      { action: "heading", where: "Example Contracting", old: "", new: "contract", status: "unsupported" },
+      { action: "add", where: "Example Bank", old: "", new: "stakeholder collaboration", status: "not_applied", optional: true },
+      { action: "remove", where: "", old: "SQL", new: "", status: "applied" }])} />);
+    expect(screen.getByText(/Couldn't be verified automatically/).parentElement).toHaveTextContent("edit React (Example Robotics)");
+    expect(screen.getByText(/Not supported by the current template/).parentElement).toHaveTextContent("heading contract (Example Contracting)");
+    expect(screen.getByText("Optional, not included:").parentElement).toHaveTextContent("add stakeholder collaboration (Example Bank)");
+    expect(screen.queryByText(/Couldn't confirm/)).not.toBeInTheDocument(); // the optional one isn't a failed change
+    expect(screen.queryByText(/✓/)).not.toBeInTheDocument();
+    rerender(<ChangeChecks verification={v([{ action: "remove", where: "", old: "SQL", new: "", status: "applied" }])} />);
+    expect(screen.getByText("✓ 1 requested change confirmed.")).toBeInTheDocument();
   });
 
   it("after a failed change, says the résumé is unchanged and the requests are kept", async () => {

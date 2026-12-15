@@ -215,18 +215,27 @@ def _queue(session: Session, settings: GenerationSettings, application_id: uuid.
     """After the reply is saved: a change request is recorded as a pending change; only an explicit "write / apply it
     now" starts work (all pending changes together). A consultation with what it needs waits for Generate. Ordinary
     conversation never starts a generation. A refusal (submitted application, model not allowed) leaves the reply."""
+    status = ""
     try:
         if replied.write_resume_now:
-            resume_preparation.request(session, settings, application_id, task="generate", model_id=model,
-                                       change=replied.resume_change)
+            prep = resume_preparation.request(session, settings, application_id, task="generate", model_id=model,
+                                              change=replied.resume_change)
             RESUME_WAKE.set()
+            status = resume_preparation.chat_status(prep, started=True)
         elif replied.resume_change:
-            resume_preparation.request(session, settings, application_id, task="revise", model_id=model,
-                                       change=replied.resume_change, start=False)
+            prep = resume_preparation.request(session, settings, application_id, task="revise", model_id=model,
+                                              change=replied.resume_change, start=False)
+            status = resume_preparation.chat_status(prep, started=False)
         elif replied.ready_to_generate:
             resume_preparation.mark_ready_to_generate(session, application_id)
-    except (resume_preparation.PreparationError, ai_usage.UsageError):
+    except (resume_preparation.PreparationError, ai_usage.UsageError) as exc:
         session.rollback()
+        if replied.write_resume_now or replied.resume_change:
+            status = f"This request wasn't recorded: {exc}"
+    if replied.unsupported:
+        status = f"{status}\n\n{resume_preparation.UNSUPPORTED}, so " + (
+            "that part isn't in the request." if replied.resume_change else "this wasn't added to Pending changes.")
+    service.add_status(session, replied.reply_id, status.strip())
 
 
 def _proposal_action(action: str):  # type: ignore[no-untyped-def]

@@ -356,26 +356,32 @@ export function revisionHistory(drafts: DocumentDraftSummary[], currentId: strin
   })).reverse();
 }
 
-/** What was checked after a revision: each requested change applied, not confirmed, or not checkable by the app. */
+/** What was checked after a revision, from the stored draft's verification: confirmed changes are counted; every other
+ * one is listed by what is known (not made, couldn't be verified, not supported by the template, optional and left out). */
 export function ChangeChecks({ verification, compact = false }: { verification: DraftVerification; compact?: boolean }) {
   const changes = verification.requests;
   if (!changes.length) return null;
-  const missed = changes.filter((c) => c.status === "not_applied" || c.status === "partial");
-  const applied = changes.filter((c) => c.status === "applied").length;
-  const unchecked = changes.length - applied - missed.length;
+  const optional = changes.filter((c) => c.optional && c.status !== "applied" && c.status !== "unsupported");
+  const required = changes.filter((c) => !optional.includes(c));
+  const missed = required.filter((c) => c.status === "not_applied" || c.status === "partial");
+  const unverified = required.filter((c) => c.status === "unverified");
+  const unsupported = required.filter((c) => c.status === "unsupported");
+  const applied = required.filter((c) => c.status === "applied").length;
   const label = (c: VerifiedChange) => `${c.action} ${c.new || c.old}`.trim() + (c.where ? ` (${c.where})` : "") +
     (c.status === "partial" ? " (partly found)" : "");
-  const counts = [applied && `${applied} confirmed`, unchecked && `${unchecked} not checkable automatically`]
-    .filter(Boolean).join(", ");
+  const groups: [string, VerifiedChange[]][] = [
+    [`Couldn't confirm ${missed.length === 1 ? "this change" : "these changes"}: check the preview${compact ? "" : ", or ask again"}.`, missed],
+    ["Couldn't be verified automatically: check the preview.", unverified],
+    ["Not supported by the current template (employment headings come from My Profile):", unsupported],
+    ["Optional, not included:", optional],
+  ];
+  const attention = missed.length + unverified.length + unsupported.length;
   return (
-    <div className={`change-checks small${missed.length ? " warn-text" : ""}`}>
-      {missed.length ? (
-        <>
-          <span>Couldn't confirm {missed.length === 1 ? "this change" : "these changes"}: check the preview{compact ? "" : ", or ask again"}.</span>
-          <ul>{missed.map((c, i) => <li key={i}>{label(c)}</li>)}</ul>
-        </>
-      ) : <span>✓ Requested changes: {counts}.</span>}
-      {missed.length > 0 && counts && <span className="muted"> Others: {counts}.</span>}
+    <div className={`change-checks small${attention ? " warn-text" : ""}`}>
+      {groups.filter(([, xs]) => xs.length).map(([title, xs]) => (
+        <div key={title}><span>{title}</span><ul>{xs.map((c, i) => <li key={i}>{label(c)}</li>)}</ul></div>
+      ))}
+      {applied > 0 && <span className={attention ? "muted" : undefined}>{attention ? "" : "✓ "}{applied} requested change{applied === 1 ? "" : "s"} confirmed.</span>}
     </div>
   );
 }

@@ -560,6 +560,31 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
 - Tests: `backend/tests/test_resume_workflow_foundations.py`, "Cloud AI actions never ask for confirmation" in
   `frontend/src/test/assistant.test.tsx`.
 
+**Résumé workflow foundations, Phase 1B — one authoritative résumé and honest revision reporting** (no migration):
+- **The workspace's draft is the only résumé** (`current_draft`: the preparation's ready draft, else the newest ready
+  one): preview, downloads, verification and completion notes all use it; a failed revision never replaces it.
+- **Chat (`assistant-chat-v6`):** discusses and suggests (single bullets/wording allowed); never writes a complete résumé
+  or claims a change. `assistant_chat.guard` (deterministic) cuts a complete résumé (3+ section headings on their own
+  lines) and drops sentences claiming a change was made (unless future/pending wording); an all-claim reply becomes
+  `NO_CLAIM`. Checklist items gain action `heading` and `optional` (all properties required in the strict schema;
+  stored items without `optional` read as required). The API appends the request's real status to the reply
+  (`resume_preparation.chat_status`: recorded in Pending changes / writing now / waiting behind a running revision /
+  not recorded + reason). A change made only of heading items is never recorded (no writer call).
+- **Verification (`revision_check.verify(resume, items)`):** statuses applied / partial / not_applied /
+  unverified / unsupported (+ `optional`). Evidence comes from the named part; with none, the body without the
+  Technical skills list (found only in skills = unverified); removals still check everything. Only explicit additions,
+  removals and exact replacements are checked; an `edit` (rewording, depth, consolidation, positioning, quality) is
+  always unverified, whatever words or technologies appear (an explicit term to include is an `add`). `heading` items and short
+  employment-type labels ("contract", "full-time") are unsupported (template limitation; Phase 2). Conditional wording
+  ("if space permits"…) or `optional` = optional.
+- **Only required `not_applied` changes** are corrected (once, within `MAX_WRITER_CALLS`) and kept in Pending changes
+  (`resume_preparation.missing`); optional, unsupported and unverified ones never are.
+- **Completion note** (`resume_preparation.report`, from the stored verification only): "ready" line, then only the
+  non-empty groups: Confirmed / Partly found / Couldn't be verified / Not applied (kept pending) / Not changed
+  (template) / Optional not included. UI `ChangeChecks` lists the same groups; ✓ only when everything is confirmed.
+- No new model calls, retries, workers or loops. Tests: `backend/tests/test_revision_reporting.py`, ChangeChecks tests in
+  `frontend/src/test/assistant.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

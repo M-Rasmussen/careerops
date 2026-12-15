@@ -138,6 +138,24 @@ def request(session: Session, settings: GenerationSettings, application_id: uuid
     return prep
 
 
+def chat_status(prep: ResumePreparation, *, started: bool) -> str:
+    """What actually happened to a request made in the chat, from the stored preparation (added to the reply)."""
+    n = len(prep.requests or [])
+    waiting = f"{n} change{'s' if n != 1 else ''} waiting"
+    later = "The preview and downloads change only when the new revision is ready; I'll report what was confirmed."
+    if started and prep.status == "preparing":
+        return f"A revision is already running, so your pending changes ({waiting}) follow in the next one. {later}"
+    if started and prep.status == "queued":
+        return f"Writing the résumé now{f' with your pending changes ({waiting})' if n else ''}. {later}"
+    if prep.draft_id is None:
+        return f"Recorded for your résumé ({waiting}): it's included when you choose Generate résumé."
+    if prep.status == "preparing":
+        return (f"Recorded in Pending changes ({waiting}). The revision running now doesn't include it: choose Generate "
+                "updated résumé when it's done.")
+    return (f"Recorded in Pending changes ({waiting}). It isn't in the résumé yet: choose Generate updated résumé to "
+            "apply your pending changes.")
+
+
 def remove_request(session: Session, application_id: uuid.UUID, request_id: str) -> ResumePreparation:
     """Removes one pending change request. Refused (409) for one a running revision is already applying; a queued
     revision left with no requests is cancelled (the current résumé stays)."""
@@ -378,11 +396,11 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
     after = _load(factory, draft_id)
     results = revision_check.verify(after, items) if after and items else []
     retried = False
-    if any(x["status"] == "not_applied" for x in results) and budget.left:
+    # Only a required change found missing is corrected (never an optional, unsupported or unverifiable one), once.
+    if missing(results) and budget.left:
         first = _draft(factory, draft_id)
         retry_id, _ = _write(factory, settings, item, requests, first, provider, catalog, budget=budget, quiet=True,
-                             missed=[x for x in results if x["status"] == "not_applied"], attempts=1,
-                             parent=first.revision_of)
+                             missed=missing(results), attempts=1, parent=first.revision_of)
         if retry_id is not None:
             retried = True
             _discard(factory, item.application_id, draft_id)  # superseded by the corrected attempt
@@ -416,15 +434,7 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
         row = session.get(DocumentDraft, draft_id, with_for_update=True)
         if row is not None:
             row.verification = verification
-    not_done = [x for x in results if x["status"] in ("not_applied", "partial")]
-    done = describe(requests) if requests else ""
-    if not requests:
-        note = "Your résumé is ready."
-    else:
-        note = f"I've updated your résumé: {done}." if revising else f"Your résumé is ready, with your requests: {done}."
-        if not_done:
-            note += "\n\nI couldn't confirm these changes, so please check them:\n" + "\n".join(
-                f"- {x['action']} {x['new'] or x['old']}" + (f" ({x['where']})" if x["where"] else "") for x in not_done)
+    note = report(requests, results, revising)
     if not page["fits"]:
         note += (f"\n\nIt still runs to {page['pages']} pages{' after one shortening attempt' if page['attempted'] else ''}, "
                  "so the one-page check failed. Ask me to shorten it, or edit it below.")
@@ -434,7 +444,7 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
     unapplied, at = set(), 0
     for r in requests:
         n = len(r.get("checklist", []))
-        if any(x["status"] == "not_applied" for x in results[at:at + n]) and r.get("id"):
+        if missing(results[at:at + n]) and r.get("id"):
             unapplied.add(r["id"])
         at += n
     if unapplied:
@@ -443,6 +453,41 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
     note += "\n\nTell me anything you'd like changed: I'll collect your changes until you choose Generate updated résumé."
     _finish(factory, item, status="ready", draft_id=draft_id, questions_asked=True, note=note, consumed=True,
             unapplied=unapplied)
+
+
+def missing(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Required changes found not made: the only ones corrected (once) and kept in Pending changes."""
+    return [x for x in results if x["status"] == "not_applied" and not x.get("optional")]
+
+
+UNSUPPORTED = ("The current résumé template takes each job's employer, title, dates and location from My Profile and "
+               "doesn't show employment type, so the Career Assistant can't change an employment heading")
+
+
+def report(requests: list[dict[str, Any]], results: list[dict[str, Any]], revising: bool) -> str:
+    """What the finished step did, from the stored draft's verification only (never the chat's claims). Every change
+    that isn't confirmed is listed by what is known about it; a fully confirmed step stays short."""
+    if not requests:
+        return "Your résumé is ready."
+    ready = ("The updated résumé is ready: the preview and downloads show it." if revising else
+             "Your résumé is ready: the preview and downloads show it.")
+    if not results:  # requests without a checklist: nothing to check them against
+        return f"{ready}\n\nYour requests ({describe(requests)}) couldn't be verified automatically: please check the preview."
+
+    def label(x: dict[str, Any]) -> str:
+        return f"- {x['action']} {x['new'] or x['old']}".rstrip() + (f" ({x['where']})" if x["where"] else "")
+
+    optional = [x for x in results if x.get("optional") and x["status"] in ("not_applied", "partial", "unverified")]
+    groups = [
+        ("Confirmed in the résumé:", [x for x in results if x["status"] == "applied"]),
+        ("Partly found, please check:", [x for x in results if x["status"] == "partial" and x not in optional]),
+        ("Couldn't be verified automatically, please check the preview:",
+         [x for x in results if x["status"] == "unverified" and x not in optional]),
+        ("Not applied (kept in Pending changes):", missing(results)),
+        (f"Not changed: {UNSUPPORTED}:", [x for x in results if x["status"] == "unsupported"]),
+        ("Optional suggestions not included (space or relevance):", optional),
+    ]
+    return "\n\n".join([ready, *(f"{title}\n" + "\n".join(label(x) for x in xs) for title, xs in groups if xs)])
 
 
 def _draft(factory: Callable[[], Session], draft_id: uuid.UUID) -> DocumentDraft:

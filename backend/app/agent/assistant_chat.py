@@ -5,6 +5,7 @@ The context is rebuilt for every reply from the current state (the job posting, 
 records and statements), so the assistant always sees the latest profile. Only the conversation itself is history."""
 
 import json
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -15,9 +16,12 @@ from app.agent.revision_check import ChecklistItem
 from app.schemas import ApplicantProfileRead
 
 # v1 (plain text), v2 (no projects), v3 (one-line resume_change), v4 (changes applied at once) on earlier messages;
-# v5: consultation (ready_to_generate) and pending changes that wait for the applicant's Generate.
-PROMPT_VERSION = "assistant-chat-v5"
-VERSIONS = ("assistant-chat-v1", "assistant-chat-v2", "assistant-chat-v3", "assistant-chat-v4", PROMPT_VERSION)
+# v5: consultation (ready_to_generate) and pending changes that wait for the applicant's Generate; v6: the résumé in
+# the workspace is the only résumé (no complete résumé in the chat, no claims of changes, the app reports the status),
+# employment headings are "heading" items, conditional requests are optional.
+PROMPT_VERSION = "assistant-chat-v6"
+VERSIONS = ("assistant-chat-v1", "assistant-chat-v2", "assistant-chat-v3", "assistant-chat-v4", "assistant-chat-v5",
+            PROMPT_VERSION)
 MAX_JOB_CHARS = 30_000
 MAX_HISTORY_CHARS = 60_000  # the most recent turns that fit; older ones are left out (the model is told)
 
@@ -46,6 +50,16 @@ How to help:
 - Discuss the role and how the applicant's experience maps to it, specifically. Recommend concrete improvements.
 - Never invent or assume experience, numbers, technologies, titles or results. A job requirement is never evidence
   about the applicant, and a hypothetical ("if I had...", "I could...") is never their experience.
+- The resume is the one document in the workspace (current_resume): it is what the preview shows and what the
+  applicant downloads. You discuss it, point out what could cost interviews, and suggest improvements, including a
+  specific bullet or summary wording when that helps (clearly as a suggestion). Never write out a complete resume in
+  your reply: changes reach the resume only through resume_change and the resume writer.
+- You can't change the resume, the PDF or My Profile yourself. Never say that something was changed, updated, added,
+  removed or applied, or that the resume now shows something: say what you suggest or what will happen. The app adds
+  the actual status of a request (recorded, being written, not supported) to your reply, so don't describe it.
+- Each job's heading (employer, title, dates, location) comes from My Profile, and the current resume template doesn't
+  show employment type (contract, full-time...): neither you nor the writer can change those. Say so plainly when
+  asked, never offer it as done.
 - Ask follow-up questions only about their actual experience, only when the answer would materially strengthen the
   resume, and ask the ones you need together in one message. Never ask which experience to emphasize, how to tailor
   the resume or what the employer values: the resume writer decides that.
@@ -81,13 +95,16 @@ You answer with JSON:
   bullet, add, remove or replace something, shorten, rewrite, polish), else null. The resume writer receives their exact
   words; you add:
   - instruction: the request as one clear sentence naming exactly which part.
-  - checklist: each concrete change as {action, where, old, new}: action "add", "remove", "replace" or "edit" (rewording,
-    tone, polish, review); where = the job, client, project, "summary" or "skills" it applies to, named as on the
-    resume (else ""); old = the exact text or term to remove or replace (else ""); new = what to add or the replacement,
-    in the applicant's terms (else ""). One item per change; "remove SQL from TIAA" is {"remove", "TIAA", "SQL", ""}.
+  - checklist: each concrete change as {action, where, old, new, optional}: action "add", "remove", "replace", "edit"
+    (rewording, tone, polish, depth, consolidation, positioning; a specific term or technology to include is "add") or
+    "heading" (a job's employer, title, dates, location or employment type, which
+    can't be changed here); where = the job, client, project, "summary" or "skills" it applies to, named as on the
+    resume (else ""); old = the exact text or term to remove or replace (else ""); new = what to add or the
+    replacement, in the applicant's terms (else ""); optional = true when the applicant made it conditional ("if space
+    permits", "if it fits", "if relevant"), else false. One item per change; "remove SQL from TIAA" is
+    {"remove", "TIAA", "SQL", "", false}.
   It is added to pending_changes, which are applied together in one new revision when the applicant chooses Generate
-  updated resume or tells you to apply them now: say in reply that it's added to the pending changes (unless
-  write_resume_now is true: then say you're updating the resume now); never claim it's done. A message that only
+  updated resume or tells you to apply them now. Never claim it's done. A message that only
   discusses, asks about or shares experience is not a change request. Never ask the applicant which experience to
   emphasize: the writer decides.
 - Lasting preferences: when the applicant states a preference for all their resumes ("always keep it to one page",
@@ -151,9 +168,69 @@ class ChatOutput(BaseModel):
     ready_to_generate: bool
 
 
+def _required(node: Any) -> Any:
+    """Strict structured output: every property is required (a field with a default, like `optional`, too)."""
+    if isinstance(node, dict):
+        node = {k: _required(v) for k, v in node.items()}
+        if isinstance(node.get("properties"), dict):
+            node["required"] = list(node["properties"])
+            node["properties"] = {k: {x: y for x, y in v.items() if x != "default"} if isinstance(v, dict) else v
+                                  for k, v in node["properties"].items()}
+    elif isinstance(node, list):
+        node = [_required(v) for v in node]
+    return node
+
+
 def response_format() -> dict[str, Any]:
-    return {"type": "json_schema",
-            "json_schema": {"name": "assistant_reply", "strict": True, "schema": _strip(ChatOutput.model_json_schema())}}
+    return {"type": "json_schema", "json_schema": {"name": "assistant_reply", "strict": True,
+                                                   "schema": _required(_strip(ChatOutput.model_json_schema()))}}
+
+
+# --- What the reply may say (deterministic; the model's wording is never trusted about what happened) ---
+
+_RESUME = r"(r[ée]sum[ée]s?|cv|pdf|download|document|bullets?|summary|heading|title|skills?|section|changes?)"
+_CLAIM = re.compile(
+    r"\b(i'?ve|i have|i)\s+(?:now\s+|also\s+|just\s+|already\s+)?(updated|changed|revised|rewritten|rewrote|edited|"
+    r"modified|added|removed|replaced|applied|made|incorporated|adjusted|reworded|tightened|moved|deleted|fixed)\b"
+    rf"|\b{_RESUME}\s+(?:has|have)\s+(?:now\s+)?been\s+(updated|changed|revised|applied|added|removed|fixed)\b"
+    r"|\b(r[ée]sum[ée]|cv|pdf)\s+now\s+(shows|reads|includes|identifies|lists|has|says)\b"
+    r"|\bupdated\s+(r[ée]sum[ée]|pdf)\s+(?:now\s+)?(shows|reads|includes|identifies|lists|is ready)\b", re.IGNORECASE)
+_FUTURE = re.compile(r"\b(pending|recorded|will|would|could|can|once|when you|if you|suggest|next revision)\b",
+                     re.IGNORECASE)
+_HEADINGS = {"summary", "professional summary", "profile", "experience", "professional experience", "work experience",
+             "employment", "skills", "technical skills", "core skills", "education", "projects", "personal projects",
+             "certifications"}
+LEFT_OUT = ("(A complete résumé written in this reply was left out: your résumé is the one in the preview. Tell me what "
+            "to change and it's added to Pending changes.)")
+
+
+NO_CLAIM = "I can't change the résumé myself: changes you ask for are applied by a new revision."
+
+
+def _claims(sentence: str) -> bool:
+    return (_CLAIM.search(sentence) is not None and re.search(_RESUME, sentence, re.IGNORECASE) is not None
+            and _FUTURE.search(sentence) is None)
+
+
+def guard(reply: str) -> str:
+    """The chat never produces a competing résumé or claims a change: a complete résumé (three or more section
+    headings on their own lines) is cut at its first heading, and sentences claiming a change was made are dropped.
+    Suggestions, single bullets and discussion stay as written."""
+    lines = reply.split("\n")
+    heads = [i for i, line in enumerate(lines) if line.strip(" #*_:-").strip().lower() in _HEADINGS]
+    cut = len({lines[i].strip(" #*_:-").strip().lower() for i in heads}) >= 3
+    if cut:
+        lines = lines[:heads[0]]
+    kept = []
+    for line in lines:
+        parts = re.split(r"(?<=[.!?])\s+", line)
+        remaining = [p for p in parts if not _claims(p)]
+        if remaining or not line.strip():
+            kept.append(" ".join(remaining) if len(remaining) != len(parts) else line)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    if cut:
+        text = f"{text}\n\n{LEFT_OUT}".strip()
+    return text or (NO_CLAIM if reply.strip() else "")
 
 
 def refs(profile: ApplicantProfileRead, statements: list[dict[str, Any]]) -> dict[str, Any]:

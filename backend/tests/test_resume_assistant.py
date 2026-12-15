@@ -229,7 +229,7 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     # The writer gets the applicant's exact words (and the assistant's checklist).
     assert revision_input["requests"] == [{"verbatim": "Can you mention documentation in the first bullet?", "checklist": []}]
     assert revision_input["current_resume"]["experience"][0]["bullets"][0]["text"] == "Maintained Python APIs"
-    assert "updated your résumé" in ok(client.get(url(app_id)))["messages"][-1]["content"]
+    assert "The updated résumé is ready" in ok(client.get(url(app_id)))["messages"][-1]["content"]
     preview = client.get(f"/api/applications/{app_id}/document-drafts/{second['draft_id']}/preview")
     assert preview.status_code == 200  # rendered with the compact renderer like v7
     restored = ok(client.post(prep_url(app_id) + "/restore", json={"draft_id": first}))

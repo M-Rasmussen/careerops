@@ -1019,11 +1019,14 @@ export interface ConversationMessage {
 export type ResumePreparationStatus =
   "not_started" | "queued" | "preparing" | "needs_attention" | "ready_to_generate" | "ready" | "failed";
 export interface VerifiedChange {
-  action: "add" | "remove" | "replace" | "edit";
+  /** heading = an employment heading field (employer, title, dates, location, employment type): not supported. */
+  action: "add" | "remove" | "replace" | "edit" | "heading";
   where: string;
   old: string;
   new: string;
-  status: "applied" | "partial" | "not_applied" | "unverified";
+  status: "applied" | "partial" | "not_applied" | "unverified" | "unsupported";
+  /** A conditional suggestion ("if space permits"): never corrected or kept pending when left out. */
+  optional?: boolean;
 }
 
 export interface DraftVerification {
