@@ -26,7 +26,7 @@ from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent import resume_versions as versions
 from app.agent import revision_check
-from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, PROMPT_VERSION_REVISE_V4, GeneratedResumeV5, authored_by_applicant
+from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, GeneratedResumeV5, authored_by_applicant
 from app.agent.revision_check import ChecklistItem
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_revision import remap
@@ -555,7 +555,7 @@ def _attempt(factory: Callable[[], Session], settings: GenerationSettings, item:
     with factory() as session:
         started = document_drafts.start(
             session, settings, item.application_id, writer, uuid.uuid4(),
-            prompt_version=PROMPT_VERSION_REVISE_V4 if base is not None else None,
+            prompt_version=versions.REVISE_PROMPT_VERSION if base is not None else None,
             revision_of=(parent if parent is not False else base.id) if base is not None else None,
             instruction=describe(requests) if requests else None,
             stated=tuple(r["verbatim"] for r in requests))

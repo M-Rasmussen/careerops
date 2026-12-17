@@ -645,6 +645,41 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
 - Tests: `backend/tests/test_applicant_knowledge.py` (16: wording, the seven correction-safety cases, end to end);
   consultation tests rewritten (`test_resume_assistant.py`, `test_resume_consultation.py`, `assistant.test.tsx`).
 
+**Phase 4 — interview-first résumé generation** (no migration):
+- **New defaults:** `resume-draft-v11` (`resume_versions.PROMPT_VERSION`) and `resume-revise-v5`
+  (`resume_versions.REVISE_PROMPT_VERSION`, used by `resume_preparation`); `resume_draft_v5.INTERVIEW_VERSIONS`, in the
+  v5 family, v8-style context, baseline and `RENDER_V4_VERSIONS` (render-v4). Earlier drafts keep their own prompt,
+  schema and renderer.
+- **Prompt (`SYSTEM_PROMPT_V11`):** writer + recruiter + skeptical hiring manager. v9's sources, output format and hard
+  limits are kept verbatim (`_SOURCES`, `_OUTPUT`, `_LIMITS`); the rest is new:
+  - analyze the posting (priorities, required vs preferred, the company's stack vs required experience, seniority,
+    screening risks); gaps never block;
+  - weigh the evidence and decide a truthful positioning (no relabelling with the target title);
+  - tailoring is selection and ordering: keep complex, quantified, reliability, security, testing, deployment or
+    leadership work even off-keyword; never swap a quantified accomplishment for a keyword duty;
+  - projects are described by their engineering;
+  - no standalone generic duties; consolidate same-group facts; real technology named (Salesforce stays Salesforce);
+  - summary years attach to broad experience only.
+  - No word or bullet quotas: the measured page capacity of render-v4 (`PAGE_CAPACITY_V11`, roughly 400-450 words with
+    two or three jobs and a project) is given as capacity, not a target.
+  - A critical recruiter / hiring-manager review happens inside the same answer.
+  - Revise-v5 adds: no rewriting of unrelated parts, a request about one part never removes unrelated strong
+    accomplishments, consolidate before cutting, never bring back removed content, explicit requests and facts win;
+    fit_to_page consolidates first.
+- **`hiring_analysis`** (optional field of `ResumeDraftOutputV5`, sent and required only for INTERVIEW_VERSIONS:
+  `response_format(prompt_version)`): `priorities` (≤8: need, kind required/preferred/context, match
+  direct/transferable/project_only/not_shown, fact ids), `positioning`, `decisions` (≤6), `risks` (≤4); clipped, never
+  refused. Stored in the draft's `generated` / `content` JSONB (no migration); omitted from earlier versions' stored JSON
+  (serializer); never rendered, checked, or sent back to the writer (`remap` drops it). Not shown in the UI.
+- **Check `specialty_years`** (blocking label; checks are advisory): a summary years figure attached to a technology
+  (vocabulary) or specialty (`SPECIALTIES`: frontend, backend, full-stack, mobile, DevOps, ML, SRE, cloud,
+  microservices…) that not every dated job shows (title or facts). Clause = "<role> with N years" and "N years of …"
+  up to a comma / "and" / "including" / "complemented"… Applies to every v5-family draft on read.
+- Same single writer call: no new calls, retries, workers or limits; output/reasoning settings unchanged. The prompt
+  is about 1,500 tokens longer, and the analysis adds output.
+- `scripts/resume_regression.py --prompts v10,v11` compares prompt sets on a scratch copy;
+  procedure: `docs/benchmarks/phase4-interview-first.md`. Tests: `backend/tests/test_interview_first.py`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

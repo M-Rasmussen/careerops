@@ -95,7 +95,7 @@ def test_a_request_during_a_revision_is_kept_and_applied_next(
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
         assert prep.status == "ready" and prep.requests == []
         last = session.get(DocumentDraft, prep.draft_id)
-        assert last.prompt_version == "resume-revise-v4" and last.revision_of == first.id
+        assert last.prompt_version == "resume-revise-v5" and last.revision_of == first.id
     sent = json.loads(provider.calls[-1][1]["content"])
     assert [r["verbatim"] for r in sent["requests"]] == ["Mention flows in the summary."]
 
@@ -210,7 +210,7 @@ def test_standing_preferences_are_kept_and_sent(client: TestClient, factory: Cal
     app_id, provider = ready(client, factory, model)
     sent = json.loads(provider.calls[-1][1]["content"])
     assert sent["standing_preferences"].startswith("Never use the word") and list(sent)[0] == "standing_preferences"
-    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_V9
+    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_V11
 
 
 def test_the_chat_passes_the_applicants_words_and_checklist(

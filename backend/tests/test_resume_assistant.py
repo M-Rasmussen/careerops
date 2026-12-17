@@ -53,7 +53,7 @@ def test_prepare_writes_the_resume_at_once_without_a_question_call(
         done = ok(client.get(prep_url(app_id)))
         assert done["status"] == "ready" and done["draft_id"]
         draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
-        assert draft.status == "ready" and draft.prompt_version == "resume-draft-v10"
+        assert draft.status == "ready" and draft.prompt_version == "resume-draft-v11"
         assert draft.verification["page"] == {"pages": 1, "attempted": False, "corrected": False, "fits": True}
         notes = [m for m in ok(client.get(url(app_id)))["messages"] if m["role"] == "assistant"]
         assert not any("question" in m["content"].casefold() for m in notes)  # nothing asked, nothing to answer
@@ -212,7 +212,7 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     second = ok(client.get(prep_url(app_id)))
     assert second["status"] == "ready" and second["draft_id"] != first
     draft = db_session.get(DocumentDraft, uuid.UUID(second["draft_id"]))
-    assert draft.prompt_version == "resume-revise-v4" and str(draft.revision_of) == first
+    assert draft.prompt_version == "resume-revise-v5" and str(draft.revision_of) == first
     assert draft.instruction == "Mention documentation in the first bullet"
     revision_input = json.loads(provider.calls[2][1]["content"])
     # The writer gets the applicant's exact words (and the assistant's checklist).

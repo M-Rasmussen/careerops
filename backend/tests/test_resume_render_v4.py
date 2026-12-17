@@ -227,9 +227,9 @@ def test_docx_matches_the_pdf_content_with_real_hanging_bullets() -> None:
 def test_new_drafts_render_with_v4_and_earlier_drafts_keep_their_renderer() -> None:
     from app.agent import resume_versions
     from app.services import resume_render, resume_render_v2
-    assert resume_versions.PROMPT_VERSION == "resume-draft-v10"
-    assert resume_preparation.PROMPT_VERSION_REVISE_V4 == "resume-revise-v4"  # what revisions record
-    for version in ("resume-draft-v10", "resume-revise-v4"):
+    assert resume_versions.PROMPT_VERSION == "resume-draft-v11"  # Phase 4 (interview-first), still render-v4
+    assert resume_versions.REVISE_PROMPT_VERSION == "resume-revise-v5"  # what revisions record
+    for version in ("resume-draft-v10", "resume-revise-v4", "resume-draft-v11", "resume-revise-v5"):
         assert resume_documents.renderer_for(version) is r4
     for version in ("resume-draft-v9", "resume-revise-v3", "resume-draft-v8", "resume-draft-v7"):
         assert resume_documents.renderer_for(version) is resume_render_v3
