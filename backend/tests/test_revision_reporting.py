@@ -118,7 +118,7 @@ def test_optional_and_unsupported_changes_never_cause_a_correction(
     assert draft.verification["writer_calls"] == 1
     note = last_message(client, app_id)
     assert "Confirmed in the résumé:\n- remove Jira (Example Telecom)" in note
-    assert "can't change an employment heading" in note and "Optional suggestions not included" in note
+    assert resume_preparation.UNSUPPORTED in note and "Optional suggestions not included" in note
     assert "Not applied" not in note
     assert ok(client.get(prep_url(app_id)))["pending_requests"] == 0  # nothing left to retry by itself
     assert not work(factory, provider)
@@ -186,7 +186,7 @@ def test_the_chat_never_claims_a_change_or_writes_a_competing_resume(
     text = last_message(client, app_id)
     assert "I've updated" not in text and "PROFESSIONAL EXPERIENCE" not in text and "(Contract)" not in text
     assert assistant_chat.LEFT_OUT in text
-    assert "can't change an employment heading, so this wasn't added to Pending changes." in text
+    assert f"{resume_preparation.UNSUPPORTED}. This wasn't added to Pending changes." in text
     prep = ok(client.get(prep_url(app_id)))
     assert prep["pending_requests"] == 0 and prep["draft_id"] == str(draft) and prep["status"] == "ready"
     assert len(provider.calls) == calls + 1 and not work(factory, provider)  # the chat call only: no writer call

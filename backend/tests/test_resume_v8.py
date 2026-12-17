@@ -95,7 +95,7 @@ def test_a_request_during_a_revision_is_kept_and_applied_next(
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
         assert prep.status == "ready" and prep.requests == []
         last = session.get(DocumentDraft, prep.draft_id)
-        assert last.prompt_version == "resume-revise-v3" and last.revision_of == first.id
+        assert last.prompt_version == "resume-revise-v4" and last.revision_of == first.id
     sent = json.loads(provider.calls[-1][1]["content"])
     assert [r["verbatim"] for r in sent["requests"]] == ["Mention flows in the summary."]
 

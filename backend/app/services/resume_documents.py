@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from pypdf import PdfReader
 
-from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY  # v5-v7 share the structured layout
+from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY, RENDER_V4_VERSIONS  # v5-v7 share the structured layout
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_versions import assemble, parse
 from app.models import Document, DocumentVersion, RenderedDocumentVersion
@@ -29,16 +29,18 @@ from app.services import document_drafts, document_storage as storage
 from app.services.application_documents import _lock_preparing
 from app.services.document_validation import MEDIA_TYPES, validate
 from app.services.documents import get_document
-from app.services import resume_render, resume_render_v2, resume_render_v3
+from app.services import resume_render, resume_render_v2, resume_render_v3, resume_render_v4
 from app.services.resume_render import FORMATS, RenderError
 
 FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
 
 
 def renderer_for(prompt_version: str) -> Any:
-    """resume-draft-v7 approvals render with resume-render-v3 (compact); v5/v6 approvals (groups, categorized skills,
-    project links) with resume-render-v2; every earlier
-    approval keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
+    """resume-draft-v10 / resume-revise-v4 drafts render with resume-render-v4 (the PDF template); v7-v9 and their
+    revisions with resume-render-v3 (compact); v5/v6 (groups, categorized skills, project links) with resume-render-v2;
+    every earlier one keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
+    if prompt_version in RENDER_V4_VERSIONS:
+        return resume_render_v4
     if prompt_version in BASELINE_VERSIONS:  # v7 and its revisions
         return resume_render_v3  # compact (the applicant's résumé is the formatting baseline)
     return resume_render_v2 if prompt_version in V5_FAMILY else resume_render

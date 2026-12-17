@@ -71,7 +71,7 @@ def test_consultation_asks_together_converses_and_generates_one_resume_only_when
     done = ok(client.get(prep_url(app_id)))
     assert done["status"] == "ready" and done["draft_id"]
     draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
-    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v9"
+    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v10"
     assert draft.verification["page"] == {"pages": 1, "attempted": False, "corrected": False, "fits": True}
     assert len(provider.calls) == 4  # one question call, two replies, one generation
 
@@ -223,7 +223,7 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     second = ok(client.get(prep_url(app_id)))
     assert second["status"] == "ready" and second["draft_id"] != first
     draft = db_session.get(DocumentDraft, uuid.UUID(second["draft_id"]))
-    assert draft.prompt_version == "resume-revise-v3" and str(draft.revision_of) == first
+    assert draft.prompt_version == "resume-revise-v4" and str(draft.revision_of) == first
     assert draft.instruction == "Mention documentation in the first bullet"
     revision_input = json.loads(provider.calls[3][1]["content"])
     # The writer gets the applicant's exact words (and the assistant's checklist).

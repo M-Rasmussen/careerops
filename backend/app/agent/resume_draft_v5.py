@@ -550,6 +550,19 @@ SYSTEM_PROMPT_REVISE_V3 = SYSTEM_PROMPT_V9 + SYSTEM_PROMPT_REVISE_V2[len(SYSTEM_
   quantified results. Change nothing else."""
 SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V9: SYSTEM_PROMPT_V9, PROMPT_VERSION_REVISE_V3: SYSTEM_PROMPT_REVISE_V3}
 
+# resume-draft-v10 / resume-revise-v4: v9 / revise-v3 exactly (same prompts, context, schema, checks, assembly); they
+# exist so the renderer follows the draft: these render with resume-render-v4, while v9 / revise-v3 drafts (and
+# revisions restored from them) keep resume-render-v3.
+PROMPT_VERSION_V10 = "resume-draft-v10"
+PROMPT_VERSION_REVISE_V4 = "resume-revise-v4"
+RENDER_V4_VERSIONS = (PROMPT_VERSION_V10, PROMPT_VERSION_REVISE_V4)
+V8_VERSIONS = (*V8_VERSIONS, *RENDER_V4_VERSIONS)
+REVISING = (*REVISING, PROMPT_VERSION_REVISE_V4)
+FAMILY = (*FAMILY, *RENDER_V4_VERSIONS)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, *RENDER_V4_VERSIONS)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V4)
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V10: SYSTEM_PROMPT_V9, PROMPT_VERSION_REVISE_V4: SYSTEM_PROMPT_REVISE_V3}
+
 
 # --- Evidence as v5 sees it ---
 
@@ -909,6 +922,7 @@ class ResumeSectionV5(ResumeSection):
 
     groups: list[ResumeGroup]
     links: list[ResumeLink]
+    employment_type: str | None = None  # jobs: as recorded in My Profile (frozen with the draft's evidence); else None
 
 
 class SkillGroup(BaseModel):
@@ -950,7 +964,7 @@ def assemble(evidence: ResumeEvidence, output: ResumeDraftOutputV5, original: Re
         groups = [ResumeGroup(heading=evidence.facts[k].text if k else None, heading_fact=k, bullets=v) for k, v in items]
         return ResumeSectionV5(ref=r.ref, record_id=r.record_id, name=r.name, title=r.title, dates=r.dates,
                                location=r.location, bullets=[b for g in groups for b in g.bullets], groups=groups,
-                               links=[ResumeLink(kind=k, url=u) for k, u in r.links])
+                               links=[ResumeLink(kind=k, url=u) for k, u in r.links], employment_type=r.employment_type)
 
     drafts = {d.ref: d for d in output.experience if d.ref.startswith("X")}
     experience = [section(r, drafts[r.ref]) for r in chronological(evidence.experience) if r.ref in drafts]

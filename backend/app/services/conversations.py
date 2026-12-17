@@ -152,6 +152,7 @@ class Replied:
     ready_to_generate: bool  # the consultation has what it needs (the résumé waits for Generate)
     reply_id: uuid.UUID | None = None  # the stored reply (the app adds the request's actual status to it)
     unsupported: int = 0  # requested changes the Career Assistant can't make (employment headings): never recorded
+    headings: tuple[Any, ...] = ()  # those heading items (checked against the current résumé's rendered heading)
 
 
 def reply(session: Session, factory: Callable[[], Session], settings: GenerationSettings, application_id: uuid.UUID,
@@ -199,7 +200,9 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
                       "checklist": [i.model_dump() for i in checklist],
                       "message_id": str(turn.answering), "at": datetime.now(UTC).isoformat()}
     return Replied(messages(session, conversation), proposals, change, output.write_resume_now and answered,
-                   answered and output.ready_to_generate and turn.preparation == "needs_attention", reply_id, unsupported)
+                   answered and output.ready_to_generate and turn.preparation == "needs_attention", reply_id, unsupported,
+                   tuple(i for i in (output.resume_change.checklist if answered and output.resume_change else [])
+                         if revision_check.unsupported(i)))
 
 
 def add_status(session: Session, message_id: uuid.UUID | None, status: str) -> None:

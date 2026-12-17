@@ -585,6 +585,38 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
 - No new model calls, retries, workers or loops. Tests: `backend/tests/test_revision_reporting.py`, ChangeChecks tests in
   `frontend/src/test/assistant.test.tsx`.
 
+**Résumé template, Phase 2 — resume-render-v4 (active for new drafts)** (no migration; API image adds
+`fonts-crosextra-carlito`):
+- `services/resume_render_v4.py` (`RENDERER_VERSION` "resume-render-v4"): one design, `DESIGN` (modern technical:
+  Carlito / DOCX Calibri, body 10.5/12.5 pt, name 20 pt, navy section headings 11 pt with 6 pt before and a rule,
+  margins 0.6" sides / 0.5" top-bottom); `render(fmt, resume, contact)`.
+- **Activation by version:** new drafts record `resume-draft-v10` and revisions `resume-revise-v4` (v9 / revise-v3's
+  prompts, context, schema and checks exactly; `resume_draft_v5.RENDER_V4_VERSIONS`), which `renderer_for` renders
+  with v4. Every earlier draft keeps its renderer (v7-v9 / revise-v1..v3: v3; v5/v6: v2; v2-v4: v1), so restored
+  revisions, previews and stored documents never change; a revision of an older draft is a new v4 draft.
+- **PDF is authoritative:** preview, downloads, page count and `measure()` use the rendered PDF (preview bytes =
+  downloaded PDF). DOCX is a secondary export with the same content; Word pagination parity is not a goal.
+- Projects: name, then repository / other URLs as written ("github.com/owner/repo") and "Live demo", all clickable, on
+  the heading line when they fit (`links_inline`, measured), else on their own line; recorded dates on the right (a
+  same-month range reads once); no project role.
+- Structured headings (deterministic): `job_heading` = "Employer — Title (Contract)": designation from My Profile's
+  `employment_type` (contract / contract-to-hire / freelance / part-time / temporary / internship only; never inferred;
+  not repeated when the title says it); `display_title` turns a promotion arrow into " to ". Stored titles unchanged.
+  `RecordEvidence.employment_type` / `ResumeSectionV5.employment_type`: frozen with new drafts (optional JSON key;
+  older evidence reads None; not sent to the writer).
+- Heading requests: `revision_check.verify(resume, items, headings)` marks a heading item applied only when the job's
+  heading as the draft's own renderer draws it (`resume_preparation.headings_of`) shows it; else unsupported. In the
+  chat, a heading-only request is never recorded; `resume_preparation.heading_status` reports "already shows" from the
+  rendered heading, or the unsupported message. No writer call either way; My Profile is never changed.
+- Layout: link labels shorten only as needed to keep the contact line on one line (`contact_line`, measured);
+  `skill_lines` packs short categories onto one line; `bullet_indent` aligns wrapped bullet lines with the first
+  (ReportLab's 0.6 x bullet-size gap); one level of KeepTogether (nesting broke pages early).
+- **Phase 5 integration point:** `resume_render_v4.measure()` -> `Measure(pages, content_width, content_height,
+  last_page_used, remaining, overflow)` from one deterministic render (ReportLab `afterFlowable` positions). Measured
+  layout decisions belong where `resume_preparation.process` calls `_pages` (`resume_documents.estimate_pages`), within
+  the existing writer budget.
+- Tests: `backend/tests/test_resume_render_v4.py`. Review samples are local only (never committed).
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

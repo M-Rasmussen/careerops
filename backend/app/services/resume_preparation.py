@@ -26,7 +26,7 @@ from app.agent import pricing, resume_questions
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent import resume_versions as versions
 from app.agent import revision_check
-from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, PROMPT_VERSION_REVISE_V3, GeneratedResumeV5, authored_by_applicant
+from app.agent.resume_draft_v5 import FAMILY as V5_FAMILY, PROMPT_VERSION_REVISE_V4, GeneratedResumeV5, authored_by_applicant
 from app.agent.revision_check import ChecklistItem
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_revision import remap
@@ -394,7 +394,10 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
     # Verify the requested changes; one corrected attempt when some weren't made.
     items = [ChecklistItem.model_validate(c) for r in requests for c in r.get("checklist", [])]
     after = _load(factory, draft_id)
-    results = revision_check.verify(after, items) if after and items else []
+    def check(draft: uuid.UUID, resume: GeneratedResumeV5 | None) -> list[dict[str, Any]]:
+        return revision_check.verify(resume, items, rendered_headings(factory, draft, resume)) if resume and items else []
+
+    results = check(draft_id, after)
     retried = False
     # Only a required change found missing is corrected (never an optional, unsupported or unverifiable one), once.
     if missing(results) and budget.left:
@@ -405,7 +408,7 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
             retried = True
             _discard(factory, item.application_id, draft_id)  # superseded by the corrected attempt
             draft_id, after = retry_id, _load(factory, retry_id)
-            results = revision_check.verify(after, items) if after else results
+            results = check(retry_id, after) if after else results
     # One page, measured on the PDF the download would produce; one shortening attempt when it runs over.
     page = {"pages": _pages(factory, item.application_id, draft_id), "attempted": False, "corrected": False}
     if page["pages"] > 1 and budget.left:
@@ -415,7 +418,7 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
                            fit={"pages": page["pages"]}, attempts=1, parent=over.revision_of)
         if fit_id is not None:
             fitted = _load(factory, fit_id)
-            fit_results = revision_check.verify(fitted, items) if fitted and items else []
+            fit_results = check(fit_id, fitted)
             fit_pages = _pages(factory, item.application_id, fit_id)
             # Kept only if shorter and every change applied before is still applied (each one, not just as many).
             kept_all = all(f["status"] == "applied" for r, f in zip(results, fit_results) if r["status"] == "applied") \
@@ -455,13 +458,45 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
             unapplied=unapplied)
 
 
+def headings_of(resume: GeneratedResumeV5, prompt_version: str) -> dict[str, str]:
+    """Each job's heading line as the draft's own renderer draws it (by ref): what a heading request is checked
+    against. Renderers without structured headings (v1-v3) draw "Employer — Title, Location — Dates"."""
+    module = resume_documents.renderer_for(prompt_version)
+    draw = getattr(module, "heading_text", None)
+    out = {}
+    for s in resume.experience:
+        section = s.model_dump(mode="json")
+        out[s.ref] = draw(section) if draw else " — ".join(
+            t for t in (s.name, ", ".join(t for t in (s.title, s.location) if t), s.dates) if t)
+    return out
+
+
+def rendered_headings(factory: Callable[[], Session], draft_id: uuid.UUID,
+                      resume: GeneratedResumeV5 | None) -> dict[str, str]:
+    return headings_of(resume, _draft(factory, draft_id).prompt_version) if resume is not None else {}
+
+
+def heading_status(session: Session, application_id: uuid.UUID, items: list[ChecklistItem]) -> str | None:
+    """For heading requests made in the chat (never sent to the writer): already shown by the current résumé's
+    heading (a presentation of the confirmed record), else None (not something the Career Assistant can change)."""
+    draft = current_draft(session, application_id)
+    resume = _resume(draft)
+    headings = headings_of(resume, draft.prompt_version) if resume is not None and draft is not None else {}
+    if headings and items and all(revision_check._heading_shown(i, resume, headings) for i in items):  # type: ignore[arg-type]
+        jobs = {revision_check._heading_job(resume, i.where).ref for i in items}  # type: ignore[arg-type, union-attr]
+        return "The résumé's heading already shows this: " + "; ".join(headings[j] for j in sorted(jobs)) + \
+            ". It comes from My Profile, so nothing needs to be generated."
+    return None
+
+
 def missing(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Required changes found not made: the only ones corrected (once) and kept in Pending changes."""
     return [x for x in results if x["status"] == "not_applied" and not x.get("optional")]
 
 
-UNSUPPORTED = ("The current résumé template takes each job's employer, title, dates and location from My Profile and "
-               "doesn't show employment type, so the Career Assistant can't change an employment heading")
+UNSUPPORTED = ("Each job's heading (employer, title, dates, location, employment type) comes from My Profile, and this "
+               "résumé's template doesn't show the requested change, so the Career Assistant can't make it: change the "
+               "job in My Profile if the record itself is wrong")
 
 
 def report(requests: list[dict[str, Any]], results: list[dict[str, Any]], revising: bool) -> str:
@@ -558,7 +593,7 @@ def _attempt(factory: Callable[[], Session], settings: GenerationSettings, item:
     with factory() as session:
         started = document_drafts.start(
             session, settings, item.application_id, writer, uuid.uuid4(),
-            prompt_version=PROMPT_VERSION_REVISE_V3 if base is not None else None,
+            prompt_version=PROMPT_VERSION_REVISE_V4 if base is not None else None,
             revision_of=(parent if parent is not False else base.id) if base is not None else None,
             instruction=describe(requests) if requests else None,
             stated=tuple(r["verbatim"] for r in requests))

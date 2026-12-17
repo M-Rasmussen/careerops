@@ -233,8 +233,9 @@ def _queue(session: Session, settings: GenerationSettings, application_id: uuid.
         if replied.write_resume_now or replied.resume_change:
             status = f"This request wasn't recorded: {exc}"
     if replied.unsupported:
-        status = f"{status}\n\n{resume_preparation.UNSUPPORTED}, so " + (
-            "that part isn't in the request." if replied.resume_change else "this wasn't added to Pending changes.")
+        shown = resume_preparation.heading_status(session, application_id, list(replied.headings))
+        status = f"{status}\n\n" + (shown or f"{resume_preparation.UNSUPPORTED}. " + (
+            "That part isn't in the request." if replied.resume_change else "This wasn't added to Pending changes."))
     service.add_status(session, replied.reply_id, status.strip())
 
 

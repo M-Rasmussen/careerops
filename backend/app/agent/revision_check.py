@@ -12,8 +12,11 @@ A checklist item (written by the career assistant from the applicant's words) is
   words or technologies in the section don't show that a qualitative change was made ("strengthen the backend
   architecture description" isn't done because FastAPI now appears). An explicit addition is an "add" item;
 - heading (an employer's name, job title, dates, location or employment type, e.g. "show Example Staffing as contract work"):
-  "unsupported": those come from My Profile's structured fields, and the current template doesn't show employment type.
-  A short employment-type label ("contract", "full-time") added to a job is read as a heading change too.
+  those come from My Profile's structured fields, never from the writer. "applied" when the heading as the draft's
+  renderer draws it (`headings`, by job ref) shows the requested words (and no longer the `old` ones): a presentation
+  the template provides from the confirmed record (resume-render-v4 shows "(Contract)"); otherwise "unsupported" (a
+  factual change to the record, or one the template can't show). A short employment-type label ("contract",
+  "full-time") added to a job is read as a heading change too.
 Evidence comes from the part the request names. The Technical skills list never proves a change elsewhere: with no
 named part, the rest of the résumé is searched, and a change found only in the skills list is "unverified".
 An item marked `optional` (or worded "if space permits", "if possible"...) is a suggestion: when it isn't made it is
@@ -145,7 +148,29 @@ def _added(new: str, text: str) -> str:
     return "applied" if share >= 0.6 else "partial" if share >= 0.3 else "not_applied"
 
 
-def verify(resume: GeneratedResumeV5, items: list[ChecklistItem]) -> list[dict[str, Any]]:
+# Words that describe a heading request rather than what the heading should say ("show it as contract work").
+_HEADING_WORDS = {"work", "role", "position", "job", "employment", "type", "show", "label", "mark", "designation",
+                  "heading", "title", "list", "listed"}
+
+
+def _heading_job(resume: GeneratedResumeV5, where: str) -> Any:
+    wanted = _words(where) - GENERIC
+    return next((s for s in resume.experience if wanted & _words(s.name)), None)
+
+
+def _heading_shown(item: ChecklistItem, resume: GeneratedResumeV5, headings: dict[str, str]) -> bool:
+    """Whether the rendered heading of the job `where` names says what the request asks (and not the `old` text)."""
+    job = _heading_job(resume, item.where)
+    shown = headings.get(job.ref) if job is not None else None
+    if not shown:
+        return False
+    wanted = {stem(w) for w in _words(item.new) - _HEADING_WORDS}
+    return bool(wanted) and wanted <= {stem(w) for w in _words(shown)} and not (item.old.strip() and _present(item.old, shown))
+
+
+def verify(resume: GeneratedResumeV5, items: list[ChecklistItem],
+           headings: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """`headings`: each job's heading as its renderer draws it (by ref), to check heading requests against."""
     out = []
     for item in items:
         scope = find_scope(resume, item.where)
@@ -153,7 +178,7 @@ def verify(resume: GeneratedResumeV5, items: list[ChecklistItem]) -> list[dict[s
         whole = scope.text if scope else everything(resume)  # what must be gone for a removal: the skills list too
         status: str
         if unsupported(item):
-            status = "unsupported"
+            status = "applied" if headings and _heading_shown(item, resume, headings) else "unsupported"
         elif item.action == "edit":  # qualitative: nothing deterministic establishes it
             status = "unverified"
         elif (item.action == "remove" and not item.old.strip()) or (item.action == "add" and not item.new.strip()):
