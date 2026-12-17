@@ -1015,9 +1015,10 @@ export interface ConversationMessage {
 }
 
 /** The AI's résumé work for one application (separate from the application's own status). */
-/** needs_attention = consulting (questions before the first résumé); ready_to_generate = consultation done. */
+/** ready_to_generate = no résumé yet (changes recorded for it). The server reports the removed consultation's
+ *  waiting rows as ready_to_generate. */
 export type ResumePreparationStatus =
-  "not_started" | "queued" | "preparing" | "needs_attention" | "ready_to_generate" | "ready" | "failed";
+  "not_started" | "queued" | "preparing" | "ready_to_generate" | "ready" | "failed";
 export interface VerifiedChange {
   /** heading = an employment heading field (employer, title, dates, location, employment type): not supported. */
   action: "add" | "remove" | "replace" | "edit" | "heading";

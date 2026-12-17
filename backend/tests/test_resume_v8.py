@@ -19,7 +19,7 @@ from tests.test_ai_usage import CHEAP, SETTINGS, FakeCatalog, factory  # noqa: F
 from tests.test_applicant_info import PROFILE, new_draft, ok
 from tests.test_conversations import answer, send, url
 from tests.test_document_drafts import model, reply  # noqa: F401 (fixture)
-from tests.test_resume_assistant import prep_url, questions, work
+from tests.test_resume_assistant import prep_url, work
 from tests.test_resume_evidence_review import profile
 
 
@@ -40,7 +40,7 @@ FIRST = {"summary": [b("Engineer who converts legacy automations and keeps test 
 def ready(client: TestClient, factory: Callable[[], Session], model: Any, *script: Any) -> tuple[str, Any]:  # noqa: F811
     profile(client)
     app_id = new_draft(client, "Example Health")
-    provider = model(questions(), reply(FIRST), *script)
+    provider = model(reply(FIRST), *script)
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     work(factory, provider)
     return app_id, provider

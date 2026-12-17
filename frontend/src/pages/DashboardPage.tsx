@@ -55,7 +55,7 @@ export function DashboardPage() {
   const notStarted = jobs.filter((j) => !started.has(j.id)).length;
   const prepOf = new Map((preps ?? []).map((p) => [p.application_id, p]));
   const draftsWhere = (test: (p: ResumePreparation) => boolean) => drafts.filter((d) => { const p = prepOf.get(d.id); return p && test(p); });
-  const consulting = draftsWhere((p) => p.status === "needs_attention" || p.status === "ready_to_generate");
+  const consulting = draftsWhere((p) => p.status === "ready_to_generate");
   const ready = draftsWhere((p) => p.status === "ready" && !(p.requests?.length));
   const changes = draftsWhere((p) => (p.requests?.length ?? 0) > 0 && p.status !== "queued" && p.status !== "preparing");
   const waiting = pending?.groups.reduce((n, g) => n + g.learned.filter((l) => l.status === "pending").length, 0) ?? 0;
@@ -92,7 +92,7 @@ export function DashboardPage() {
             {consulting.length > 0 && (
               <ActionItem tone="attention" count={consulting.length} label={consulting.length === 1 ? "résumé waiting for your input" : "résumés waiting for your input"}
                 items={consulting.map((d) => ({ key: d.id, text: `${d.job.company} — ${d.job.title}`, to: workspace(d, "assistant"),
-                  meta: prepOf.get(d.id)!.status === "needs_attention" ? "Questions to answer" : "Ready to generate" }))} />
+                  meta: "Ready to generate" }))} />
             )}
             {changes.length > 0 && (
               <ActionItem count={changes.length} label={changes.length === 1 ? "résumé with pending changes" : "résumés with pending changes"}

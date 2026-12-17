@@ -1280,7 +1280,7 @@ PREPARATION_TASKS = ("prepare", "generate", "revise")
 
 class ResumePreparation(Base):
     """The AI's résumé work for one application (no row = not started). `task` is what the worker does when the row is
-    queued: prepare (ask questions once if they'd materially help, else generate), generate, or revise the current
+    queued: prepare or generate (written at once; Phase 3 removed the questions step), or revise the current
     draft with `instruction`. `draft_id` = the current résumé (restoring an earlier revision points here). Separate from
     the application's own status; never submits anything."""
 

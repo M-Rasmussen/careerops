@@ -209,15 +209,16 @@ describe("Résumé assistant", () => {
     expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", scope: "profile", new_project: "Java Test Automation Framework" });
   });
 
-  it("consults before writing, and Skip generates the résumé now", async () => {
+  it("an application with no résumé yet shows Generate résumé, never questions to answer first", async () => {
+    // The server reports a row the removed consultation left waiting as ready_to_generate.
     const { adapter } = adapterWith(CLOUD, {
       startResumePreparation: async () => prep("queued"),
-    }, { messages: [msg("a0", "assistant", "Before I write your résumé, a quick question")], preparation: prep("needs_attention") });
+    }, { messages: [msg("a0", "assistant", "Before I write your résumé, a quick question")], preparation: prep("ready_to_generate") });
     const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findAllByText(/Consulting/)).not.toHaveLength(0);
-    await userEvent.click(within(workspace).getAllByRole("button", { name: "Skip and generate résumé" })[0]);
+    await userEvent.click((await within(workspace).findAllByRole("button", { name: "Generate résumé" }))[0]);
     expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, "generate");
+    expect(within(workspace).queryByText(/Consulting|Skip and generate/)).toBeNull();
   });
 
   it("shows the current résumé with downloads, and its revision history in its own tab", async () => {
@@ -385,16 +386,16 @@ describe("Applications: résumé preparation", () => {
     expect(confirm).not.toHaveBeenCalled(); // no cloud confirmation
   });
 
-  it("links to the workspace when answers are needed or the résumé is ready", async () => {
+  it("links to the workspace when a résumé is waiting to be generated or is ready", async () => {
     const adapter = spiedAdapter({ getGenerationStatus: async () => CLOUD });
     const apps = await adapter.listApplications({ status: "preparing" }, 50, 0);
     adapter.listResumePreparations = vi.fn(async () => [
-      { ...prep("needs_attention"), application_id: apps[0].id },
+      { ...prep("ready_to_generate"), application_id: apps[0].id },
       ...(apps[1] ? [{ ...prep("ready", "d1"), application_id: apps[1].id }] : []),
     ]);
     renderAt("/applications", adapter);
     const card = await screen.findByRole("region", { name: "Preparing" });
-    const attention = await within(card).findByRole("link", { name: /Consulting/ });
+    const attention = await within(card).findByRole("link", { name: /Ready to generate/ });
     expect(attention).toHaveAttribute("href", `/applications/drafts/${apps[0].id}#workspace`);
     if (apps[1]) expect(within(card).getByRole("link", { name: /Résumé ready/ })).toBeInTheDocument();
   });
@@ -446,7 +447,6 @@ describe("Cloud AI actions never ask for confirmation", () => {
 
   it.each([
     ["Retry", prep("failed", "d1"), "generate"],
-    ["Skip and generate résumé", prep("needs_attention"), "generate"],
     ["Generate résumé", prep("ready_to_generate"), "generate"],
   ] as const)("%s in the workspace starts the work directly", async (label, state, task) => {
     const { adapter } = adapterWith(CLOUD, {

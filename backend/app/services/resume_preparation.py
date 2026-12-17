@@ -1,8 +1,8 @@
-"""The AI prepares an application's résumé in the background. Prepare consults first: the assistant model (Haiku)
-asks up to three material questions together, once, only when the answers would materially strengthen the résumé;
-then the conversation continues until it has what it needs (ready_to_generate) or the applicant skips; the résumé is
-written only on Generate (or an explicit "write it now"), by the writer model (Sonnet; GENERATION_WRITER_MODEL).
-Without questions it's written at once. After that, change requests from the conversation wait as pending changes
+"""The AI prepares an application's résumé in the background. Prepare (and Prepare all) writes it at once from what
+is already known (My Profile, the original résumé, details confirmed in the conversation), with the writer model
+(GENERATION_WRITER_MODEL): no question step, nothing to answer first, and missing qualifications never block it
+(Phase 3; an earlier consultation stage asked questions first, and a row it left in `needs_attention` reads as
+ready_to_generate). After that, change requests from the conversation wait as pending changes
 and are applied together in one revision when the applicant asks. Every generated résumé is rendered and its pages
 counted; one over a page gets one shortening attempt (see MAX_WRITER_CALLS for the bounded retry policy). Every model
 call goes through `ai_usage.metered_completion` (allowlisted model, cost cap, monthly budget, ledger).
@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent import pricing, resume_questions
+from app.agent import pricing
 from app.agent.provider import ModelProvider, ProviderError
 from app.agent import resume_versions as versions
 from app.agent import revision_check
@@ -182,14 +182,6 @@ def _at(change: dict[str, Any]) -> datetime:
         return datetime.min.replace(tzinfo=UTC)
 
 
-def mark_ready_to_generate(session: Session, application_id: uuid.UUID) -> None:
-    """The consultation has what it needs: the résumé waits for the applicant's Generate (nothing is written now)."""
-    prep = session.get(ResumePreparation, application_id, with_for_update=True)
-    if prep is not None and prep.status == "needs_attention":
-        prep.status = "ready_to_generate"
-        session.commit()
-
-
 def describe(requests: list[dict[str, Any]]) -> str:
     """The waiting requests, briefly, for display (the writer gets the applicant's exact words)."""
     return "\n".join((r.get("instruction") or r["verbatim"]).strip() for r in requests)[:2_000]
@@ -331,27 +323,6 @@ def _recent(session: Session, application_id: uuid.UUID, limit: int = 12) -> lis
     return [(m.role, m.content) for m in conversations.messages(session, conversation)][-limit:]
 
 
-def ask(factory: Callable[[], Session], settings: GenerationSettings, item: Claimed, *,
-        provider: ModelProvider | None, catalog: pricing.PriceCatalog | None) -> list[str]:
-    with factory() as session:
-        baseline = resume_baseline.original_resume(session)
-        evidence = replace(profile_evidence.current_evidence(session, item.application_id),
-                           preferences=resume_preferences(session),
-                           withdrawn=profile_statements.withdrawn_texts(session))
-        application = session.get(Application, item.application_id)
-        job = application.job  # type: ignore[union-attr]
-        messages = resume_questions.build_messages(
-            replace(evidence, baseline=baseline), job.company, job.title, job.description,
-            _recent(session, item.application_id, 20))
-        job_id = job.id
-    result = ai_usage.metered_completion(factory, settings, settings.model_for("assistant", item.model_id), messages,
-                                         kind="resume_questions",
-                                         response_format=resume_questions.response_format(), operation_id=uuid.uuid4(),
-                                         job_id=job_id, catalog=catalog, provider=provider,
-                                         validate=resume_questions.QuestionsOutput.model_validate)
-    return resume_questions.clean(result.data)
-
-
 # The bounded retry policy of one preparation step (each is one writer call, all within MAX_WRITER_CALLS):
 #   a model failure (cut off / unreadable): the same write once more;
 #   a requested change not found afterwards: one corrected attempt;
@@ -373,15 +344,6 @@ class Budget:
 
 def process(factory: Callable[[], Session], settings: GenerationSettings, item: Claimed, *,
             provider: ModelProvider | None = None, catalog: pricing.PriceCatalog | None = None) -> None:
-    if item.task == "prepare" and not item.questions_asked:
-        questions = ask(factory, settings, item, provider=provider, catalog=catalog)
-        if questions:
-            lines = "\n".join(f"- {q}" for q in questions)
-            _finish(factory, item, status="needs_attention", questions_asked=True,
-                    note=f"Before I write your résumé, {'a quick question' if len(questions) == 1 else 'a few quick questions'} "
-                         f"about your experience:\n{lines}\n\nAnswer here (in one message or several), or choose Skip and "
-                         "I'll write it with what I already know.")
-            return
     requests = list(item.requests)
     budget = Budget()
     with factory() as session:
@@ -624,7 +586,8 @@ def read(prep: ResumePreparation | None, application_id: uuid.UUID) -> dict[str,
     if prep is None:
         return {"application_id": application_id, "status": "not_started", "task": None, "draft_id": None,
                 "error": None, "instruction": None, "updated_at": None, "pending_requests": 0, "requests": []}
-    return {"application_id": prep.application_id, "status": prep.status, "task": prep.task, "draft_id": prep.draft_id,
+    status = "ready_to_generate" if prep.status == "needs_attention" else prep.status  # left by the removed consultation
+    return {"application_id": prep.application_id, "status": status, "task": prep.task, "draft_id": prep.draft_id,
             "error": prep.error, "instruction": prep.instruction, "updated_at": prep.updated_at,
             "pending_requests": len(prep.requests or []),
             "requests": [{"id": r.get("id"), "instruction": (r.get("instruction") or r.get("verbatim") or "")[:500],

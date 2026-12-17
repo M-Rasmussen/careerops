@@ -80,7 +80,7 @@ def reset(factory, case: dict[str, Any], since: datetime) -> None:
         else:
             row.status, row.task, row.draft_id, row.requests, row.error, row.instruction = "ready", "generate", base, [], None, None
             row.runner = row.claimed_at = None
-            row.attempts, row.questions_asked = 0, case["task"] != "prepare"  # prepare: consult first
+            row.attempts = 0
 
 
 def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str, Any]:
@@ -100,14 +100,6 @@ def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str
         s.commit()
     while prep.run_next(factory, settings):
         pass
-    consulted = None
-    with factory() as s:
-        if s.get(ResumePreparation, app_id).status == "needs_attention":  # it asked: record the questions, then Skip
-            conversation = conversations.find(s, app_id)
-            consulted = conversations.messages(s, conversation)[-1].content
-            prep.request(s, settings, app_id, task="generate", model_id=model_id)
-    while prep.run_next(factory, settings):
-        pass
     seconds = round(time.monotonic() - t0, 1)
     with factory() as s:
         row = s.get(ResumePreparation, app_id)
@@ -121,7 +113,6 @@ def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str
             "error": row.error, "pending_requests": len(row.requests or []), "seconds": seconds,
             "kept_base": str(row.draft_id) == case.get("base_draft_id") if case.get("base_draft_id") else None,
             "cost_usd": round(sum(float(r.reported_cost_usd or r.estimated_cost_usd or 0) for r in runs), 6),
-            "questions": consulted,
             "calls": [{"kind": r.kind, "model": r.model, "status": r.status, "error_type": r.error_type, "input_tokens": r.input_tokens,
                        "output_tokens": r.output_tokens,
                        "seconds": round((r.finished_at - r.started_at).total_seconds(), 1) if r.finished_at else None,

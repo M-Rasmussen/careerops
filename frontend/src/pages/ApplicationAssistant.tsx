@@ -48,7 +48,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const status = generation.data;
   const available = status?.models.filter((m) => m.available) ?? [];
-  // A configured assistant model (consultation and conversation) is the one used; otherwise the applicant picks.
+  // A configured assistant model (the conversation) is the one used; otherwise the applicant picks.
   const fixed = status?.assistant_model ? available.find((m) => m.id === status.assistant_model) ?? null : null;
   const chosen = fixed ?? available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
   const multiDay = new Set(messages.map((m) => localDay(m.created_at))).size > 1; // date separators only when needed
@@ -167,15 +167,9 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
             </>
           )}
         </div>
-        {preparation?.status === "needs_attention" && (
-          <p className="notice notice-warn" role="note">
-            Consulting: answer the questions above (in one message or several). Nothing is written until you're ready, or{" "}
-            <button type="button" className="btn btn-small" onClick={() => void writeNow()}>Skip and generate résumé</button>
-          </p>
-        )}
         {preparation?.status === "ready_to_generate" && (
           <p className="notice" role="note">
-            Ready to generate: the assistant has what it needs.{" "}
+            No résumé yet: your requests are included when it's written.{" "}
             <button type="button" className="btn btn-small btn-primary" onClick={() => void writeNow()}>Generate résumé</button>
           </p>
         )}
@@ -223,7 +217,8 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
             `Replies come from ${chosen?.model} through OpenRouter.`}{" "}
           The assistant sees this job, your original resume and <Link to="/profile">My Profile</Link> (no contact
           details). Experience you describe is saved to My Profile for every application (shown under your message,
-          with Undo); corrections and anything unclear wait for you to confirm.
+          with Undo), and so is a correction that clearly names what is no longer true; anything unclear waits for you
+          to confirm.
         </p>
       </>
     );

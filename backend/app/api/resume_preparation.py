@@ -27,8 +27,9 @@ class PendingRequest(BaseModel):
 
 class PreparationRead(BaseModel):
     application_id: uuid.UUID
-    # needs_attention = consulting (questions before the first résumé); ready_to_generate = the consultation is done
-    status: Literal["not_started", "queued", "preparing", "needs_attention", "ready_to_generate", "ready", "failed"]
+    # ready_to_generate = no résumé yet (changes recorded for it); rows the removed consultation left in needs_attention
+    # read as ready_to_generate
+    status: Literal["not_started", "queued", "preparing", "ready_to_generate", "ready", "failed"]
     task: str | None
     draft_id: uuid.UUID | None
     error: str | None
@@ -41,8 +42,8 @@ class PreparationRead(BaseModel):
 class PreparationStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # prepare: consult first (questions only if they'd materially help); generate: write it now, applying every
-    # pending change (skips the questions; with a résumé and pending changes: the updated résumé)
+    # prepare: write it now from what is known (no questions first); generate: the same, applying every pending
+    # change (with a résumé and pending changes: the updated résumé)
     task: Literal["prepare", "generate"] = "prepare"
     model: Annotated[str, Field(min_length=1, max_length=220)] | None = None
 

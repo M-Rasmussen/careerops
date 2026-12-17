@@ -1,4 +1,4 @@
-"""The AI résumé assistant (Stages 3-4): background preparation (questions at most once, then generation), memory of
+"""The AI résumé assistant (Stages 3-4): background preparation (written at once, no question step), memory of
 what the applicant says (checked, auto-saved or confirmed, undoable, outliving the application), conversational
 revisions saved as new drafts, restoring an earlier revision, and queue recovery. Fictional data only."""
 
@@ -14,7 +14,7 @@ from app.agent.assistant_chat import Fact
 from app.agent.provider import ModelReply, ScriptedProvider
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_revision import remap
-from app.models import DocumentDraft, ProfileStatement, ResumePreparation
+from app.models import AgentRun, DocumentDraft, ProfileStatement, ResumePreparation
 from app.services import conversation_memory, profile_evidence, resume_preparation
 from tests.test_ai_usage import CHEAP, SETTINGS, FakeCatalog, factory  # noqa: F401 (fixture)
 from tests.test_applicant_info import PROFILE, fill_profile, new_draft, ok
@@ -25,10 +25,6 @@ V5 = {"summary": [], "experience": [{"ref": "X1", "bullets": [{"text": "Maintain
                                     {"ref": "X2", "bullets": [{"text": "Maintained APIs", "facts": ["X2.1"]}]}],
       "projects": [], "skill_groups": [{"category": "Languages", "skills": ["Python"]}], "education": ["E1"],
       "omitted": [], "gaps": []}
-
-
-def questions(*qs: str) -> ModelReply:
-    return reply({"questions": list(qs)})
 
 
 def prep_url(app_id: str) -> str:
@@ -43,61 +39,54 @@ def learned(client: TestClient, app_id: str) -> list[dict]:
     return ok(client.get(url(app_id)))["learned"]
 
 
-def test_consultation_asks_together_converses_and_generates_one_resume_only_when_asked(
+def test_prepare_writes_the_resume_at_once_without_a_question_call(
         client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     fill_profile(client)
-    app_id = new_draft(client, "Example Robotics")
-    assert ok(client.get(prep_url(app_id)))["status"] == "not_started"
-    first = ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
-    assert first["status"] == "queued"
-    assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)["status"] == "queued"  # no duplicate
-    provider = model(questions("At Fictional Analytics, how many APIs did you maintain?", "Which team?", "Third?", "Fourth?"),
-                     answer("Thanks. Which client was that for?"), answer("Great, I have what I need.", ready=True),
-                     reply(V5))
-    assert work(factory, provider)
-    conversation = ok(client.get(url(app_id)))
-    assert conversation["preparation"]["status"] == "needs_attention"  # consulting
-    note = conversation["messages"][-1]["content"]
-    assert "how many APIs" in note and "Third?" in note and "Fourth?" not in note  # up to three, asked together
-    # Several messages: knowledge is gathered, nothing is written in between.
-    ok(send(client, app_id, "I maintained 12 APIs at Fictional Analytics."))
-    assert ok(client.get(prep_url(app_id)))["status"] == "needs_attention" and not work(factory, provider)
-    ok(send(client, app_id, "For the logistics client."))
-    assert ok(client.get(prep_url(app_id)))["status"] == "ready_to_generate" and not work(factory, provider)
-    assert db_session.scalar(select(DocumentDraft).where(DocumentDraft.application_id == uuid.UUID(app_id))) is None
-    # Generate: one initial résumé.
-    assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)["status"] == "queued"
-    assert work(factory, provider) and not work(factory, provider)
-    done = ok(client.get(prep_url(app_id)))
-    assert done["status"] == "ready" and done["draft_id"]
-    draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
-    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v10"
-    assert draft.verification["page"] == {"pages": 1, "attempted": False, "corrected": False, "fits": True}
-    assert len(provider.calls) == 4  # one question call, two replies, one generation
+    apps = [new_draft(client, "Example Robotics"), new_draft(client, "Other Robotics")]
+    for app_id in apps:  # Prepare all = Prepare on each application: the same nonblocking path
+        assert ok(client.get(prep_url(app_id)))["status"] == "not_started"
+        assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)["status"] == "queued"
+    assert ok(client.post(prep_url(apps[0]), json={"model": CHEAP.id}), 202)["status"] == "queued"  # no duplicate
+    provider = model(reply(V5), reply(V5))
+    assert work(factory, provider) and work(factory, provider) and not work(factory, provider)
+    for app_id in apps:
+        done = ok(client.get(prep_url(app_id)))
+        assert done["status"] == "ready" and done["draft_id"]
+        draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
+        assert draft.status == "ready" and draft.prompt_version == "resume-draft-v10"
+        assert draft.verification["page"] == {"pages": 1, "attempted": False, "corrected": False, "fits": True}
+        notes = [m for m in ok(client.get(url(app_id)))["messages"] if m["role"] == "assistant"]
+        assert not any("question" in m["content"].casefold() for m in notes)  # nothing asked, nothing to answer
+    assert len(provider.calls) == 2  # one writer call per résumé: no question call
+    assert {r.kind for r in db_session.scalars(select(AgentRun))} == {"resume_generation"}
 
 
-def test_preparation_generates_at_once_without_questions_and_skip_writes_now(
-        client: TestClient, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
+def test_a_consultation_left_waiting_stays_usable(
+        client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
+    """A row the removed question step left in needs_attention reads as ready to generate; answering in the chat
+    queues nothing (and the row itself is never rewritten by reading); Generate writes the résumé."""
     fill_profile(client)
     app_id = new_draft(client, "Example Robotics")
-    provider = model(questions(), reply(V5))
-    ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
-    work(factory, provider)
-    assert ok(client.get(prep_url(app_id)))["status"] == "ready"
-    other = new_draft(client, "Other Robotics")
-    provider = model(questions("How large was the team?"), reply(V5))
-    ok(client.post(prep_url(other), json={"model": CHEAP.id}), 202)
-    work(factory, provider)
-    assert ok(client.post(prep_url(other), json={"model": CHEAP.id, "task": "generate"}), 202)["status"] == "queued"
-    work(factory, provider)
-    assert ok(client.get(prep_url(other)))["status"] == "ready" and len(provider.calls) == 2
+    db_session.add(ResumePreparation(application_id=uuid.UUID(app_id), status="needs_attention", task="prepare",
+                                     model_id=CHEAP.id, questions_asked=True, requests=[]))
+    db_session.commit()
+    assert ok(client.get(prep_url(app_id)))["status"] == "ready_to_generate"
+    assert ok(client.get("/api/resume-preparations"))[0]["status"] == "ready_to_generate"
+    provider = model(answer("Thanks, that helps."), reply(V5))
+    conversation = ok(send(client, app_id, "I maintained 12 APIs at Fictional Analytics."))
+    assert '"resume_preparation": "ready_to_generate"' in provider.calls[0][0]["content"]
+    assert conversation["preparation"]["status"] == "ready_to_generate" and not work(factory, provider)
+    db_session.expire_all()
+    assert db_session.get(ResumePreparation, uuid.UUID(app_id)).status == "needs_attention"  # untouched
+    assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)["status"] == "queued"
+    assert work(factory, provider) and ok(client.get(prep_url(app_id)))["status"] == "ready"
 
 
 def test_failures_are_reported_and_retry_works(client: TestClient, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     fill_profile(client)
     app_id = new_draft(client, "Example Robotics")
     # An unreadable answer is tried once more automatically; two in a row fail the run.
-    provider = model(questions(), reply("not json"), reply("not json"), reply("not json"), reply(V5))
+    provider = model(reply("not json"), reply("not json"), reply("not json"), reply(V5))
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     work(factory, provider)
     failed = ok(client.get(prep_url(app_id)))
@@ -207,7 +196,7 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     app_id = new_draft(client, "Example Robotics")
     revised = {**V5, "experience": [{"ref": "X1", "bullets": [{"text": "Maintained and documented Python APIs",
                                                                "facts": ["X1.1"]}]}, V5["experience"][1]]}
-    provider = model(questions(), reply(V5), answer("Updating it now.", resume_change="Mention documentation in the first bullet"),
+    provider = model(reply(V5), answer("Updating it now.", resume_change="Mention documentation in the first bullet"),
                      reply(revised))
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     work(factory, provider)
@@ -215,7 +204,7 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     chat = ok(send(client, app_id, "Can you mention documentation in the first bullet?"))
     assert chat["preparation"]["status"] == "ready" and chat["preparation"]["pending_requests"] == 1  # pending only
     assert chat["preparation"]["requests"][0]["instruction"] == "Mention documentation in the first bullet"
-    sent = json.loads(provider.calls[2][0]["content"].split("Context (JSON):\n", 1)[1])
+    sent = json.loads(provider.calls[1][0]["content"].split("Context (JSON):\n", 1)[1])
     assert sent["current_resume"]["experience"][0]["groups"][0]["bullets"] == ["Maintained Python APIs"]
     assert not work(factory, provider)  # the conversation never starts a revision by itself
     assert ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)["task"] == "revise"
@@ -225,7 +214,7 @@ def test_a_change_request_revises_the_resume_as_a_new_revision_and_earlier_ones_
     draft = db_session.get(DocumentDraft, uuid.UUID(second["draft_id"]))
     assert draft.prompt_version == "resume-revise-v4" and str(draft.revision_of) == first
     assert draft.instruction == "Mention documentation in the first bullet"
-    revision_input = json.loads(provider.calls[3][1]["content"])
+    revision_input = json.loads(provider.calls[2][1]["content"])
     # The writer gets the applicant's exact words (and the assistant's checklist).
     assert revision_input["requests"] == [{"verbatim": "Can you mention documentation in the first bullet?", "checklist": []}]
     assert revision_input["current_resume"]["experience"][0]["bullets"][0]["text"] == "Maintained Python APIs"
@@ -269,7 +258,7 @@ def test_marking_a_prepared_application_applied_keeps_everything(
     """Mark as applied = the existing confirmed submission: the same record becomes Applied, nothing is lost."""
     fill_profile(client)
     app_id = new_draft(client, "Example Robotics")
-    provider = model(answer("Glad to help."), questions(), reply(V5))
+    provider = model(answer("Glad to help."), reply(V5))
     ok(send(client, app_id, "Please focus on my API work."))
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     work(factory, provider)

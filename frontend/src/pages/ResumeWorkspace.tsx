@@ -102,7 +102,6 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
         ) : <span className="muted small">No employer application or posting link for this job.</span>}
         {preparing && <MarkApplied jobId={jobId} title={title} onDone={onApplied} />}
         <span className={`prep-status prep-${status} workspace-state${(pages ?? 0) > 1 ? " warn-text" : ""}`} role="status">
-          {status === "needs_attention" && <span aria-hidden="true">! </span>}
           {stateLabel(prep, pages)}
         </span>
         {preparing && <span className="workspace-bar-end"><DeleteDraft applicationId={applicationId} title={title} onDeleted={onDeleted} /></span>}
@@ -118,7 +117,6 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
             className={tab === t.id ? "tab tab-active" : "tab"} onClick={() => setTab(t.id)}>
             {t.label}
             {t.id === "history" && history.length > 0 && <span className="tab-count"> ({history.length})</span>}
-            {t.id === "resume" && status === "needs_attention" && <span className="tab-dot" aria-label=" (questions waiting)">●</span>}
           </button>
         ))}
       </div>
@@ -130,7 +128,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
           conversation={(
             <details ref={chatRef} className="card conversation" open={chatOpen}
               onToggle={(e) => setChatOpen((e.currentTarget as HTMLDetailsElement).open)}>
-              <summary>Career assistant{status === "needs_attention" && <span className="tab-dot" aria-hidden="true"> ●</span>}</summary>
+              <summary>Career assistant</summary>
               <ApplicationAssistant applicationId={applicationId} onPreparation={setPrep} />
             </details>
           )}
@@ -199,18 +197,9 @@ function ResumePane({ applicationId, preparing, prep, draftId, current, busy, sa
           This continues if you leave the page.{draftId && <> The current résumé stays until the new one is ready.</>}
         </p>
       )}
-      {status === "needs_attention" && (
-        <p className="notice" role="note">
-          The assistant asked a few questions. Nothing is written until you choose to generate.{" "}
-          <button type="button" className="btn btn-small btn-primary" onClick={onChat}>Answer in the conversation</button>{" "}
-          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => onStart("generate")}>
-            Skip and generate résumé
-          </button>
-        </p>
-      )}
       {status === "ready_to_generate" && preparing && (
         <p className="notice" role="note">
-          The assistant has what it needs.{" "}
+          No résumé yet: your requests are included when it's written.{" "}
           <button type="button" className="btn btn-small btn-primary" disabled={busy !== null} onClick={() => onStart("generate")}>
             Generate résumé
           </button>
@@ -325,7 +314,7 @@ function PendingChanges({ prep, busy, hasResume, onRemove, onGenerate }: {
           </li>
         ))}
       </ol>
-      {prep.status !== "needs_attention" && prep.status !== "ready_to_generate" && (
+      {prep.status !== "ready_to_generate" && (
         <button type="button" className="btn btn-small btn-primary" disabled={busy} onClick={onGenerate}>
           {hasResume ? "Generate updated résumé" : "Generate résumé"}
         </button>

@@ -128,12 +128,13 @@ def prepare(session: Session, application_id: uuid.UUID, content: str | None) ->
     profile = get_profile(session)
     statements = profile_statements.list_statements(session)
     prep = session.get(ResumePreparation, application_id)
-    preparation = prep.status if prep else "not_started"
+    preparation = (("ready_to_generate" if prep.status == "needs_attention" else prep.status)  # removed consultation
+                   if prep else "not_started")
     prompt = assistant_chat.build_messages(
         company=job.company, title=job.title, description=job.description, baseline=baseline, profile=profile,
         statements=statements, history=[(m.role, m.content) for m in history],
         current_resume=current_resume(session, application_id), preparation=preparation,
-        preferences=resume_preferences(session),
+        preferences=resume_preferences(session), withdrawn=profile_statements.withdrawn_texts(session, limit=50),
         pending=[(r.get("instruction") or r.get("verbatim") or "")[:500] for r in (prep.requests if prep else None) or []])
     turn = Turn(conversation.id, history[-1].id, history[-1].content, prompt, job.id,
                 assistant_chat.refs(profile, statements), statements, preparation,
@@ -149,7 +150,6 @@ class Replied:
     proposals: list[ProfileProposal]
     resume_change: dict[str, Any] | None  # a revision request: {verbatim, instruction, checklist, message_id, at}
     write_resume_now: bool  # the applicant explicitly asked for the résumé to be written / updated now
-    ready_to_generate: bool  # the consultation has what it needs (the résumé waits for Generate)
     reply_id: uuid.UUID | None = None  # the stored reply (the app adds the request's actual status to it)
     unsupported: int = 0  # requested changes the Career Assistant can't make (employment headings): never recorded
     headings: tuple[Any, ...] = ()  # those heading items (checked against the current résumé's rendered heading)
@@ -183,7 +183,7 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
         proposals = conversation_memory.capture(
             session, conversation_id=conversation.id, message_id=turn.answering, message=turn.message,
             application_id=application_id, facts=output.remember, refs=turn.refs, statements=turn.statements,
-            projects=output.projects, existing_projects=turn.projects, known=turn.known)
+            projects=output.projects, existing_projects=turn.projects, known=turn.known, withdraw=output.withdraw)
         reply_id = uuid.uuid4()
         session.add(ConversationMessage(id=reply_id, conversation_id=conversation.id, role="assistant",
                                         content=text[:100_000], model_id=model_id,
@@ -199,8 +199,8 @@ def reply(session: Session, factory: Callable[[], Session], settings: Generation
             change = {"verbatim": turn.message, "instruction": output.resume_change.instruction.strip(),
                       "checklist": [i.model_dump() for i in checklist],
                       "message_id": str(turn.answering), "at": datetime.now(UTC).isoformat()}
-    return Replied(messages(session, conversation), proposals, change, output.write_resume_now and answered,
-                   answered and output.ready_to_generate and turn.preparation == "needs_attention", reply_id, unsupported,
+    return Replied(messages(session, conversation), proposals, change, output.write_resume_now and answered, reply_id,
+                   unsupported,
                    tuple(i for i in (output.resume_change.checklist if answered and output.resume_change else [])
                          if revision_check.unsupported(i)))
 

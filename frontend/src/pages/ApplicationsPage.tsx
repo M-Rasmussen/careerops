@@ -430,13 +430,6 @@ function PrepAction({ id, prep, canPrepare, label, onPrepare }: {
       </span>
     );
   }
-  if (status === "needs_attention") {
-    return (
-      <Link className="btn btn-small prep-status prep-needs_attention" to={workspace}>
-        <span aria-hidden="true">! </span>Consulting: answer the questions{sr}
-      </Link>
-    );
-  }
   if (status === "ready_to_generate" || status === "ready") {
     return <Link className={`btn btn-small prep-status prep-${status}`} to={workspace}>{stateLabel(prep)}{sr}</Link>;
   }

@@ -23,7 +23,7 @@ const STATUS_LABELS: Record<DocumentDraftSummary["status"], string> = {
 /** Manual editing of the application's current résumé revision (the workspace's "Edit résumé" tab). Everything shown
  * comes from the draft itself: the evidence recorded when it was written, the model's original output and the
  * editable version. Saving re-runs the deterministic checks on the server; it never calls a model. New résumés and
- * revisions come only from the workspace (consultation, writer model, retries, one-page fitting). */
+ * revisions come only from the workspace (writer model, retries, one-page fitting). */
 export function ResumeDraftSection({ applicationId, preparing, currentDraftId, revision, onSaved, onDirty }: {
   applicationId: string; preparing: boolean;
   currentDraftId: string | null; // the workspace's current revision: the one edited here

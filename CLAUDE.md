@@ -617,6 +617,34 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
   the existing writer budget.
 - Tests: `backend/tests/test_resume_render_v4.py`. Review samples are local only (never committed).
 
+**Phase 3 — applicant knowledge and nonblocking preparation** (no migration):
+- **No question step:** Prepare / Prepare all queue the writer at once (`resume_preparation.process`; `ask` and
+  `agent/resume_questions.py` removed: one model call fewer per first résumé). Nothing new is put in `needs_attention`;
+  rows the old consultation left there read as `ready_to_generate` (`read`, the chat context; the API's status type no
+  longer lists needs_attention) and the stored row isn't changed. The consultation UI (Consulting / Skip, question
+  dots, "Questions to answer") is removed. With no employment or project descriptions at all, the step fails with the
+  existing "Add … to My Profile first" message before any model call.
+- **Chat `assistant-chat-v7`:** no consultation and no `ready_to_generate` output (`mark_ready_to_generate` removed); a
+  résumé is never made to wait for answers; at most two optional experience questions, never about motivation or fit;
+  headings described as the v4 template draws them; context adds `withdrawn_statements` (≤50); new output
+  `withdraw: [{statement: "S.."}]` for statements the applicant says are no longer true, with nothing replacing them.
+- **Memory (`conversation_memory`):** wording and numbers are compared after `_canon` (number words zero–twenty →
+  digits, "1,200" → "1200", hyphens → spaces) and crude stems, so "two"/"2" no longer drops a fact; numbers or words the
+  applicant didn't write are still dropped. A correction may also reuse the corrected statement's own unchanged words
+  and numbers (a partial correction keeps the rest). A near-identical statement with different numbers is a conflict
+  (pending), never a duplicate; the statement a correction replaces isn't its duplicate.
+- **Corrections and withdrawals change My Profile without asking only when `unambiguous`:** the message says it isn't
+  true (`TRUTH`: wrong, outdated, no longer, was removed, "correction", ", not 30%"…), isn't about this résumé / job
+  (`SCOPE`: "this résumé", "this role", "not relevant", "inappropriate"…), names the statement (≥50% of its words,
+  `NAMED`), no other statement matches as well (≥50%, or every word it matched), and it names no other
+  job/project/client (names matched as whole words; naming the right one resolves two similar statements). A withdrawal
+  also waits when the message gives a replacement (`REPLACES`: "it was GitLab CI", ", not", "instead", "the Jenkins part
+  is right"). A withdrawal without any `TRUTH` wording, or "not right for this job", is dropped (a résumé change, not a
+  fact). Everything else waits for confirmation. A withdrawal is a `correct` proposal with `retract` (Undo = restore),
+  so history stays and the text joins `withdrawn_texts`. Saving never queues work.
+- Tests: `backend/tests/test_applicant_knowledge.py` (16: wording, the seven correction-safety cases, end to end);
+  consultation tests rewritten (`test_resume_assistant.py`, `test_resume_consultation.py`, `assistant.test.tsx`).
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

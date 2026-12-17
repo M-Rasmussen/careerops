@@ -213,8 +213,8 @@ def send_message(
 def _queue(session: Session, settings: GenerationSettings, application_id: uuid.UUID, model: str,
            replied: service.Replied) -> None:
     """After the reply is saved: a change request is recorded as a pending change; only an explicit "write / apply it
-    now" starts work (all pending changes together). A consultation with what it needs waits for Generate. Ordinary
-    conversation never starts a generation. A refusal (submitted application, model not allowed) leaves the reply."""
+    now" starts work (all pending changes together). Ordinary conversation, answers and saved facts never start a
+    generation. A refusal (submitted application, model not allowed) leaves the reply."""
     status = ""
     try:
         if replied.write_resume_now:
@@ -226,8 +226,6 @@ def _queue(session: Session, settings: GenerationSettings, application_id: uuid.
             prep = resume_preparation.request(session, settings, application_id, task="revise", model_id=model,
                                               change=replied.resume_change, start=False)
             status = resume_preparation.chat_status(prep, started=False)
-        elif replied.ready_to_generate:
-            resume_preparation.mark_ready_to_generate(session, application_id)
     except (resume_preparation.PreparationError, ai_usage.UsageError) as exc:
         session.rollback()
         if replied.write_resume_now or replied.resume_change:

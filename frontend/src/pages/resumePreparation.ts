@@ -3,7 +3,7 @@
 import type { DataAdapter, ResumePreparation, ResumePreparationStatus } from "../types";
 
 export const PREP_LABELS: Record<ResumePreparationStatus, string> = {
-  not_started: "Not started", queued: "Queued", preparing: "Generating", needs_attention: "Consulting",
+  not_started: "Not started", queued: "Queued", preparing: "Generating",
   ready_to_generate: "Ready to generate", ready: "Résumé ready", failed: "Generation failed",
 };
 

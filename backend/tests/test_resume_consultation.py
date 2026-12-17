@@ -20,7 +20,7 @@ from tests.test_ai_usage import CHEAP, LOCAL, SETTINGS, FakeCatalog, factory  # 
 from tests.test_applicant_info import ok
 from tests.test_conversations import answer, send, url
 from tests.test_document_drafts import model, reply  # noqa: F401 (fixture)
-from tests.test_resume_assistant import prep_url, questions, work
+from tests.test_resume_assistant import prep_url, work
 from tests.test_resume_v8 import FIRST, b, change, ready
 
 
@@ -38,7 +38,7 @@ def test_enough_knowledge_writes_the_resume_at_once(client: TestClient, db_sessi
                                                     factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     app_id, provider = ready(client, factory, model)
     assert ok(client.get(prep_url(app_id)))["status"] == "ready"
-    assert len(drafts(db_session, app_id)) == 1 and len(provider.calls) == 2  # the (empty) question check, one résumé
+    assert len(drafts(db_session, app_id)) == 1 and len(provider.calls) == 1  # one résumé, no question call
 
 
 # 4. New experience after a résumé exists: remembered, nothing regenerated.
@@ -136,24 +136,21 @@ def test_manual_edits_never_call_the_model(client: TestClient, db_session: Sessi
     assert db_session.scalar(select(func.count()).select_from(AgentRun)) == runs and not work(factory, provider)
 
 
-# 10. The assistant model consults and converses; the writer model writes.
+# 10. The assistant model converses; the writer model writes (there is no question call any more).
 def test_each_task_uses_its_configured_model(client: TestClient, db_session: Session,
                                              factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     tasks = replace(SETTINGS, writer_model=CHEAP.id, assistant_model=LOCAL.id)
-    provider = model(questions("How many APIs?"), answer("Thanks, I have enough.", ready=True), reply(FIRST))
+    provider = model(reply(FIRST), answer("Thanks, noted."))
     app.dependency_overrides[get_generation_settings] = lambda: tasks
     from tests.test_resume_evidence_review import profile
     from tests.test_applicant_info import new_draft
     profile(client)
     app_id = new_draft(client, "Example Health")
-    ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)  # the client's choice doesn't override tasks
+    ok(client.post(prep_url(app_id), json={"model": LOCAL.id}), 202)  # the client's choice doesn't override tasks
     resume_preparation.run_next(factory, tasks, provider=provider, catalog=FakeCatalog())
     ok(send(client, app_id, "About twelve.", model_id=CHEAP.id))
-    ok(client.post(prep_url(app_id), json={"model": LOCAL.id, "task": "generate"}), 202)
-    resume_preparation.run_next(factory, tasks, provider=provider, catalog=FakeCatalog())
-    used = {(r.kind, r.model) for r in db_session.scalars(select(AgentRun))}
-    assert used == {("resume_questions", LOCAL.model), ("assistant_chat", LOCAL.model),
-                    ("resume_generation", CHEAP.model)}
+    used = [(r.kind, r.model) for r in db_session.scalars(select(AgentRun).order_by(AgentRun.started_at))]
+    assert used == [("resume_generation", CHEAP.model), ("assistant_chat", LOCAL.model)]
 
 
 # 11. Retries are bounded: never more than MAX_WRITER_CALLS writer calls in one step, and nothing re-queues itself.
