@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
-import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation } from "../types";
+import type { Conversation, DataAdapter, GenerationStatus, LearnedItem, ResumePreparation, VerifiedChange } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 import { formatDateTime, formatTime } from "../dates";
 import { ChangeChecks } from "../pages/ResumeWorkspace";
@@ -54,10 +54,12 @@ function adapterWith(status: GenerationStatus, over: Partial<DataAdapter> = {}, 
   return { adapter, state };
 }
 
-async function open(adapter: DataAdapter) {
+/** Opens the workspace on the career assistant (or, with tab "", on the résumé preview). */
+async function open(adapter: DataAdapter, tab = "?tab=assistant") {
   const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
-  renderAt(`/applications/drafts/${app.id}`, adapter);
-  return { id: app.id, section: await screen.findByRole("region", { name: "Career assistant" }) };
+  renderAt(`/applications/drafts/${app.id}${tab}`, adapter);
+  const section = await screen.findByRole("region", tab ? { name: "Career assistant" } : { name: "Résumé workspace" });
+  return { id: app.id, section };
 }
 
 let confirm: ReturnType<typeof vi.fn>;
@@ -72,7 +74,7 @@ describe("Career assistant", () => {
     expect(within(section).queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
   });
 
-  it("sends a message, shows the reply, and confirms the cloud model once", async () => {
+  it("sends messages to the cloud model without asking for confirmation", async () => {
     const { adapter } = adapterWith(CLOUD);
     const { id, section } = await open(adapter);
     const box = await within(section).findByRole("textbox", { name: "Message" });
@@ -83,8 +85,7 @@ describe("Career assistant", () => {
     await userEvent.type(box, "Anything else?");
     await userEvent.click(within(section).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(adapter.sendConversationMessage).toHaveBeenCalledTimes(2));
-    expect(confirm).toHaveBeenCalledTimes(1); // once per visit, with the privacy disclosure
-    expect(confirm.mock.calls[0][0]).toContain("Fictional disclosure text.");
+    expect(confirm).not.toHaveBeenCalled(); // configuring the model on the server is the authorization
   });
 
   it("keeps a message whose reply failed and retries it", async () => {
@@ -208,18 +209,19 @@ describe("Résumé assistant", () => {
     expect(adapter.updateLearnedGroup).toHaveBeenCalledWith(id, "u0", { action: "confirm", scope: "profile", new_project: "Java Test Automation Framework" });
   });
 
-  it("consults before writing, and Skip generates the résumé now", async () => {
+  it("an application with no résumé yet shows Generate résumé, never questions to answer first", async () => {
+    // The server reports a row the removed consultation left waiting as ready_to_generate.
     const { adapter } = adapterWith(CLOUD, {
       startResumePreparation: async () => prep("queued"),
-    }, { messages: [msg("a0", "assistant", "Before I write your résumé, a quick question")], preparation: prep("needs_attention") });
-    const { id } = await open(adapter);
+    }, { messages: [msg("a0", "assistant", "Before I write your résumé, a quick question")], preparation: prep("ready_to_generate") });
+    const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findAllByText(/Consulting/)).not.toHaveLength(0);
-    await userEvent.click(within(workspace).getAllByRole("button", { name: "Skip and generate résumé" })[0]);
+    await userEvent.click((await within(workspace).findAllByRole("button", { name: "Generate résumé" }))[0]);
     expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, "generate");
+    expect(within(workspace).queryByText(/Consulting|Skip and generate/)).toBeNull();
   });
 
-  it("shows the current résumé beside the conversation with downloads and revision history", async () => {
+  it("shows the current résumé with downloads, and its revision history in its own tab", async () => {
     const drafts = [
       { id: "d2", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T11:00:00Z",
         updated_at: "2026-12-10T11:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0,
@@ -234,19 +236,21 @@ describe("Résumé assistant", () => {
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
       restoreResumeRevision: async () => prep("ready", "d1"),
     }, { preparation: prep("ready", "d2") });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findByTitle("Résumé preview")).toHaveAttribute("src", "blob:preview#navpanes=0&view=FitH&zoom=page-width");
-    expect(within(workspace).getByRole("button", { name: "Open full screen" })).toBeEnabled();
+    expect(await within(workspace).findByRole("document", { name: "Résumé preview" })).toHaveAttribute("data-src", "blob:preview");
+    expect(within(workspace).getByRole("button", { name: "Open PDF" })).toBeEnabled();
+    expect(within(workspace).getByRole("region", { name: "Career assistant" })).toBeVisible(); // the conversation, open above it
     expect(within(workspace).getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
     expect(within(workspace).getByText("✓ Fits on one page.")).toBeInTheDocument();
     expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d2");
-    expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
     expect(within(workspace).getByText(/^Current:/)).toHaveTextContent(`Revision 2 · revised ${formatDateTime("2026-12-10T11:00:00Z")}`);
+    await userEvent.click(within(workspace).getByRole("tab", { name: /Revision history/ }));
+    expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
     expect(within(workspace).getByText(/Conversational revision/)).toBeInTheDocument();
     expect(within(workspace).getByText(/Initial generation/)).toBeInTheDocument();
     expect(within(workspace).getByText(`· edited manually ${formatDateTime("2026-12-10T10:30:00Z")}`, { exact: false })).toBeInTheDocument();
-    const items = within(workspace).getAllByRole("listitem");
+    const items = within(within(workspace).getByRole("tabpanel", { name: /Revision history/ })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("Revision 2"); // newest first
     await userEvent.click(within(workspace).getByRole("button", { name: "Restore revision 1" }));
     expect(adapter.restoreResumeRevision).toHaveBeenCalledWith(id, "d1");
@@ -272,11 +276,31 @@ describe("Requested changes after a revision", () => {
       listDocumentDrafts: async () => drafts,
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
     }, { preparation: prep("ready", "d2") });
-    await open(adapter);
+    await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
-    expect(await within(workspace).findByText(/Couldn't confirm this change/)).toBeInTheDocument();
-    expect(within(workspace).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
-    expect(within(workspace).getByText(/Others: 1 confirmed, 1 not checkable automatically/)).toBeInTheDocument();
+    const preview = await within(workspace).findByRole("tabpanel", { name: /Résumé/ });
+    expect(await within(preview).findByText(/Couldn't confirm this change/)).toBeInTheDocument();
+    expect(within(preview).getByText("add REST Assured (Java Test Automation Framework)")).toBeInTheDocument();
+    expect(within(preview).getByText(/Couldn't be verified automatically/)).toBeInTheDocument();
+    expect(within(preview).getByText("1 requested change confirmed.")).toBeInTheDocument();
+    const checks = within(preview).getByText("1 requested change confirmed.").closest(".change-checks")!;
+    expect(checks).not.toHaveTextContent("✓"); // not presented as a success
+  });
+
+  it("lists unverified, unsupported and optional changes instead of counting them as done", () => {
+    const v = (requests: VerifiedChange[]) => ({ checked_at: "", retried: false, unrelated_kept: null, requests });
+    const { rerender } = render(<ChangeChecks verification={v([
+      { action: "edit", where: "Example Robotics", old: "", new: "React", status: "unverified" },
+      { action: "heading", where: "Example Contracting", old: "", new: "contract", status: "unsupported" },
+      { action: "add", where: "Example Bank", old: "", new: "stakeholder collaboration", status: "not_applied", optional: true },
+      { action: "remove", where: "", old: "SQL", new: "", status: "applied" }])} />);
+    expect(screen.getByText(/Couldn't be verified automatically/).parentElement).toHaveTextContent("edit React (Example Robotics)");
+    expect(screen.getByText(/Not supported by the current template/).parentElement).toHaveTextContent("heading contract (Example Contracting)");
+    expect(screen.getByText("Optional, not included:").parentElement).toHaveTextContent("add stakeholder collaboration (Example Bank)");
+    expect(screen.queryByText(/Couldn't confirm/)).not.toBeInTheDocument(); // the optional one isn't a failed change
+    expect(screen.queryByText(/✓/)).not.toBeInTheDocument();
+    rerender(<ChangeChecks verification={v([{ action: "remove", where: "", old: "SQL", new: "", status: "applied" }])} />);
+    expect(screen.getByText("✓ 1 requested change confirmed.")).toBeInTheDocument();
   });
 
   it("after a failed change, says the résumé is unchanged and the requests are kept", async () => {
@@ -286,7 +310,7 @@ describe("Requested changes after a revision", () => {
     const { adapter } = adapterWith(CLOUD, {
       previewDocumentDraft: async () => ({ blob: new Blob(["%PDF"]), pages: 1 }),
     }, { preparation: failed });
-    await open(adapter);
+    await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     const alert = await within(workspace).findByRole("alert");
     expect(alert).toHaveTextContent("Your current résumé is unchanged.");
@@ -304,7 +328,7 @@ describe("Consultation, pending changes and the one-page check", () => {
   it("offers Generate résumé once the consultation has what it needs", async () => {
     const { adapter } = adapterWith(CLOUD, { startResumePreparation: async () => prep("queued") },
       { preparation: prep("ready_to_generate") });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     expect(await within(workspace).findAllByText(/Ready to generate/)).not.toHaveLength(0);
     await userEvent.click(within(workspace).getAllByRole("button", { name: "Generate résumé" })[0]);
@@ -319,7 +343,7 @@ describe("Consultation, pending changes and the one-page check", () => {
       removeResumeRequest: async () => ({ ...pending, pending_requests: 1, requests: [pending.requests[1]] }),
       startResumePreparation: async () => ({ ...pending, status: "queued", task: "revise" }),
     }, { preparation: pending });
-    const { id } = await open(adapter);
+    const { id } = await open(adapter, "");
     const box = await screen.findByRole("region", { name: "Pending changes" });
     expect(within(box).getByText(/Shorten the summary/)).toBeInTheDocument();
     expect(screen.getAllByText("Pending changes (2)").length).toBeGreaterThan(0);
@@ -332,7 +356,7 @@ describe("Consultation, pending changes and the one-page check", () => {
 
   it("says when the résumé doesn't fit one page", async () => {
     const { adapter } = adapterWith(CLOUD, { previewDocumentDraft: pdf(2) }, { preparation: prep("ready", "d1") });
-    await open(adapter);
+    await open(adapter, "");
     const workspace = screen.getByRole("region", { name: "Résumé workspace" });
     expect(await within(workspace).findByText(/Formatting issue: 2 pages, so the one-page check failed/)).toBeInTheDocument();
     expect(within(workspace).getAllByText("Formatting issue").length).toBeGreaterThan(0);
@@ -359,19 +383,19 @@ describe("Applications: résumé preparation", () => {
     await userEvent.click(buttons[0]);
     expect(await within(card).findByText("Queued…")).toBeInTheDocument();
     expect(started).toHaveLength(1);
-    expect(confirm).toHaveBeenCalledTimes(1); // cloud model: confirmed once per session
+    expect(confirm).not.toHaveBeenCalled(); // no cloud confirmation
   });
 
-  it("links to the workspace when answers are needed or the résumé is ready", async () => {
+  it("links to the workspace when a résumé is waiting to be generated or is ready", async () => {
     const adapter = spiedAdapter({ getGenerationStatus: async () => CLOUD });
     const apps = await adapter.listApplications({ status: "preparing" }, 50, 0);
     adapter.listResumePreparations = vi.fn(async () => [
-      { ...prep("needs_attention"), application_id: apps[0].id },
+      { ...prep("ready_to_generate"), application_id: apps[0].id },
       ...(apps[1] ? [{ ...prep("ready", "d1"), application_id: apps[1].id }] : []),
     ]);
     renderAt("/applications", adapter);
     const card = await screen.findByRole("region", { name: "Preparing" });
-    const attention = await within(card).findByRole("link", { name: /Consulting/ });
+    const attention = await within(card).findByRole("link", { name: /Ready to generate/ });
     expect(attention).toHaveAttribute("href", `/applications/drafts/${apps[0].id}#workspace`);
     if (apps[1]) expect(within(card).getByRole("link", { name: /Résumé ready/ })).toBeInTheDocument();
   });
@@ -395,5 +419,58 @@ describe("Conversation timestamps", () => {
     const { section } = await open(adapter);
     await within(section).findByText("Hello");
     expect(within(section).queryAllByRole("separator")).toHaveLength(0);
+  });
+});
+
+describe("Cloud AI actions never ask for confirmation", () => {
+  // `confirm` answers No here: any remaining prompt would block the action and fail the test.
+  beforeEach(() => { confirm.mockReturnValue(false); });
+
+  it("Prepare all queues every application without a prompt or a remembered consent", async () => {
+    const started: string[] = [];
+    const adapter = spiedAdapter({
+      getGenerationStatus: async () => CLOUD,
+      listResumePreparations: async () => [],
+      startResumePreparation: async (id) => { started.push(id); return { ...prep("queued"), application_id: id }; },
+    });
+    const [existing] = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    const job = (await adapter.listJobs(50, 0)).find((j) => j.id !== existing.job_id)!;
+    await adapter.startApplicationDraft(job.id); // two applications in preparation: Prepare all is offered
+    const drafts = await adapter.listApplications({ status: "preparing" }, 50, 0);
+    expect(drafts.length).toBeGreaterThan(1);
+    renderAt("/applications", adapter);
+    await userEvent.click(await screen.findByRole("button", { name: /Prepare all résumés/ }));
+    await waitFor(() => expect(started).toHaveLength(drafts.length));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it.each([
+    ["Retry", prep("failed", "d1"), "generate"],
+    ["Generate résumé", prep("ready_to_generate"), "generate"],
+  ] as const)("%s in the workspace starts the work directly", async (label, state, task) => {
+    const { adapter } = adapterWith(CLOUD, {
+      listDocumentDrafts: async () => [],
+      startResumePreparation: vi.fn(async () => prep("queued")),
+    }, { preparation: state });
+    const { id } = await open(adapter, "");
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    const buttons = await within(workspace).findAllByRole("button", { name: label });
+    await userEvent.click(buttons[0]);
+    await waitFor(() => expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, task));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("revisiting the workspace and chatting again never brings a prompt back", async () => {
+    const { adapter } = adapterWith(CLOUD);
+    for (const text of ["First visit", "Second visit"]) {
+      const view = await open(adapter);
+      const box = await within(view.section).findByRole("textbox", { name: "Message" });
+      await userEvent.type(box, `${text}{Enter}`);
+      await waitFor(() => expect(adapter.sendConversationMessage).toHaveBeenLastCalledWith(view.id, CLOUD.default_model, text));
+      cleanup();
+    }
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sessionStorage.length).toBe(0);
   });
 });

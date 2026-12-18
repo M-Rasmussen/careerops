@@ -19,7 +19,7 @@ from tests.test_ai_usage import CHEAP, SETTINGS, FakeCatalog, factory  # noqa: F
 from tests.test_applicant_info import PROFILE, new_draft, ok
 from tests.test_conversations import answer, send, url
 from tests.test_document_drafts import model, reply  # noqa: F401 (fixture)
-from tests.test_resume_assistant import prep_url, questions, work
+from tests.test_resume_assistant import prep_url, work
 from tests.test_resume_evidence_review import profile
 
 
@@ -40,7 +40,7 @@ FIRST = {"summary": [b("Engineer who converts legacy automations and keeps test 
 def ready(client: TestClient, factory: Callable[[], Session], model: Any, *script: Any) -> tuple[str, Any]:  # noqa: F811
     profile(client)
     app_id = new_draft(client, "Example Health")
-    provider = model(questions(), reply(FIRST), *script)
+    provider = model(reply(FIRST), *script)
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     work(factory, provider)
     return app_id, provider
@@ -95,7 +95,7 @@ def test_a_request_during_a_revision_is_kept_and_applied_next(
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
         assert prep.status == "ready" and prep.requests == []
         last = session.get(DocumentDraft, prep.draft_id)
-        assert last.prompt_version == "resume-revise-v3" and last.revision_of == first.id
+        assert last.prompt_version == "resume-revise-v6" and last.revision_of == first.id
     sent = json.loads(provider.calls[-1][1]["content"])
     assert [r["verbatim"] for r in sent["requests"]] == ["Mention flows in the summary."]
 
@@ -140,7 +140,7 @@ def test_a_change_not_made_is_retried_once_and_reported(
         assert [(r["verbatim"], r["unapplied"]) for r in prep.requests] == [("Take Jira out of the Telecom work.", True)]
         assert prep.status == "ready"
     note = ok(client.get(url(app_id)))["messages"][-1]["content"]
-    assert "couldn't confirm" in note and "Jira" in note
+    assert "Not applied (kept in Pending changes)" in note and "Jira" in note
 
 
 def test_verify_scopes_removals_to_the_named_client() -> None:
@@ -165,12 +165,13 @@ def test_withdrawn_statements_reach_the_writer_and_are_flagged(
                                            "Converted 40+ legacy process automations to flows")
     ok(client.patch(f"{PROFILE}/experience/{exp['id']}", json={"description": corrected}))
     restated = {**FIRST, "experience": [{"ref": "X1", "bullets": [b("Converted 50+ legacy process automations to flows", "X1.3")]}]}
-    provider._replies.append(reply(restated))
+    provider._replies += [reply(restated), reply(restated)]  # the revision, then the one correction (no better)
     with factory() as session:
         resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
                                    change=change("Polish the wording."))
+    n = len(provider.calls)
     work(factory, provider)
-    sent = json.loads(provider.calls[-1][1]["content"])
+    sent = json.loads(provider.calls[n][1]["content"])  # the revision request
     assert "Converted 50+ legacy process automations to flows" in sent["withdrawn_statements"]
     # The bullet citing the corrected statement is marked for the writer, with the current wording.
     marked = [x for x in sent["current_resume"]["experience"][0]["bullets"] if x.get("outdated")]
@@ -178,6 +179,10 @@ def test_withdrawn_statements_reach_the_writer_and_are_flagged(
     draft_id = ok(client.get(prep_url(app_id)))["draft_id"]
     view = ok(client.get(url(app_id).replace("/conversation", f"/document-drafts/{draft_id}")))
     assert "withdrawn_fact" in {i["code"] for i in view["report"]["issues"]}
+    # A restated withdrawn claim is a concrete problem: it triggered the one correction (which didn't fix it here).
+    assert len(provider.calls) == n + 2
+    assert "facts" in view["verification"]["review"]["correction_reasons"]
+    assert any("may restate something you corrected" in u for u in view["verification"]["review"]["unresolved"])
 
 
 def test_the_applicants_lines_stay_theirs_across_revisions(
@@ -210,7 +215,7 @@ def test_standing_preferences_are_kept_and_sent(client: TestClient, factory: Cal
     app_id, provider = ready(client, factory, model)
     sent = json.loads(provider.calls[-1][1]["content"])
     assert sent["standing_preferences"].startswith("Never use the word") and list(sent)[0] == "standing_preferences"
-    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_V9
+    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_V12
 
 
 def test_the_chat_passes_the_applicants_words_and_checklist(
@@ -222,7 +227,7 @@ def test_the_chat_passes_the_applicants_words_and_checklist(
     with factory() as session:
         prep = session.get(ResumePreparation, uuid.UUID(app_id))
         assert prep.status == "ready" and prep.requests[0]["verbatim"] == "jira wasn't really mine at telecom, take it out"
-        assert prep.requests[0]["checklist"] == [item] and prep.requests[0]["instruction"] == "Remove Jira from the Telecom work"
+        assert prep.requests[0]["checklist"] == [{**item, "optional": False}] and prep.requests[0]["instruction"] == "Remove Jira from the Telecom work"
         assert prep.requests[0]["id"]  # every request has an id (removable)
 
 
@@ -295,6 +300,9 @@ def test_verification_reads_wording_by_stem_and_reports_partial_matches() -> Non
     items = [ChecklistItem(action="add", where=where, old="", new="Include my experience writing test plans"),
              ChecklistItem(action="add", where=where, old="", new="Test plan writing and collaboration with testers"),
              ChecklistItem(action="add", where=where, old="", new="Kubernetes cluster upgrades"),
+             ChecklistItem(action="add", where=where, old="", new="Name Spring Boot directly in the bullets"),
              ChecklistItem(action="edit", where=where, old="", new="Name Spring Boot directly in the bullets"),
              ChecklistItem(action="edit", where="summary", old="", new="Make it warmer")]
-    assert [x["status"] for x in verify(resume, items)] == ["applied", "partial", "not_applied", "applied", "unverified"]
+    # An explicit addition is checked; an edit (rewording, depth, polish) is never established by the words present.
+    assert [x["status"] for x in verify(resume, items)] == ["applied", "partial", "not_applied", "applied", "unverified",
+                                                            "unverified"]

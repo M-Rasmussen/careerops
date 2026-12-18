@@ -139,7 +139,8 @@ def get_run(run_id: uuid.UUID, session: Session = Depends(get_db)) -> DiscoveryR
 
 
 def _job_query(
-    filter_result: FilterResult | None = Query(None, description="Preference result"),
+    filter_result: list[FilterResult] = Query(
+        [], description="Repeatable preference result (explicit search preferences, never AI); none = any"),
     review_status: ReviewStatus | None = None,
     provider: JobProvider | None = None,
     q: str | None = Query(None, max_length=200, description="Case-insensitive title/company/location substring"),
@@ -163,7 +164,7 @@ def _job_query(
                                 "not yet classified stay); excluded = only excluded ones; all"),
 ) -> service.JobQuery:
     return service.JobQuery(
-        filter_result, review_status, provider, q, hide_duplicates, company_id, role_family, location, workplace,
+        tuple(dict.fromkeys(filter_result)), review_status, provider, q, hide_duplicates, company_id, role_family, location, workplace,
         seniority, min_salary, salary_currency, posted_within_days, saved_state, tuple(employment_type), sort, experience_fit,
         occupations,
     )

@@ -39,6 +39,8 @@ services:
       AI_MAX_STEPS: ${AI_MAX_STEPS:-6}
       AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-60}
       AI_MAX_RUNS_PER_DAY: ${AI_MAX_RUNS_PER_DAY:-20}
+      # Legacy AI matching's background worker: off unless explicitly enabled (needs a local model, e.g. --profile local-ai).
+      MATCHING_WORKER_ENABLED: ${MATCHING_WORKER_ENABLED:-false}
       # AI document generation (Stage 2D): allowlisted models, cloud budget. Server-side only; the key never reaches the browser.
       GENERATION_MODELS: ${GENERATION_MODELS:-}
       GENERATION_DEFAULT_MODEL: ${GENERATION_DEFAULT_MODEL:-}
@@ -101,7 +103,8 @@ services:
       retries: 5
       start_period: 10s
 
-  # Optional local LLM for AI matching. Off by default; start with: docker compose --profile local-ai up -d
+  # Optional local LLM (legacy AI matching, or ollama: generation models). Off by default, nothing else needs it;
+  # start with: docker compose --profile local-ai up -d   and stop with: docker compose stop ollama
   # The API reaches it at http://ollama:11434/v1 on the Compose network; no host port is published.
   ollama:
     image: ollama/ollama:0.40.16

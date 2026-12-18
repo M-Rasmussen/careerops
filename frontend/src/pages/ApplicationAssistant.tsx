@@ -7,7 +7,7 @@ import { dayLabel, formatDateTime, formatTime, localDay } from "../dates";
 import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
-import { startPreparation } from "./resumePreparation";
+import { progressText, startPreparation } from "./resumePreparation";
 import type { Conversation, ConversationMessage, GroupBody, LearnedItem, ResumePreparation } from "../types";
 
 const POLL_MS = 4000;
@@ -27,7 +27,6 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const [model, setModel] = useState("");
   const [waiting, setWaiting] = useState<string | null>(null); // the message being answered
   const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
   const log = useRef<HTMLDivElement>(null);
 
   const show = (c: Conversation) => {
@@ -49,7 +48,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const status = generation.data;
   const available = status?.models.filter((m) => m.available) ?? [];
-  // A configured assistant model (consultation and conversation) is the one used; otherwise the applicant picks.
+  // A configured assistant model (the conversation) is the one used; otherwise the applicant picks.
   const fixed = status?.assistant_model ? available.find((m) => m.id === status.assistant_model) ?? null : null;
   const chosen = fixed ?? available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
   const multiDay = new Set(messages.map((m) => localDay(m.created_at))).size > 1; // date separators only when needed
@@ -57,11 +56,6 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const ask = async (content: string | null) => {
     if (!chosen || waiting !== null) return;
-    if (!chosen.local && !confirmed) {
-      if (!window.confirm(`Chat with ${chosen.model}? Each reply sends this job posting, your original resume, My Profile ` +
-        `(no contact details) and the conversation to OpenRouter, and may cost money.\n\n${status?.privacy.disclosure ?? ""}`)) return;
-      setConfirmed(true);
-    }
     setError(null);
     setWaiting(content ?? "");
     if (content !== null) setText("");
@@ -101,8 +95,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const writeNow = async () => {
     setError(null);
     try {
-      const p = await startPreparation(data, status, applicationId, "generate");
-      if (!p) return;
+      const p = await startPreparation(data, applicationId, "generate");
       setPreparation(p);
       onPreparation?.(p);
     } catch (e) {
@@ -174,22 +167,15 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
             </>
           )}
         </div>
-        {preparation?.status === "needs_attention" && (
-          <p className="notice notice-warn" role="note">
-            Consulting: answer the questions above (in one message or several). Nothing is written until you're ready, or{" "}
-            <button type="button" className="btn btn-small" onClick={() => void writeNow()}>Skip and generate résumé</button>
-          </p>
-        )}
         {preparation?.status === "ready_to_generate" && (
           <p className="notice" role="note">
-            Ready to generate: the assistant has what it needs.{" "}
+            No résumé yet: your requests are included when it's written.{" "}
             <button type="button" className="btn btn-small btn-primary" onClick={() => void writeNow()}>Generate résumé</button>
           </p>
         )}
         {busy && (
           <p className="muted small" role="status">
-            {preparation?.task === "revise" ? "Revising your résumé…" : preparation?.task === "prepare"
-              ? "Reviewing the job and your experience…" : "Generating your résumé…"} You can keep chatting or leave this
+            {progressText(preparation)} You can keep chatting or leave this
             page; it continues in the background.
           </p>
         )}
@@ -230,7 +216,8 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
             `Replies come from ${chosen?.model} through OpenRouter.`}{" "}
           The assistant sees this job, your original resume and <Link to="/profile">My Profile</Link> (no contact
           details). Experience you describe is saved to My Profile for every application (shown under your message,
-          with Undo); corrections and anything unclear wait for you to confirm.
+          with Undo), and so is a correction that clearly names what is no longer true; anything unclear waits for you
+          to confirm.
         </p>
       </>
     );
@@ -345,7 +332,7 @@ const NEW = "__new__";
 
 /** Waiting details of one message. Any that has no job or project yet gets one inline choice (My Profile's jobs and
  * projects, or a new project), so Save always works. */
-function PendingCard({ items, projects, jobs, onGroup }: {
+export function PendingCard({ items, projects, jobs, onGroup }: {
   items: LearnedItem[]; projects: Ref[]; jobs: Ref[];
   onGroup: (body: GroupBody) => void;
 }) {

@@ -75,8 +75,8 @@ export const liveAdapter: DataAdapter = {
   listApplications: (filters, limit, offset) => json(`/api/applications${query(filters, { limit, offset })}`),
   createApplication: (payload) => json("/api/applications", send("POST", payload)),
   updateApplication: (id, payload) => json(`/api/applications/${encodeURIComponent(id)}`, send("PATCH", payload)),
-  deleteApplication: async (id) => {
-    await request(`/api/applications/${encodeURIComponent(id)}`, { method: "DELETE" });
+  deleteApplication: async (id, documents) => {
+    await request(`/api/applications/${encodeURIComponent(id)}${documents ? `?documents=${documents}` : ""}`, { method: "DELETE" });
   },
   getAIStatus: () => json("/api/ai/status"),
   getProfile: () => json("/api/profile"),
@@ -118,6 +118,11 @@ export const liveAdapter: DataAdapter = {
   compareApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/compare`),
   refreshApplicantInfo: (id, req) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/refresh`, send("POST", req)),
   getApplicantProfile: () => json("/api/applicant-profile"),
+  listStatements: (history) => json(`/api/applicant-profile/statements${history ? "?history=true" : ""}`),
+  correctStatement: (id, text) => json(`/api/applicant-profile/statements/${encodeURIComponent(id)}/correct`, send("POST", { text })),
+  retractStatement: (id) => json(`/api/applicant-profile/statements/${encodeURIComponent(id)}/retract`, { method: "POST" }),
+  restoreStatement: (id) => json(`/api/applicant-profile/statements/${encodeURIComponent(id)}/restore`, { method: "POST" }),
+  getPendingKnowledge: () => json("/api/learned/pending"),
   getResumePreferences: () => json("/api/applicant-profile/resume-preferences"),
   saveResumePreferences: (text) => json("/api/applicant-profile/resume-preferences", send("PUT", { text })),
   updateApplicantProfile: (patch) => json("/api/applicant-profile", send("PATCH", patch)),

@@ -263,7 +263,7 @@ def get_discovery_env() -> DiscoverySettingsEnv:
 class MatchingQueueEnv:
     """Automatic AI matching queue (Stage 2D.9B). The model, its timeout and the daily limit are the AI_* settings."""
 
-    worker_enabled: bool = True  # off = queued assessments wait (tests)
+    worker_enabled: bool = False  # legacy AI matching: off unless MATCHING_WORKER_ENABLED=true (queued assessments wait)
     concurrency: int = 1  # model calls at the same time, across every API process (enforced at claim)
     max_attempts: int = 3  # per task; provider outages don't count (they pause the whole queue instead)
     max_enqueue: int = 5000  # jobs queued by one action; the rest are queued by the next one
@@ -274,7 +274,7 @@ class MatchingQueueEnv:
 
 def get_matching_queue_env() -> MatchingQueueEnv:
     return MatchingQueueEnv(
-        worker_enabled=_bool_env("MATCHING_WORKER_ENABLED", True),
+        worker_enabled=_bool_env("MATCHING_WORKER_ENABLED", False),
         concurrency=min(_int_env("MATCHING_CONCURRENCY", 1), 4),
         max_attempts=_int_env("MATCHING_MAX_ATTEMPTS", 3),
         max_enqueue=_int_env("MATCHING_MAX_ENQUEUE", 5000),

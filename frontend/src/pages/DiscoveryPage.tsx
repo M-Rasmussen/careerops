@@ -14,18 +14,30 @@ import type {
 
 const PAGE_SIZE = 20;
 const EXPERIENCE_SHOWN = 3; // experience requirements shown on a card before "Show more"
-const RESULT_LABELS: Record<FilterResult, string> = { match: "Matches preferences", unknown: "Unknown / not enough info", rejected: "Doesn't match preferences" };
+const RESULT_LABELS: Record<FilterResult, string> = { match: "Matches preferences", unknown: "Not enough information", rejected: "Outside preferences" };
 const REVIEW_LABELS: Record<ReviewStatus, string> = { new: "Needs review", later: "Review later", saved: "Saved", skipped: "Ignored" };
 const OCCUPATION_LABELS: Record<Occupations, string> = { relevant: "Technical roles (hide excluded)", excluded: "Excluded occupations only", all: "All occupations" };
 const ROLE_TEXT: Record<string, string> = { eligible: "Technical role", unclear: "Unclear", excluded: "Excluded occupation" };
-const ROLE_BADGES: Record<string, string> = { unclear: "Role unclear", excluded: "Excluded occupation" };
 export const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
 const providerLabel = (p: string) => PROVIDER_LABELS[p as JobProvider] ?? p;
 const ATS_PROVIDERS: string[] = ["greenhouse", "lever", "lever_eu", "ashby"];
 const RUN_POLL_MS = 2000;
+const RESULTS: FilterResult[] = ["match", "unknown", "rejected"];
+/** The default view: jobs that match your explicit search preferences, plus those the preferences can't decide. */
+const PREFERENCE_VIEW: FilterResult[] = ["match", "unknown"];
+const DISMISSED_RUN = "careerops-dismissed-sync-warning";
+
+/** The `filter_result` URL value: absent = your preferences (match + unknown), except when one employer is shown (all
+ * its jobs); "all" = any result; otherwise a comma-separated list (an older link's single value still works). */
+function readResults(p: URLSearchParams): FilterResult[] {
+  const raw = p.get("filter_result");
+  if (raw === null) return p.has("company") ? [] : PREFERENCE_VIEW;
+  if (raw === "all") return [];
+  return raw.split(",").filter((r): r is FilterResult => (RESULTS as string[]).includes(r));
+}
 
 // Filters live in the URL, so they survive review actions, paging, and navigating away and back.
-// Defaults: "Needs review" and possible duplicates hidden.
+// Defaults: "Needs review", your search preferences, possible duplicates hidden.
 function readQuery(p: URLSearchParams): DiscoveredJobQuery {
   const get = (k: string) => p.get(k) ?? "";
   const num = (k: string) => (/^\d+$/.test(get(k)) ? Number(get(k)) : "");
@@ -33,7 +45,7 @@ function readQuery(p: URLSearchParams): DiscoveredJobQuery {
     q: get("q"), role_family: get("role_family") as DiscoveredJobQuery["role_family"], location: get("location"),
     workplace: get("workplace") as DiscoveredJobQuery["workplace"], seniority: get("seniority") as DiscoveredJobQuery["seniority"],
     min_salary: num("min_salary"), posted_within_days: num("posted_within_days"),
-    filter_result: get("filter_result") as FilterResult | "", provider: get("provider") as JobProvider | "",
+    filter_result: readResults(p), provider: get("provider") as JobProvider | "",
     saved_state: get("saved_state") as DiscoveredJobQuery["saved_state"],
     // Comma-separated in the page URL; sent to the API as repeated parameters.
     employment_type: get("employment_type").split(",").filter((t): t is EmploymentTypeFilter =>
@@ -58,7 +70,7 @@ export function salaryText(j: Pick<DiscoveredJob, "salary_min" | "salary_max" | 
 }
 
 // Less used filters, in the collapsible "More filters" (opened when one of them is set).
-const MORE_FILTERS = ["seniority", "min_salary", "posted_within_days", "filter_result", "provider", "saved_state", "employment_type", "show_duplicates"];
+const MORE_FILTERS = ["occupations", "seniority", "min_salary", "posted_within_days", "filter_result", "provider", "saved_state", "employment_type", "show_duplicates"];
 
 export function DiscoveryPage() {
   const data = useData();
@@ -71,6 +83,8 @@ export function DiscoveryPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<DiscoveryRun | null>(null);
   const [tick, setTick] = useState(0); // bumps after review actions so counts refresh with the list
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_RUN));
   const { data: rows, error, loading, reload } = useAsync(
     () => data.listDiscoveredJobs(query, PAGE_SIZE + 1, page * PAGE_SIZE), [data, key, tick],
   );
@@ -121,6 +135,14 @@ export function DiscoveryPage() {
   const setPage = (p: number) => update({ page: p || undefined });
   const reset = () => setParams({}, { replace: true });
   const refresh = () => { setTick((t) => t + 1); reload(); };
+  const preferenceView = query.filter_result!.join(",") === PREFERENCE_VIEW.join(",");
+  const allResults = query.filter_result!.length === 0;
+  // The URL value for a preference choice ("" = the default view, which needs no parameter unless one employer is shown).
+  const setResults = (value: "preferences" | "all" | FilterResult) => update({
+    filter_result: value === "preferences" ? (query.company_id ? PREFERENCE_VIEW.join(",") : undefined)
+      : value === "all" ? (query.company_id ? undefined : "all") : value,
+  });
+  const resultChoice = preferenceView ? "preferences" : allResults ? "all" : query.filter_result!.length === 1 ? query.filter_result![0] : "preferences";
 
   async function act(id: string, fn: () => Promise<unknown>, done?: string) {
     setBusy(id);
@@ -140,69 +162,75 @@ export function DiscoveryPage() {
   const s = summary.data;
   const start = page * PAGE_SIZE + 1;
   const end = page * PAGE_SIZE + jobs.length;
+  const failed = run && run.status !== "running" && (run.status === "failed" || run.status === "partial") && dismissed !== run.id;
+  const dismiss = () => { if (run) { localStorage.setItem(DISMISSED_RUN, run.id); setDismissed(run.id); } };
 
   return (
     <>
       <div className="page-head">
         <div>
-          <h1>Job discovery</h1>
+          <h1>Discover jobs</h1>
           {s && (
-            <p className="job-count" role="status" aria-live="polite">
-              <strong>{s.matching === s.total && !filtersActive ? `${s.total} jobs discovered` : `${s.matching} of ${s.total} jobs shown`}</strong>
-              {!query.hide_duplicates && <span className="muted"> (including possible duplicates)</span>}
-              {s.matching > 0 && jobs.length > 0 && <span className="muted"> · Showing {start}–{end} of {s.matching} matching jobs</span>}
-              <span className="muted small count-breakdown">
-                {" "}· {s.by_result.match} match preferences · {s.by_result.unknown} unknown · {s.by_result.rejected} don't match
-              </span>
-            </p>
-          )}
-          {s && (s.total > 0 || s.archived > 0) && (
-            <p className="small muted source-breakdown" aria-label="Jobs by source">
-              {s.total > 0 && <>Sources: {Object.entries(s.by_source).sort(([a], [b]) => a.localeCompare(b)).map(([p, n]) => `${providerLabel(p)} ${n}`).join(" · ")}</>}
-              {s.archived > 0 && <>{s.total > 0 ? " · " : ""}{s.archived} earlier postings archived (kept for history and duplicate checks)</>}
-              {s.non_vacancies > 0 && <> · {s.non_vacancies} non-vacancy listings hidden (interest forms, talent pools)</>}
+            <p className="page-sub discovery-count" role="status" aria-live="polite">
+              <strong>{s.matching.toLocaleString()} {s.matching === 1 ? "job" : "jobs"}</strong>
+              {preferenceView ? " matching your search preferences" : allResults ? " in all results" : ` · ${RESULT_LABELS[query.filter_result![0]].toLowerCase()}`}
+              {!query.hide_duplicates && " (including possible duplicates)"}
+              {s.matching > 0 && jobs.length > 0 && s.matching > PAGE_SIZE && <span className="muted"> · showing {start}–{end}</span>}
             </p>
           )}
         </div>
-        <button type="button" className="btn btn-primary" disabled={busy !== null || running}
-          onClick={() => act("run", async () => setLastRun(await data.startDiscoveryRun()))}>
-          {busy === "run" ? "Starting…" : running ? "Discovery running…" : "Run discovery"}
-        </button>
+        <div className="actions">
+          <Link className="btn" to="/companies">Manage sources</Link>
+          <button type="button" className="btn btn-primary" disabled={busy !== null || running}
+            onClick={() => act("run", async () => { setLastRun(await data.startDiscoveryRun()); setSourcesOpen(true); })}>
+            {busy === "run" ? "Starting…" : running ? "Discovery running…" : "Run discovery"}
+          </button>
+        </div>
       </div>
 
       {data.mode === "demo" && (
-        <p className="notice">Demo: employers, boards, and postings are fictional and runs are simulated. No job board, provider, or AI is contacted; filter results and technologies are prerecorded.</p>
+        <p className="notice">Demo: employers, boards, and postings are fictional and runs are simulated. No job board, provider, or AI is contacted; preference results and technologies are prerecorded.</p>
       )}
-      {coverage.data && (
-        <details className="card coverage">
-          <summary><h2>Sources and coverage</h2></summary>
-          <ul className="reasons">
-            {coverage.data.providers.map((p) => (
-              <li key={p.provider}>
-                <strong>{p.provider === "ats_boards" ? "Employer ATS boards" : providerLabel(p.provider)}</strong>{" "}
-                <span className={p.available ? "ok-text" : "muted"}>{p.available ? "available" : "unavailable"}</span> — {p.detail}
-              </li>
-            ))}
-          </ul>
-          {coverage.data.warnings.map((w) => <p key={w} className="small warn-text">{w}</p>)}
-          <p className="small"><Link to="/companies">Manage employers and boards in the Company directory</Link></p>
-        </details>
-      )}
-      {run && <RunSummary run={run} />}
-      {actionError && <ErrorBox message={actionError} />}
-      {notice && <p className="notice" role="status">{notice} <Link to="/jobs">View saved jobs</Link></p>}
-      {s && (s.excluded_occupations ?? 0) > 0 && query.occupations === "relevant" && (
-        <p className="small muted excluded-note">
-          {s.excluded_occupations} jobs in excluded occupations (sales, recruiting, management…) are hidden.{" "}
-          <button type="button" className="btn btn-small btn-ghost" onClick={() => update({ occupations: "excluded" })}>Show them</button>
+      {running && run && (
+        <p className="notice small" role="status" aria-live="polite">
+          Discovery is running: {run.tasks_done + run.tasks_failed} of {run.tasks_total} sources checked, {run.jobs_inserted} new jobs so far.
         </p>
       )}
+      {failed && run && (
+        <div className="notice notice-warn small sync-alert" role="status">
+          <span>
+            {run.trigger === "scheduled" ? "Scheduled sync" : "Discovery run"} {formatTimestamp(run.started_at)}:{" "}
+            {run.sources_failed > 0 ? `${run.sources_failed} ${run.sources_failed === 1 ? "source" : "sources"} failed.` : "some sources failed."}
+          </span>
+          <button type="button" className="btn btn-small btn-ghost" onClick={() => setSourcesOpen(true)}
+            aria-controls="sources-coverage">Show details</button>
+          <button type="button" className="btn btn-small btn-ghost" onClick={dismiss}>Dismiss<span className="sr-only"> sync warning</span></button>
+        </div>
+      )}
+      {actionError && <ErrorBox message={actionError} />}
+      {notice && <p className="notice" role="status">{notice} <Link to="/jobs">View saved jobs</Link></p>}
       {query.company_id && (
         <p className="notice">
           Showing jobs for <strong>{company.data?.name ?? "one employer"}</strong>.{" "}
-          <button type="button" className="btn btn-small" onClick={() => update({ company: undefined })}>Show all employers</button>
+          <button type="button" className="btn btn-small" onClick={() => update({ company: undefined, filter_result: undefined })}>Show all employers</button>
         </p>
       )}
+
+      <div className="view-switch" role="group" aria-label="Which jobs to show">
+        <button type="button" className={`btn btn-small${preferenceView ? " btn-selected" : ""}`} aria-pressed={preferenceView}
+          onClick={() => setResults("preferences")}>
+          My preferences{s && <span className="muted"> ({(s.by_result.match + s.by_result.unknown).toLocaleString()})</span>}
+        </button>
+        <button type="button" className={`btn btn-small${allResults ? " btn-selected" : ""}`} aria-pressed={allResults}
+          onClick={() => setResults("all")}>
+          All jobs{s && <span className="muted"> ({(s.by_result.match + s.by_result.unknown + s.by_result.rejected).toLocaleString()})</span>}
+        </button>
+        {s && (
+          <span className="muted small">
+            {s.by_result.match} match · {s.by_result.unknown} not enough information · {s.by_result.rejected} outside preferences
+          </span>
+        )}
+      </div>
 
       <form className="toolbar filters" role="search" aria-label="Filter discovered jobs" onSubmit={(e) => e.preventDefault()}>
         <label>Search<input type="search" value={query.q} onChange={(e) => update({ q: e.target.value })} placeholder="Title, company, or location" /></label>
@@ -224,11 +252,6 @@ export function DiscoveryPage() {
             <option value="">Any</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="onsite">On-site</option><option value="unknown">Not stated</option>
           </select>
         </label>
-        <label>Occupations
-          <select value={query.occupations} onChange={(e) => update({ occupations: e.target.value === "relevant" ? undefined : e.target.value })}>
-            {Object.entries(OCCUPATION_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select>
-        </label>
         <label>Sort
           <select value={query.sort} onChange={(e) => update({ sort: e.target.value === "discovered" ? undefined : e.target.value })}>
             {Object.entries(DISCOVERY_SORTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -238,6 +261,18 @@ export function DiscoveryPage() {
         <details className="more-filters" open={MORE_FILTERS.some((k) => params.has(k)) || undefined}>
           <summary>More filters</summary>
           <div className="toolbar">
+            <label>Preference match
+              <select value={resultChoice} onChange={(e) => setResults(e.target.value as "preferences" | "all" | FilterResult)}>
+                <option value="preferences">My preferences (match or not enough information)</option>
+                <option value="all">All results</option>
+                {RESULTS.map((r) => <option key={r} value={r}>{RESULT_LABELS[r]} only</option>)}
+              </select>
+            </label>
+            <label>Occupations
+              <select value={query.occupations} onChange={(e) => update({ occupations: e.target.value === "relevant" ? undefined : e.target.value })}>
+                {Object.entries(OCCUPATION_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>
             <label>Seniority
               <select value={query.seniority} onChange={(e) => update({ seniority: e.target.value })}>
                 <option value="">Any</option>
@@ -250,12 +285,6 @@ export function DiscoveryPage() {
             <label>Posted within
               <select value={query.posted_within_days} onChange={(e) => update({ posted_within_days: e.target.value })}>
                 <option value="">Any time</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option>
-              </select>
-            </label>
-            <label>Preference match
-              <select value={query.filter_result} onChange={(e) => update({ filter_result: e.target.value })}>
-                <option value="">Any</option>
-                {Object.entries(RESULT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             </label>
             <label>Source
@@ -287,21 +316,30 @@ export function DiscoveryPage() {
               <input type="checkbox" checked={!query.hide_duplicates} onChange={(e) => update({ show_duplicates: e.target.checked ? "1" : undefined })} />
               Show possible duplicates
             </label>
+            <p className="muted small filter-note">Missing information never hides a job: jobs without a salary, posting date or seniority stay, and jobs without a stated employment type stay unless you pick specific types without "Not stated". Salaries are only compared when they're annual USD.</p>
           </div>
         </details>
       </form>
-      <p className="muted small filter-note">Jobs missing a salary, posting date, or seniority aren't hidden by those filters, and jobs without a stated employment type stay unless you pick specific types without "Not stated". Salaries are only compared when they're annual USD.</p>
+      {s && (s.excluded_occupations ?? 0) > 0 && query.occupations === "relevant" && (
+        <p className="small muted excluded-note">
+          {s.excluded_occupations} jobs in excluded occupations (sales, recruiting, management…) are hidden.{" "}
+          <button type="button" className="btn btn-small btn-ghost" onClick={() => update({ occupations: "excluded" })}>Show them</button>
+        </p>
+      )}
 
       {loading && !rows ? <Loading what="discovered jobs" /> : error ? <ErrorBox message={error} onRetry={refresh} /> :
         jobs.length === 0 ? (
-          filtersActive || page > 0 ? (
-            <Empty action={<button type="button" className="btn btn-small" onClick={reset}>Reset filters</button>}>
-              No discovered jobs match these filters.
+          filtersActive || page > 0 || (s?.total ?? 0) > 0 ? (
+            <Empty action={<span className="actions">
+              {!allResults && <button type="button" className="btn btn-small" onClick={() => setResults("all")}>Show all jobs</button>}
+              {filtersActive && <button type="button" className="btn btn-small" onClick={reset}>Reset filters</button>}
+            </span>}>
+              No discovered jobs match these filters{preferenceView ? " and your search preferences" : ""}.
             </Empty>
           ) : (
             <Empty>
               No jobs discovered yet. Jobs appear here once an employer's official job board is verified: use{" "}
-              <strong>Retry discovery</strong> in the <Link to="/companies">Company directory</Link>, then <strong>Run discovery</strong> to refresh verified boards.
+              <strong>Retry discovery</strong> in <Link to="/companies">Manage sources</Link>, then <strong>Run discovery</strong> to refresh verified boards.
             </Empty>
           )
         ) : (
@@ -317,10 +355,40 @@ export function DiscoveryPage() {
         </nav>
       )}
 
-      <FiltersPanel onSaved={refresh} />
-      <p className="muted small attribution">
-        Remote job data from <ExternalLink href="https://himalayas.app">Himalayas</ExternalLink>. Applying always happens on the posting's own page.
-      </p>
+      <div className="discovery-panels">
+        <FiltersPanel onSaved={refresh} />
+        <details className="card panel coverage" id="sources-coverage" open={sourcesOpen}
+          onToggle={(e) => setSourcesOpen((e.target as HTMLDetailsElement).open)}>
+          <summary><h2>Sources and coverage</h2></summary>
+          {run && <RunSummary run={run} />}
+          {s && (s.total > 0 || s.archived > 0) && (
+            <p className="small muted source-breakdown" aria-label="Jobs by source">
+              {s.total > 0 && <>{s.total.toLocaleString()} current jobs. Sources: {Object.entries(s.by_source).sort(([a], [b]) => a.localeCompare(b)).map(([p, n]) => `${providerLabel(p)} ${n}`).join(" · ")}</>}
+              {s.archived > 0 && <>{s.total > 0 ? " · " : ""}{s.archived} earlier postings archived (kept for history and duplicate checks)</>}
+              {s.non_vacancies > 0 && <> · {s.non_vacancies} non-vacancy listings hidden (interest forms, talent pools)</>}
+            </p>
+          )}
+          {coverage.data && (
+            <>
+              <ul className="reasons">
+                {coverage.data.providers.map((p) => (
+                  <li key={p.provider}>
+                    <strong>{p.provider === "ats_boards" ? "Employer ATS boards" : providerLabel(p.provider)}</strong>{" "}
+                    <span className={p.available ? "ok-text" : "muted"}>{p.available ? "available" : "unavailable"}</span> — {p.detail}
+                  </li>
+                ))}
+              </ul>
+              {coverage.data.warnings.map((w) => <p key={w} className="small warn-text">{w}</p>)}
+            </>
+          )}
+          <p className="small"><Link to="/companies">Manage sources: employers and their job boards</Link></p>
+        </details>
+      </div>
+      {(s?.by_source.himalayas ?? 0) > 0 && (
+        <p className="muted small attribution">
+          Remote job data from <ExternalLink href="https://himalayas.app">Himalayas</ExternalLink>. Applying always happens on the posting's own page.
+        </p>
+      )}
     </>
   );
 }
@@ -332,85 +400,68 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
   const [open, setOpen] = useState(false);
   const posting = j.posting_link && safeExternalUrl(j.posting_link.url) ? j.posting_link : null;
   const application = j.application_url && safeExternalUrl(j.application_url) ? j.application_url : null;
-  const employerSource = ATS_PROVIDERS.includes(j.provider);
-  const website = safeExternalUrl(j.company_info?.website);
   const salary = salaryText(j);
+  // Only what the source states: unknown values are left out here (Details says "Not stated").
   const facts = [
-    j.location ?? "Location not stated",
-    j.workplace_type ? WORKPLACE_LABELS[j.workplace_type] ?? j.workplace_type : "Work arrangement not stated",
+    j.location,
+    // The arrangement, unless the location already says it ("Remote - United States").
+    j.workplace_type && !(j.location ?? "").toLowerCase().includes(j.workplace_type) && (WORKPLACE_LABELS[j.workplace_type] ?? j.workplace_type),
+    j.employment_type,
     j.seniority && `${j.seniority[0].toUpperCase()}${j.seniority.slice(1)} level`,
+    salary,
+    j.posted_at && `Posted ${formatTimestamp(j.posted_at)}`,
   ].filter(Boolean);
   // Whole sentences in the employer's words, most important first; older data has only the short phrases.
   const experience = j.experience_requirements?.length ? j.experience_requirements : j.experience_required;
   const [showAllExperience, setShowAllExperience] = useState(false);
   const unsaved = j.unsaved_at && j.review_status !== "saved";
   const label = `${j.title} at ${j.company}`;
+  const reviewTag = unsaved ? "Removed from saved" : j.review_status === "new" ? null : REVIEW_LABELS[j.review_status];
 
   return (
-    <article className={`job-card job-${j.filter_result}`} aria-labelledby={`job-${j.id}`}>
+    <article className="job-card" aria-labelledby={`job-${j.id}`}>
       <div className="job-card-head">
         <div className="job-identity">
-          <div className="job-title-row">
-            <h3 id={`job-${j.id}`}>{j.title}</h3>
-            <span className={`badge badge-employment${j.employment_type ? "" : " muted"}`}>{j.employment_type ?? "Employment type not stated"}</span>
-          </div>
-          <div className="job-company">
-            {j.company_id ? <Link to={`/companies?company=${encodeURIComponent(j.company_id)}`}>{j.company}<span className="sr-only"> company profile</span></Link> : j.company}
-            {j.company_info?.watchlist && <span className="badge badge-match">Watched</span>}
-          </div>
+          <h3 id={`job-${j.id}`}>{j.title}</h3>
+          <p className="job-company">
+            <span className="job-employer">{j.company}</span>
+            {j.company_info?.watchlist && <span className="badge badge-review">Watched</span>}
+          </p>
+          {facts.length > 0 && <p className="job-facts small">{facts.join(" · ")}</p>}
         </div>
         <div className="job-badges">
-          <span className={`badge badge-${j.filter_result}`}>{RESULT_LABELS[j.filter_result]}</span>
-          {j.role_eligibility && ROLE_BADGES[j.role_eligibility] && (
-            <span className="badge badge-withdrawn" title={j.role_reasons?.[0]}>{ROLE_BADGES[j.role_eligibility]}</span>
-          )}
-          <span className="badge badge-review">{unsaved ? "Removed from saved" : REVIEW_LABELS[j.review_status]}</span>
+          {j.filter_result === "match" && <span className="badge badge-offer">{RESULT_LABELS.match}</span>}
+          {j.filter_result === "rejected" && <span className="badge badge-review">{RESULT_LABELS.rejected}</span>}
+          {reviewTag && <span className="badge badge-review">{reviewTag}</span>}
         </div>
       </div>
 
-      <p className="job-facts">{facts.join(" · ")}</p>
-      <p className="job-salary">{salary ?? <span className="muted">Salary not stated</span>}</p>
-      <div className="job-experience small">
-        <span className="muted">Experience required:</span>
-        {experience.length ? (
-          <>
-            <ul className="experience-list">
-              {(showAllExperience ? experience : experience.slice(0, EXPERIENCE_SHOWN)).map((x) => <li key={x}>{x}</li>)}
-            </ul>
-            {experience.length > EXPERIENCE_SHOWN && (
-              <button type="button" className="btn btn-small btn-ghost" aria-expanded={showAllExperience}
-                onClick={() => setShowAllExperience(!showAllExperience)}>
-                {showAllExperience ? "Show less" : `Show more (${experience.length - EXPERIENCE_SHOWN})`}
-                <span className="sr-only"> experience requirements for {label}</span>
-              </button>
-            )}
-          </>
-        ) : <span className="muted"> Not specified</span>}
-      </div>
-      <p className="job-dates small">
-        <span>{j.posted_at ? `Posted ${formatTimestamp(j.posted_at)}` : "Posting date not provided"}</span>
-        <span>First discovered {formatTimestamp(j.first_seen_at)}</span>
-        <span>Last seen {formatTimestamp(j.last_seen_at)}</span>
-      </p>
-      <p className="job-reason small">
-        {j.filter_reasons[0]}
-        {j.filter_reasons.length > 1 && <span className="muted"> (+{j.filter_reasons.length - 1} more in details)</span>}
-      </p>
+      {experience.length > 0 && (
+        <div className="job-experience small">
+          <span className="muted">Experience required:</span>
+          <ul className="experience-list">
+            {(showAllExperience ? experience : experience.slice(0, EXPERIENCE_SHOWN)).map((x) => <li key={x}>{x}</li>)}
+          </ul>
+          {experience.length > EXPERIENCE_SHOWN && (
+            <button type="button" className="btn btn-small btn-ghost" aria-expanded={showAllExperience}
+              onClick={() => setShowAllExperience(!showAllExperience)}>
+              {showAllExperience ? "Show less" : `Show more (${experience.length - EXPERIENCE_SHOWN})`}
+              <span className="sr-only"> experience requirements for {label}</span>
+            </button>
+          )}
+        </div>
+      )}
       {j.technologies.length > 0 && (
         <ul className="chips" aria-label="Technologies mentioned">
           {j.technologies.slice(0, 8).map((t) => <li key={t}>{t}</li>)}
           {j.technologies.length > 8 && <li className="muted">+{j.technologies.length - 8}</li>}
         </ul>
       )}
-      <p className="job-meta small muted">
-        Source: {providerLabel(j.provider)}{employerSource ? " (employer job board)" : " (job feed)"}
-        {j.duplicate_of_id && <span className="warn-text"> · Possible duplicate of a posting seen earlier</span>}
-      </p>
 
       <div className="job-actions">
         <div className="actions review-actions">
           {j.review_status === "saved" ? (
-            <Link className="btn btn-small btn-saved" to="/jobs">Saved · View in Saved Jobs</Link>
+            <Link className="btn btn-small btn-saved" to="/jobs">Saved · View in Saved jobs</Link>
           ) : (
             <>
               <button type="button" className="btn btn-small btn-primary" disabled={busy}
@@ -418,7 +469,7 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
                 {unsaved ? "Save again" : "Save"}<span className="sr-only"> {label}</span>
               </button>
               {j.review_status !== "skipped" && (
-                <button type="button" className="btn btn-small btn-pass" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "skipped"))}>
+                <button type="button" className="btn btn-small" disabled={busy} onClick={() => act(j.id, () => data.reviewDiscoveredJob(j.id, "skipped"))}>
                   Ignore<span className="sr-only"> {label}</span>
                 </button>
               )}
@@ -437,7 +488,7 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
         </div>
         <div className="actions link-actions">
           {application && (
-            <ExternalLink className="btn btn-small btn-primary" href={application}>
+            <ExternalLink className="btn btn-small" href={application}>
               Open employer application<span className="sr-only"> for {label}</span>
             </ExternalLink>
           )}
@@ -445,10 +496,7 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
             <ExternalLink className="btn btn-small" href={posting.url}>
               {posting.kind === "employer" ? "Open employer job posting" : `Open posting (via ${providerLabel(posting.via)})`}<span className="sr-only"> for {label}</span>
             </ExternalLink>
-          ) : <span className="btn btn-small btn-disabled" aria-disabled="true">No posting link</span>}
-          {website ? (
-            <ExternalLink className="btn btn-small" href={website}>Company website<span className="sr-only"> for {j.company}</span></ExternalLink>
-          ) : <span className="btn btn-small btn-disabled" aria-disabled="true" title="No verified company website">Website unavailable</span>}
+          ) : !application && <span className="muted small">No posting link</span>}
           <button type="button" className="btn btn-small btn-ghost" aria-expanded={open} aria-controls={`details-${j.id}`} onClick={() => setOpen(!open)}>
             {open ? "Hide details" : "Details"}<span className="sr-only"> for {label}</span>
           </button>
@@ -468,24 +516,19 @@ function JobDetails({ id }: { id: string }) {
   const salary = salaryText(d);
   const posting = safeExternalUrl(d.posting_url);
   const website = safeExternalUrl(d.company_info?.website);
+  const employerSource = ATS_PROVIDERS.includes(d.provider);
   return (
     <div className="job-details" id={`details-${id}`}>
       <section aria-label="Overview">
         <h4>Overview</h4>
         <dl className="facts">
-          <dt>Company</dt><dd>{d.company}{d.company_info && <span className="muted"> · {d.company_info.verification_status === "verified" ? "verified identity" : d.company_info.verification_status === "provider_reported" ? "reported by job feed" : "name only"}</span>}</dd>
+          <dt>Company</dt><dd>{d.company_id ? <Link to={`/companies?company=${encodeURIComponent(d.company_id)}`}>{d.company}<span className="sr-only"> in Manage sources</span></Link> : d.company}{d.company_info && <span className="muted"> · {d.company_info.verification_status === "verified" ? "verified identity" : d.company_info.verification_status === "provider_reported" ? "reported by job feed" : "name only"}</span>}</dd>
           <dt>Company website</dt><dd>{website ? <ExternalLink href={website}>{website}</ExternalLink> : "Not available"}</dd>
           <dt>Employment type</dt><dd>{d.employment_type ?? "Not stated"}</dd>
           <dt>Work arrangement</dt><dd>{d.workplace_type ? WORKPLACE_LABELS[d.workplace_type] ?? d.workplace_type : "Not stated"}</dd>
           <dt>Location</dt><dd>{d.location ?? "Not stated"}</dd>
           <dt>Salary</dt><dd>{salary ?? "Not stated"}</dd>
-          <dt>Originally posted</dt><dd>{d.posted_at ? formatTimestamp(d.posted_at) : "Not provided by the source"}</dd>
-          <dt>First discovered</dt><dd>{formatTimestamp(d.first_seen_at)}</dd>
-          <dt>Last seen</dt><dd>{formatTimestamp(d.last_seen_at)} <span className="muted">(not proof it's still open)</span></dd>
-          <dt>Source</dt><dd>{providerLabel(d.provider)}</dd>
           <dt>Original posting</dt><dd>{posting ? <ExternalLink href={posting}>{posting}</ExternalLink> : "No link"}</dd>
-          <dt>Career role</dt><dd>{d.role_eligibility ? ROLE_TEXT[d.role_eligibility] : "Not classified yet"}{d.role_reasons?.[0] && <span className="muted"> · {d.role_reasons[0]}</span>}</dd>
-          <dt>Preference fit</dt><dd>{RESULT_LABELS[d.filter_result]}<ul className="reasons">{d.filter_reasons.map((x) => <li key={x}>{x}</li>)}</ul></dd>
         </dl>
         <h5>Job description</h5>
         {/* Rendered as plain text: markup from external sources is never interpreted. */}
@@ -505,6 +548,18 @@ function JobDetails({ id }: { id: string }) {
         {r && r.technologies.length > 0 ? <ul className="chips">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul> : <p className="muted">None recognized in the description.</p>}
         <p className="muted small">Read directly from the posting text, without AI. Nothing is inferred.</p>
       </section>
+      <details className="technical">
+        <summary>Classification and source details</summary>
+        <dl className="facts">
+          <dt>Career role</dt><dd>{d.role_eligibility ? ROLE_TEXT[d.role_eligibility] : "Not classified yet"}{d.role_reasons?.[0] && <span className="muted"> · {d.role_reasons[0]}</span>}</dd>
+          <dt>Search preferences</dt><dd>{RESULT_LABELS[d.filter_result]}<ul className="reasons">{d.filter_reasons.map((x) => <li key={x}>{x}</li>)}</ul></dd>
+          <dt>Source</dt><dd>{providerLabel(d.provider)}{employerSource ? " (employer job board)" : " (job feed)"}</dd>
+          <dt>Originally posted</dt><dd>{d.posted_at ? formatTimestamp(d.posted_at) : "Not provided by the source"}</dd>
+          <dt>First discovered</dt><dd>{formatTimestamp(d.first_seen_at)}</dd>
+          <dt>Last seen</dt><dd>{formatTimestamp(d.last_seen_at)} <span className="muted">(not proof it's still open)</span></dd>
+          {d.duplicate_of_id && <><dt>Duplicates</dt><dd>Possible duplicate of a posting seen earlier</dd></>}
+        </dl>
+      </details>
     </div>
   );
 }

@@ -4,7 +4,9 @@ import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
 import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, Loading, PostingLink, StatusBadge, saveBlob, statusLabel } from "../components/ui";
-import { addDays, formatDate, today } from "../dates";
+import { addDays, formatDate, formatTimestamp, today } from "../dates";
+import { DeleteDraft } from "./DeleteDraft";
+import { MarkApplied } from "./MarkApplied";
 import { STATUSES, type Application, type ApplicationFilters, type ApplicationStatus, type ResumePreparation } from "../types";
 import { isWorking, startPreparation, stateLabel } from "./resumePreparation";
 
@@ -29,6 +31,8 @@ export function ApplicationsPage() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [showCreate, setShowCreate] = useState(recordJobId !== null);
+  const view = params.get("view") === "submitted" || recordJobId ? "submitted" : "preparing";
+  const setView = (v: "preparing" | "submitted") => setParams(v === "preparing" ? {} : { view: v }, { replace: true });
 
   // Fetch one extra row to know whether a next page exists (the API has no total count).
   const { data: rows, error, loading, reload } = useAsync(
@@ -53,8 +57,7 @@ export function ApplicationsPage() {
     setPrepError(null);
     try {
       for (const id of ids) {
-        const p = await startPreparation(data, generation.data, id);
-        if (!p) return;
+        const p = await startPreparation(data, id);
         setPreps((all) => ({ ...all, [id]: p }));
       }
     } catch (e) {
@@ -85,7 +88,7 @@ export function ApplicationsPage() {
 
   function closeCreate() {
     setShowCreate(false);
-    if (recordJobId) setParams({}, { replace: true });
+    if (recordJobId) setParams({ view: "submitted" }, { replace: true });
   }
 
   async function exportXlsx() {
@@ -106,7 +109,7 @@ export function ApplicationsPage() {
       <div className="page-head">
         <div>
           <h1>Applications</h1>
-          <p className="page-sub">Applications you've confirmed as submitted.</p>
+          <p className="page-sub">Applications you're preparing, and the ones you've submitted.</p>
         </div>
         <div className="actions">
           <button type="button" className="btn" onClick={exportXlsx} disabled={exporting}>
@@ -129,40 +132,67 @@ export function ApplicationsPage() {
         />
       )}
 
-      {drafts.error ? <ErrorBox message={`Couldn't load drafts: ${drafts.error}`} onRetry={drafts.reload} /> :
-        drafts.data && drafts.data.length > 0 && (
-          <section className="card" aria-labelledby="preparing-h">
-            <div className="card-head">
-              <h2 id="preparing-h">Preparing</h2>
+      <nav className="tabs" aria-label="Application views">
+        {(["preparing", "submitted"] as const).map((v) => (
+          <Link key={v} className={view === v ? "tab tab-active" : "tab"} aria-current={view === v ? "page" : undefined}
+            to={v === "preparing" ? "/applications" : "/applications?view=submitted"} replace onClick={(e) => { e.preventDefault(); setView(v); }}>
+            {v === "preparing" ? "Preparing" : "Submitted"}
+            {v === "preparing" && drafts.data && <span className="tab-count"> ({drafts.data.length})</span>}
+          </Link>
+        ))}
+      </nav>
+
+      {view === "preparing" && (drafts.error ? <ErrorBox message={`Couldn't load applications in preparation: ${drafts.error}`} onRetry={drafts.reload} /> :
+        !drafts.data ? <Loading what="applications in preparation" /> : drafts.data.length === 0 ? (
+          <Empty action={<Link className="btn btn-small btn-primary" to="/jobs">Go to Saved jobs</Link>}>
+            Nothing in preparation. Start with <strong>Prepare application</strong> on a saved job.
+          </Empty>
+        ) : (
+          <section aria-label="Preparing">
+            <div className="section-tools">
+              <p className="muted small">Not submitted yet: these don't count as applications until you mark them as applied.</p>
               {canPrepare && notPrepared.length > 1 && (
                 <button type="button" className="btn btn-small" onClick={() => void prepare(notPrepared)}>
                   Prepare all résumés ({notPrepared.length})
                 </button>
               )}
             </div>
-            <p className="muted small">
-              Applications you've started preparing. They aren't submitted and aren't counted below. Résumés are prepared
-              in the background: keep working while the AI writes them.
-            </p>
             {prepError && <p className="error small" role="alert">{prepError}</p>}
-            <ul className="list">
-              {drafts.data.map((d) => (
-                <li key={d.id}>
-                  <span className="list-main"><strong>{d.job.company}</strong><span className="muted">{d.job.title}</span></span>
-                  <span className="list-meta">
-                    <StatusBadge status={d.status} />
-                    <PrepAction id={d.id} prep={preps[d.id]} canPrepare={canPrepare} label={`${d.job.title} at ${d.job.company}`}
-                      onPrepare={() => void prepare([d.id])} />
-                    <Link className="btn btn-small" to={`/applications/drafts/${d.id}`}>
-                      Continue application<span className="sr-only"> for {d.job.title} at {d.job.company}</span>
-                    </Link>
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th scope="col">Company</th><th scope="col">Title</th><th scope="col">Résumé</th><th scope="col">Started</th><th scope="col">Next step</th></tr>
+                </thead>
+                <tbody>
+                  {drafts.data.map((d) => {
+                    const label = `${d.job.title} at ${d.job.company}`;
+                    return (
+                      <tr key={d.id}>
+                        <td data-label="Company"><strong>{d.job.company}</strong></td>
+                        <td data-label="Title">{d.job.title}</td>
+                        <td data-label="Résumé">
+                          <PrepAction id={d.id} prep={preps[d.id]} canPrepare={canPrepare} label={label} onPrepare={() => void prepare([d.id])} />
+                        </td>
+                        <td data-label="Started">{d.preparation_started_at ? formatTimestamp(d.preparation_started_at) : "—"}</td>
+                        <td data-label="Next step">
+                          <span className="actions">
+                            <Link className="btn btn-small btn-primary" to={`/applications/drafts/${d.id}`}>
+                              Continue<span className="sr-only"> application for {label}</span>
+                            </Link>
+                            <MarkApplied jobId={d.job_id} title={label} onDone={() => { drafts.reload(); reload(); }} />
+                            <DeleteDraft applicationId={d.id} title={label} onDeleted={() => drafts.reload()} />
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </section>
-        )}
+        ))}
 
+      {view === "submitted" && <>
       <form className="toolbar" onSubmit={applyFilters} aria-label="Filter applications">
         <label>
           Status
@@ -218,6 +248,7 @@ export function ApplicationsPage() {
         <span>Page {page + 1}</span>
         <button type="button" className="btn btn-small" disabled={!hasNext || loading} onClick={() => setPage(page + 1)}>Next</button>
       </nav>
+      </>}
     </>
   );
 }
@@ -246,7 +277,10 @@ function ApplicationRow({ app, onChanged }: { app: Application; onChanged: () =>
       <td data-label="Follow-up">{formatDate(app.follow_up_date)}</td>
       <td data-label="Notes" className="notes">{app.notes ?? "—"}</td>
       <td className="row-actions">
-        <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit<span className="sr-only"> {label}</span></button>
+        <span className="actions">
+          <Link className="btn btn-small" to={`/applications/drafts/${app.id}`}>Open workspace<span className="sr-only"> for {label}</span></Link>
+          <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit<span className="sr-only"> {label}</span></button>
+        </span>
       </td>
     </tr>
   );
@@ -386,20 +420,14 @@ function PrepAction({ id, prep, canPrepare, label, onPrepare }: {
   const workspace = `/applications/drafts/${id}#workspace`;
   const sr = <span className="sr-only"> for {label}</span>;
   if (status === "not_started") {
-    return canPrepare ? <button type="button" className="btn btn-small btn-primary" onClick={onPrepare}>Prepare résumé{sr}</button> : null;
+    return canPrepare ? <button type="button" className="btn btn-small" onClick={onPrepare}>Prepare résumé{sr}</button>
+      : <span className="muted small">Not started</span>;
   }
   if (status === "failed") {
     return (
       <span className="prep-status prep-failed">
         Generation failed{" "}{canPrepare && <button type="button" className="btn btn-small" onClick={onPrepare}>Retry{sr}</button>}
       </span>
-    );
-  }
-  if (status === "needs_attention") {
-    return (
-      <Link className="btn btn-small prep-status prep-needs_attention" to={workspace}>
-        <span aria-hidden="true">! </span>Consulting: answer the questions{sr}
-      </Link>
     );
   }
   if (status === "ready_to_generate" || status === "ready") {

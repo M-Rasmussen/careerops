@@ -8,10 +8,21 @@ A checklist item (written by the career assistant from the applicant's words) is
   as "include" or "mention" don't count) and every technology it names appear in `where`; some of them (30-60%) is
   "partial" (check it: the wording differs, or part of it isn't supported by the evidence);
 - replace: both;
-- edit (rewording, tone, polish): can't be checked mechanically ("unverified"), except the technologies it names
-  ("incorporate Selenium and TestNG into the project"): all present is "applied".
-Each item gets status applied / partial / not_applied / unverified. `kept` measures how much unrelated content survived: the
-bullets of sections no request targets that are unchanged."""
+- edit (rewording, tone, polish, depth, consolidation, positioning, accomplishment quality): always "unverified". New
+  words or technologies in the section don't show that a qualitative change was made ("strengthen the backend
+  architecture description" isn't done because FastAPI now appears). An explicit addition is an "add" item;
+- heading (an employer's name, job title, dates, location or employment type, e.g. "show Example Staffing as contract work"):
+  those come from My Profile's structured fields, never from the writer. "applied" when the heading as the draft's
+  renderer draws it (`headings`, by job ref) shows the requested words (and no longer the `old` ones): a presentation
+  the template provides from the confirmed record (resume-render-v4 shows "(Contract)"); otherwise "unsupported" (a
+  factual change to the record, or one the template can't show). A short employment-type label ("contract",
+  "full-time") added to a job is read as a heading change too.
+Evidence comes from the part the request names. The Technical skills list never proves a change elsewhere: with no
+named part, the rest of the résumé is searched, and a change found only in the skills list is "unverified".
+An item marked `optional` (or worded "if space permits", "if possible"...) is a suggestion: when it isn't made it is
+reported as optional, never corrected or kept pending.
+Each item gets status applied / partial / not_applied / unverified / unsupported (+ `optional`). `kept` measures how
+much unrelated content survived: the bullets of sections no request targets that are unchanged."""
 
 import re
 from typing import Annotated, Any, Literal
@@ -22,12 +33,17 @@ from app.agent import resume_draft as v4
 from app.agent.resume_draft_v5 import GeneratedResumeV5
 from app.agent.resume_facts import technologies_in
 
-Action = Literal["add", "remove", "replace", "edit"]
+Action = Literal["add", "remove", "replace", "edit", "heading"]
 GENERIC = {"experience", "project", "projects", "section", "bullet", "bullets", "client", "job", "role", "work", "resume",
            "the", "work", "framework", "part", "line", "entry", "position", "company"}
 # Words that describe the request rather than résumé content ("include my experience writing test plans").
 INSTRUCTION = {"include", "including", "mention", "name", "add", "emphasize", "highlight", "directly", "incorporate",
                "accomplishment", "accomplishments", "bullet", "bullets", "experience", "resume", "section", "show"}
+# A short label naming an employment type (a heading field), not résumé content.
+EMPLOYMENT_TYPE = re.compile(r"\b(contract(or)?|contract[- ]to[- ]hire|freelance|full[- ]time|part[- ]time|temporary|"
+                             r"employment type)\b", re.IGNORECASE)
+CONDITIONAL = re.compile(r"\b(if (space|room) (permits|allows)|space permitting|if (it fits|there'?s room|possible|"
+                         r"relevant|you can)|optional(ly)?)\b", re.IGNORECASE)
 _SUFFIXES = ("ations", "ation", "ings", "ing", "ers", "er", "ed", "es", "s")
 
 
@@ -48,6 +64,7 @@ class ChecklistItem(BaseModel):
     where: Annotated[str, StringConstraints(max_length=200)]  # the job, client, project, "summary", "skills" or ""
     old: Annotated[str, StringConstraints(max_length=500)]  # what to remove/replace ("" for add/edit)
     new: Annotated[str, StringConstraints(max_length=1_000)]  # what to add / the replacement ("" for remove)
+    optional: bool = False  # a suggestion ("if space permits"), not a requirement; older items have none
 
 
 class Scope(BaseModel):
@@ -73,12 +90,31 @@ def scopes(resume: GeneratedResumeV5) -> list[Scope]:
     for s in resume.projects:
         out.append(Scope(name=s.name, text="\n".join(b.text for b in s.bullets), bullets=[b.text for b in s.bullets]))
     out.append(Scope(name="summary", text=" ".join(x.text for x in resume.summary)))
-    out.append(Scope(name="skills technical skills", text=", ".join(resume.skills)))
+    out.append(Scope(name=SKILLS, text=", ".join(resume.skills)))
     return out
+
+
+SKILLS = "skills technical skills"
 
 
 def everything(resume: GeneratedResumeV5) -> str:
     return "\n".join(s.text for s in scopes(resume))
+
+
+def body(resume: GeneratedResumeV5) -> str:
+    """Everything but the Technical skills list (a skill listed there doesn't show a change anywhere else)."""
+    return "\n".join(s.text for s in scopes(resume) if s.name != SKILLS)
+
+
+def unsupported(item: ChecklistItem) -> bool:
+    """A change to an employment heading, which the Career Assistant can't make (see the module docstring)."""
+    label = item.new if item.action != "remove" else item.old
+    return item.action == "heading" or (
+        item.action != "remove" and len(label.split()) <= 5 and EMPLOYMENT_TYPE.search(label) is not None)
+
+
+def optional(item: ChecklistItem) -> bool:
+    return item.optional or CONDITIONAL.search(f"{item.new} {item.old}") is not None
 
 
 def find_scope(resume: GeneratedResumeV5, where: str) -> Scope | None:
@@ -112,25 +148,53 @@ def _added(new: str, text: str) -> str:
     return "applied" if share >= 0.6 else "partial" if share >= 0.3 else "not_applied"
 
 
-def verify(resume: GeneratedResumeV5, items: list[ChecklistItem]) -> list[dict[str, Any]]:
+# Words that describe a heading request rather than what the heading should say ("show it as contract work").
+_HEADING_WORDS = {"work", "role", "position", "job", "employment", "type", "show", "label", "mark", "designation",
+                  "heading", "title", "list", "listed"}
+
+
+def _heading_job(resume: GeneratedResumeV5, where: str) -> Any:
+    wanted = _words(where) - GENERIC
+    return next((s for s in resume.experience if wanted & _words(s.name)), None)
+
+
+def _heading_shown(item: ChecklistItem, resume: GeneratedResumeV5, headings: dict[str, str]) -> bool:
+    """Whether the rendered heading of the job `where` names says what the request asks (and not the `old` text)."""
+    job = _heading_job(resume, item.where)
+    shown = headings.get(job.ref) if job is not None else None
+    if not shown:
+        return False
+    wanted = {stem(w) for w in _words(item.new) - _HEADING_WORDS}
+    return bool(wanted) and wanted <= {stem(w) for w in _words(shown)} and not (item.old.strip() and _present(item.old, shown))
+
+
+def verify(resume: GeneratedResumeV5, items: list[ChecklistItem],
+           headings: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """`headings`: each job's heading as its renderer draws it (by ref), to check heading requests against."""
     out = []
     for item in items:
         scope = find_scope(resume, item.where)
-        text = scope.text if scope else everything(resume)
+        text = scope.text if scope else body(resume)
+        whole = scope.text if scope else everything(resume)  # what must be gone for a removal: the skills list too
         status: str
-        if item.action == "edit":
-            techs = technologies_in(item.new)
-            status = "applied" if techs and techs <= technologies_in(text) else "unverified"
+        if unsupported(item):
+            status = "applied" if headings and _heading_shown(item, resume, headings) else "unsupported"
+        elif item.action == "edit":  # qualitative: nothing deterministic establishes it
+            status = "unverified"
         elif (item.action == "remove" and not item.old.strip()) or (item.action == "add" and not item.new.strip()):
             status = "unverified"
         elif item.action == "remove":
-            status = "not_applied" if _present(item.old, text) else "applied"
+            status = "not_applied" if _present(item.old, whole) else "applied"
         elif item.action == "add":
             status = _added(item.new, text)
         else:  # replace
-            gone = not item.old.strip() or not _present(item.old, text)
+            gone = not item.old.strip() or not _present(item.old, whole)
             status = "not_applied" if not gone else "applied" if not item.new.strip() else _added(item.new, text)
-        out.append({**item.model_dump(), "status": status, "scope": scope.name if scope else None})
+        if scope is None and status in ("partial", "not_applied") and item.action in ("add", "replace") \
+                and _added(item.new, everything(resume)) == "applied":
+            status = "unverified"  # found only in the Technical skills list
+        out.append({**item.model_dump(), "optional": optional(item), "status": status,
+                    "scope": scope.name if scope else None})
     return out
 
 

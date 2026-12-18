@@ -125,7 +125,7 @@ describe("resume import", () => {
     // Back on My profile with the saved values (the contact form shows the imported phone).
     expect(screen.queryByRole("heading", { name: "Confirm import" })).not.toBeInTheDocument();
     expect(within(screen.getByRole("form", { name: "Contact information" })).getByLabelText("Phone number")).toHaveValue("+1 555 010 0124");
-    expect(within(screen.getByRole("region", { name: "Employment history" })).getByText("Volunteer Web Developer")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Professional experience" })).getByText("Volunteer Web Developer")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Professional links" })).getByText("https://linkedin.com/in/jordan-sample-demo")).toBeInTheDocument();
   });
 

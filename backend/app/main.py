@@ -24,7 +24,7 @@ resume_worker = ResumeWorker(SessionLocal, os.environ.get("RESUME_WORKER_ENABLED
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     worker.start()  # no-op when DISCOVERY_WORKER_ENABLED=false (tests)
     resume_worker.start()
-    match_worker.start()  # processes queued assessments only; enqueues nothing (MATCHING_WORKER_ENABLED=false in tests)
+    match_worker.start()  # legacy AI matching: a no-op unless MATCHING_WORKER_ENABLED=true; never enqueues
     yield
     resume_worker.stop()
     match_worker.stop()
@@ -106,6 +106,7 @@ app.include_router(applicant_info.router)
 app.include_router(application_documents.router)
 app.include_router(document_drafts.router)
 app.include_router(conversations.router)
+app.include_router(conversations.pending_router)
 app.include_router(resume_preparation.router)
 app.include_router(resume_import.router)
 app.include_router(documents.router)

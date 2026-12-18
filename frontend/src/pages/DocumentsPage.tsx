@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import { Fragment, useRef, useState, type FormEvent } from "react";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
@@ -52,6 +53,23 @@ export function DocumentsPage() {
         </button>
       </div>
 
+      {docs && docs.length > 0 && (
+        <p className="master-summary">
+          {(["resume", "cover_letter"] as const).map((k) => {
+            const m = docs.find((x) => x.kind === k && x.is_master);
+            return (
+              <span key={k}>
+                <span className="muted">Master {KIND_LABELS[k].toLowerCase()}:</span>{" "}
+                {m ? <strong>{m.title}</strong> : <span className="muted">none chosen (Manage → Make master)</span>}
+              </span>
+            );
+          })}
+        </p>
+      )}
+      <p className="muted small">
+        Résumés written for an application stay with that application: open it from <Link to="/applications">Applications</Link>.
+        The master résumé is the starting point the résumé assistant tailors.
+      </p>
       {showForm && <UploadForm onUploaded={(title) => { setShowForm(false); setDeleted(null); setUploaded(title); reload(); }} />}
       {uploaded && <p className="notice" role="status">Uploaded “{uploaded}”.</p>}
       {deleted && <p className="notice" role="status">Deleted “{deleted}”.</p>}
@@ -93,7 +111,7 @@ function DocumentRow({ doc, open, onToggle, onDownload }: {
 }) {
   const v = doc.latest_version;
   return (
-    <tr>
+    <tr className={doc.is_master ? "row-master" : undefined}>
       <td data-label="Title"><strong>{doc.title}</strong>{doc.is_master && <> <span className="badge badge-master">Master</span></>}</td>
       <td data-label="Kind">{KIND_LABELS[doc.kind]}</td>
       <td data-label="Latest">Version {v.version_no}</td>

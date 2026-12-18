@@ -108,6 +108,46 @@ def list_statements(history: bool = False, session: Session = Depends(get_db)) -
     return profile_statements.list_statements(session, history)
 
 
+class StatementCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+def _statement_change(session: Session, change: Any) -> list[dict[str, Any]]:
+    """Runs one change under the profile lock, commits, and returns every statement with its history (so the page shows
+    the result and the provenance). 404 unknown statement; 409 it isn't in a state that allows that change."""
+    try:
+        change()
+        session.commit()
+    except profile_statements.StatementError as exc:
+        session.rollback()
+        code = status.HTTP_404_NOT_FOUND if "not found" in str(exc) else status.HTTP_409_CONFLICT
+        raise HTTPException(status_code=code, detail=str(exc)) from None
+    return profile_statements.list_statements(session, history=True)
+
+
+@router.post("/statements/{statement_id}/correct", name="correct_statement")
+def correct_statement(statement_id: uuid.UUID, payload: StatementCorrection,
+                      session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """A correction in My Profile: a new active statement in the old one's place; the old one is kept as superseded
+    (its provenance and the correction chain stay; Restore undoes it)."""
+    return _statement_change(session, lambda: profile_statements.supersede(
+        session, statement_id, payload.text, source="profile", source_detail={"via": "my_profile"}))
+
+
+@router.post("/statements/{statement_id}/retract", name="retract_statement")
+def retract_statement(statement_id: uuid.UUID, session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Takes a statement out of My Profile without deleting it (kept as retracted; Restore brings it back)."""
+    return _statement_change(session, lambda: profile_statements.retract(session, statement_id))
+
+
+@router.post("/statements/{statement_id}/restore", name="restore_statement")
+def restore_statement(statement_id: uuid.UUID, session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Undo: a retracted statement becomes active again; a superseded one replaces its correction."""
+    return _statement_change(session, lambda: profile_statements.restore(session, statement_id))
+
+
 # --- Requirements to Verify: detailed experience in the applicant's own words (2D.7A; long-form since 2D.8A) ---
 
 

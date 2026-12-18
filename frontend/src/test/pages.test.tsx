@@ -3,42 +3,52 @@ import userEvent from "@testing-library/user-event";
 import { renderAt, spiedAdapter } from "./render";
 import { today } from "../dates";
 
-const statusCount = (label: string) =>
-  within(screen.getByRole("region", { name: "By status" })).getByText(label).closest("li")!.querySelector(".meter-value")!.textContent;
-const statValue = (label: string) => screen.getByText(label, { selector: ".stat-label" }).closest(".stat")!.querySelector(".stat-value")!.textContent;
+const strip = () => screen.getByRole("list", { name: "Totals" });
+const nextSteps = () => screen.getByRole("region", { name: "Next steps" });
 
 describe("Dashboard", () => {
-  it("shows totals, status breakdown, follow-ups, and recent applications from adapter data", async () => {
+  it("lists what to do next, each linked to its workflow, with follow-ups and compact totals", async () => {
     renderAt("/", spiedAdapter());
-    await screen.findByText("Saved jobs", { selector: ".stat-label" });
-    expect(statValue("Saved jobs")).toBe("10");
-    expect(statValue("Applications submitted")).toBe("7");
-    expect(screen.getByText(/3 not yet applied/)).toBeInTheDocument();
-    expect(screen.getByText("5 active · 2 closed")).toBeInTheDocument();
-    expect(statusCount("Interviewing")).toBe("2");
-    expect(statusCount("Offer")).toBe("1");
-    expect(statusCount("Withdrawn")).toBe("1");
+    await waitFor(() => expect(strip()).toHaveTextContent("10 saved jobs"));
+    expect(strip()).toHaveTextContent("1 preparing");
+    expect(strip()).toHaveTextContent("7 submitted (5 active)"); // drafts are never counted as submitted
+    const steps = nextSteps();
+    expect(within(steps).getByText(/saved jobs not started/).closest("li")).toHaveTextContent("2 saved jobs not started");
+    expect(within(steps).getByRole("link", { name: "Prepare an application" })).toHaveAttribute("href", "/jobs");
+    expect(within(steps).getByRole("link", { name: "Review new jobs" })).toHaveAttribute("href", "/discovery");
+    expect(within(steps).getByText(/new jobs? matching your preferences/)).toBeInTheDocument();
+    expect(within(steps).getByRole("link", { name: /1 application in preparation/ })).toHaveAttribute("href", "/applications");
     const upcoming = screen.getByRole("region", { name: "Upcoming follow-ups" });
     // Soonest follow-up first (offer at +1 day).
     expect(within(upcoming).getAllByRole("listitem")[0]).toHaveTextContent("Tidewater Robotics");
-    const recent = screen.getByRole("region", { name: "Recent applications" });
-    expect(within(recent).getAllByRole("listitem")).toHaveLength(5);
   });
 
-  it("shows empty states with zero counts when there is no data", async () => {
+  it("keeps overdue follow-ups visible at the top", async () => {
+    const base = spiedAdapter();
+    const yesterday = new Date(Date.now() - 86_400_000).toLocaleDateString("en-CA");
+    renderAt("/", spiedAdapter({
+      listApplications: async (f, l, o) => {
+        const rows = await base.listApplications(f, l, o);
+        return f.status === "preparing" ? rows : rows.map((a, i) => (i === 0 ? { ...a, status: "applied", follow_up_date: yesterday } : a));
+      },
+    }));
+    const item = (await screen.findByText(/follow-up overdue/)).closest("li")!;
+    expect(item).toHaveTextContent(/1 day overdue/);
+    expect(within(nextSteps()).getAllByRole("listitem")[0]).toBe(item);
+  });
+
+  it("shows zero counts and the next step when there is no data", async () => {
     renderAt("/", spiedAdapter({ listJobs: async () => [], listApplications: async () => [] }));
     expect(await screen.findByText("No upcoming follow-ups.")).toBeInTheDocument();
-    expect(statValue("Saved jobs")).toBe("0");
-    expect(statValue("Applications submitted")).toBe("0");
-    expect(statusCount("Applied")).toBe("0");
-    // Empty state offers the next step instead of a dead end.
-    expect(screen.getByRole("link", { name: "Add your first job" })).toHaveAttribute("href", "/jobs?add=1");
+    expect(strip()).toHaveTextContent("0 saved jobs");
+    expect(strip()).toHaveTextContent("0 submitted");
+    expect(within(nextSteps()).queryByText(/saved jobs? not started/)).not.toBeInTheDocument();
   });
 
   it("Add job action opens the job form on the Saved jobs page", async () => {
     renderAt("/", spiedAdapter());
-    expect(await screen.findByRole("link", { name: "View applications" })).toHaveAttribute("href", "/applications");
-    await userEvent.click(screen.getByRole("link", { name: "Add job" }));
+    expect(await within(screen.getByRole("main")).findByRole("link", { name: "Discover jobs" })).toHaveAttribute("href", "/discovery");
+    await userEvent.click(within(screen.getByRole("main")).getByRole("link", { name: "Add job" }));
     expect(await screen.findByRole("form", { name: "Add a job opportunity" })).toBeInTheDocument();
   });
 
@@ -51,7 +61,7 @@ describe("Dashboard", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Cannot reach the CareerOps API.");
     fail = false;
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(statValue("Saved jobs")).toBe("10"));
+    await waitFor(() => expect(strip()).toHaveTextContent("10 saved jobs"));
   });
 });
 
@@ -69,7 +79,9 @@ describe("Saved jobs", () => {
       posting_url: "https://example.com/acme", description: null, notes: null,
     });
     const row = (await screen.findByText("Acme Test Corp")).closest("tr")!;
-    expect(within(row).getByRole("link", { name: /record application/i })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: /^Prepare application/ })).toHaveClass("btn-primary");
+    expect(within(row).getByRole("button", { name: /^Mark as applied/ })).toBeInTheDocument();
+    expect(within(row).queryByRole("link", { name: /record application/i })).not.toBeInTheDocument();
     expect(within(row).queryByText("Applied")).not.toBeInTheDocument();
   });
 
@@ -88,29 +100,36 @@ describe("Saved jobs", () => {
 
   it("empty filter results offer a way to clear the filters", async () => {
     renderAt("/jobs", spiedAdapter());
-    await screen.findByText("Lumen Harbor Labs");
+    await screen.findByText("Kestrel Data Co.");
     await userEvent.type(screen.getByRole("searchbox"), "no such company");
-    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await userEvent.click(screen.getByRole("button", { name: "Show all saved jobs" }));
     expect(screen.getByRole("searchbox")).toHaveValue("");
     expect(screen.getByText("Lumen Harbor Labs")).toBeInTheDocument();
   });
 
-  it("filters by search text and applied state", async () => {
+  it("shows jobs not started by default, and filters by search text and application state", async () => {
     renderAt("/jobs", spiedAdapter());
-    await screen.findByText("Lumen Harbor Labs");
+    await screen.findByText("Kestrel Data Co.");
+    expect(screen.getAllByRole("row")).toHaveLength(3); // header + 2 jobs without a draft or an application
+    expect(screen.queryByText("Lumen Harbor Labs")).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "all");
+    expect(window.location.search).toBe("?show=all");
     await userEvent.type(screen.getByRole("searchbox"), "kestrel");
     expect(screen.getAllByRole("row")).toHaveLength(2); // header + 1
     await userEvent.clear(screen.getByRole("searchbox"));
-    await userEvent.selectOptions(screen.getByLabelText("Show"), "open");
-    expect(screen.getAllByRole("row")).toHaveLength(4); // header + 3 jobs without applications
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "preparing");
+    expect(screen.getAllByRole("row")).toHaveLength(2); // header + the draft
   });
 });
 
 describe("Applications", () => {
   it("requires explicit submission confirmation before recording an application", async () => {
     const adapter = spiedAdapter();
-    renderAt("/jobs", adapter);
-    await userEvent.click(await screen.findByRole("link", { name: /record application for API Engineer at Pinecrest Fintech/i }));
+    const job = (await adapter.listJobs(50, 0)).find((j) => j.company === "Pinecrest Fintech")!;
+    renderAt("/applications?view=submitted", adapter);
+    await userEvent.click(await screen.findByRole("button", { name: "Record application" }));
+    expect(window.location.search).not.toContain("record"); // the form, then a choice of saved job
+    await userEvent.selectOptions(await screen.findByLabelText("Saved job *"), job.id);
     const form = await screen.findByRole("form", { name: "Record a submitted application" });
     await waitFor(() => expect(within(form).getByLabelText("Saved job *")).toHaveDisplayValue("Pinecrest Fintech — API Engineer"));
     const submit = within(form).getByRole("button", { name: "Record application" });
@@ -145,7 +164,7 @@ describe("Applications", () => {
 
   it("rejects a follow-up date before the application date", async () => {
     const adapter = spiedAdapter();
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Backend Engineer/ }));
     const date = screen.getByLabelText("Follow-up date");
     await userEvent.clear(date);
@@ -157,7 +176,7 @@ describe("Applications", () => {
 
   it("updates an application's status", async () => {
     const adapter = spiedAdapter();
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     await userEvent.click(await screen.findByRole("button", { name: /Edit Data Engineer at Cedarline Health/ }));
     const edit = screen.getByRole("form", { name: /Edit application/ });
     await userEvent.selectOptions(within(edit).getByLabelText("Status"), "interviewing");
@@ -169,7 +188,7 @@ describe("Applications", () => {
 
   it("filters by status, company, and date and paginates", async () => {
     const adapter = spiedAdapter();
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     await screen.findByText("Lumen Harbor Labs");
     const filters = screen.getByRole("form", { name: "Filter applications" });
     await userEvent.selectOptions(within(filters).getByLabelText("Status"), "interviewing");
@@ -186,7 +205,7 @@ describe("Applications", () => {
 
   it("offers no Delete action for submitted applications (they are a record; the API refuses)", async () => {
     const adapter = spiedAdapter();
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     expect(await screen.findByRole("button", { name: /Edit Data Engineer at Cedarline Health/ })).toBeInTheDocument();
     expect(screen.getAllByRole("row").length).toBeGreaterThan(1);
     expect(screen.queryByRole("button", { name: /Delete/ })).not.toBeInTheDocument();
@@ -209,7 +228,7 @@ describe("Applications", () => {
         job_id: job.id, submission_confirmed: true, status: "applied", applied_date: today(), follow_up_date: null, notes: null,
       });
     }
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     await screen.findByText("Filler 0");
     await userEvent.selectOptions(screen.getByLabelText("Status"), "applied");
     await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
@@ -224,7 +243,7 @@ describe("Applications", () => {
 
   it("stays on page 1 when an edit removes its last row from the filter", async () => {
     const adapter = spiedAdapter();
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     await screen.findByText("Lumen Harbor Labs");
     await userEvent.selectOptions(screen.getByLabelText("Status"), "offer");
     await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
@@ -240,7 +259,7 @@ describe("Applications", () => {
     const createUrl = vi.fn(() => "blob:test");
     Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() });
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    renderAt("/applications", adapter);
+    renderAt("/applications?view=submitted", adapter);
     await screen.findByText("Lumen Harbor Labs");
     await userEvent.selectOptions(screen.getByLabelText("Status"), "offer");
     await userEvent.click(screen.getByRole("button", { name: "Apply filters" }));
@@ -252,7 +271,7 @@ describe("Applications", () => {
   });
 
   it("shows export errors", async () => {
-    renderAt("/applications", spiedAdapter({ exportApplications: () => Promise.reject(new Error("Request failed (HTTP 500)")) }));
+    renderAt("/applications?view=submitted", spiedAdapter({ exportApplications: () => Promise.reject(new Error("Request failed (HTTP 500)")) }));
     await userEvent.click(await screen.findByRole("button", { name: "Download Excel" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Export failed: Request failed (HTTP 500)");
   });

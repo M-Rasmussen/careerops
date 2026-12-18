@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "../api/errors";
 import { addSkill, availableProjects, grouped, moveBullet, moveSkill, replaceSummary, restoreRecord, unusedFacts } from "../pages/ResumeDraftV5";
@@ -97,11 +97,11 @@ function adapterWith(draft: DocumentDraft, over: Partial<DataAdapter> = {}) {
 
 async function open(adapter: DataAdapter) {
   const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
-  renderAt(`/applications/drafts/${app.id}`, adapter);
+  renderAt(`/applications/drafts/${app.id}?tab=edit`, adapter);
   return screen.findByRole("region", { name: "Professional experience" });
 }
 
-const draftArea = () => within(screen.getByRole("region", { name: "Resume draft (AI)" }));
+const draftArea = () => within(screen.getByRole("region", { name: "Edit résumé" }));
 const saved = (adapter: DataAdapter) => vi.mocked(adapter.updateDocumentDraft).mock.calls.at(-1)![3] as ResumeDraftV5Content;
 const save = () => userEvent.click(draftArea().getByRole("button", { name: "Save changes" }));
 
@@ -132,7 +132,7 @@ describe("v5 structure", () => {
 
   it("keeps a submitted (read-only) draft without editing tools", async () => {
     await open(adapterWith(makeDraft({ editable: false })));
-    expect(draftArea().queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+    expect(draftArea().queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
     expect(draftArea().queryByRole("button", { name: /Add skill/ })).not.toBeInTheDocument();
     expect(draftArea().queryByRole("textbox")).not.toBeInTheDocument();
   });
@@ -155,9 +155,9 @@ describe("résumé versions are shown by their structure, not a client-side vers
     const broken = makeDraft({ layout: "text", content: { summary: [] } as unknown as ResumeDraftV5Content });
     const adapter = adapterWith(broken);
     const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
-    renderAt(`/applications/drafts/${app.id}`, adapter);
+    renderAt(`/applications/drafts/${app.id}?tab=edit`, adapter);
     expect(await screen.findByText(/This résumé draft couldn't be displayed/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Employer application" })).toBeInTheDocument(); // the rest of the page stays
+    expect(screen.getByRole("group", { name: "Application actions" })).toBeInTheDocument(); // the rest of the page stays
     spy.mockRestore();
   });
 });
@@ -226,7 +226,7 @@ describe("v5 editing through the screen", () => {
     await open(adapter);
     const consulting = draftArea().getByRole("article", { name: "Fictional Consulting Group" });
     const tools = within(consulting).getByRole("group", { name: "Bullet 3 of Fictional Consulting Group" });
-    await userEvent.click(within(tools).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(tools).getByRole("button", { name: /^Remove bullet:/ }));
     await userEvent.click(within(consulting).getByText("Removed bullets (2)"));
     const removedList = within(consulting).getByText("Removed bullets (2)").closest("details")!;
     const removed = within(removedList).getByText(/Migrated 40 batch reports/).closest("li")!;
@@ -250,7 +250,7 @@ describe("v5 editing through the screen", () => {
     const adapter = adapterWith(makeDraft());
     await open(adapter);
     const labs = draftArea().getByRole("article", { name: "Example Labs" });
-    expect(within(labs).getByRole("button", { name: "Remove" })).toBeDisabled();
+    expect(within(labs).getByRole("button", { name: /^Remove bullet:/ })).toBeDisabled();
     await userEvent.click(draftArea().getByRole("button", { name: "Remove project" }));
     const available = draftArea().getByRole("group", { name: "Available projects" });
     const recipe = within(available).getByText("Recipe Scaler").closest("li")!;
@@ -302,18 +302,15 @@ describe("v5 editing through the screen", () => {
     expect(draftArea().getByText("Unsaved changes")).toBeInTheDocument();
   });
 
-  it("previews the saved revision only", async () => {
-    const opened = { location: { href: "" }, close: vi.fn() };
-    vi.stubGlobal("open", vi.fn(() => opened));
+  it("previews the saved revision only: unsaved edits never re-render it", async () => {
     URL.createObjectURL = vi.fn(() => "blob:preview");
     URL.revokeObjectURL = vi.fn();
     const adapter = adapterWith(makeDraft(), { previewDocumentDraft: vi.fn(async () => ({ blob: new Blob(["%PDF"]), pages: 1 })) });
     await open(adapter);
-    await userEvent.click(draftArea().getByRole("button", { name: "Preview PDF" }));
-    expect(await draftArea().findByText("Fits on one page.")).toBeInTheDocument();
+    await waitFor(() => expect(adapter.previewDocumentDraft).toHaveBeenCalledTimes(1));
     await userEvent.click(draftArea().getByRole("button", { name: "Edit skills" }));
     await userEvent.click(draftArea().getByRole("button", { name: "Remove skill Java" }));
-    expect(draftArea().getByRole("button", { name: "Preview PDF" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download PDF", hidden: true })).toBeDisabled(); // in the hidden Résumé tab
     expect(adapter.previewDocumentDraft).toHaveBeenCalledTimes(1);
   });
 });

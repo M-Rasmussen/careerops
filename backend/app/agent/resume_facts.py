@@ -62,6 +62,9 @@ class RecordEvidence:
     facts: tuple[Fact, ...]
     period: Period | None = None  # structured dates; None in evidence stored before 2D.5A
     links: tuple[tuple[str, str], ...] = ()  # projects: ("link" | "repository" | "demo", http(s) URL), as labelled
+    # jobs: My Profile's employment type as entered ("Contract", "Full-time"); None when not given or in evidence stored
+    # before Phase 2 (never inferred). Rendered by resume-render-v4 only; never sent to the writer.
+    employment_type: str | None = None
 
     @property
     def text(self) -> str:
@@ -310,7 +313,7 @@ def build_evidence(snapshot: ApplicantSnapshot, entries: tuple[Entry, ...] = (),
             ref=f"X{i}", record_id=r.id, name=r.employer, title=r.title,
             dates=date_range(r.start_year, r.start_month, r.end_year, r.end_month, r.is_current, "Present"),
             location=r.location, technologies=technologies(r), facts=facts(f"X{i}", r, True),
-            period=_period(r, r.is_current),
+            period=_period(r, r.is_current), employment_type=getattr(r, "employment_type", None) or None,
         )
         for i, r in enumerate(snapshot.experience, start=1)
     )
@@ -373,6 +376,8 @@ def evidence_to_json(ev: ResumeEvidence) -> dict[str, Any]:
                              "current": r.period.current}
         if r.links:
             out["links"] = [list(link) for link in r.links]
+        if r.employment_type:
+            out["employment_type"] = r.employment_type
         return out
 
     return {
@@ -396,7 +401,7 @@ def evidence_from_json(data: dict[str, Any]) -> ResumeEvidence:
             location=r["location"], technologies=tuple(r["technologies"]),
             facts=tuple(Fact(f["id"], r["ref"], f["kind"], f["text"], f.get("group"), f.get("source")) for f in r["facts"]),
             period=p and Period(p["start"] and tuple(p["start"]), p["end"] and tuple(p["end"]), p["current"]),
-            links=tuple(tuple(link) for link in r.get("links", ())))
+            links=tuple(tuple(link) for link in r.get("links", ())), employment_type=r.get("employment_type"))
 
     experience = tuple(record(r) for r in data["experience"])
     projects = tuple(record(r) for r in data["projects"])

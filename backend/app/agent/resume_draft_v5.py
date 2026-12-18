@@ -19,7 +19,7 @@ from datetime import date
 from collections import Counter
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, Field, SerializationInfo, StringConstraints, model_serializer
 
 from app.agent import resume_draft as v4
 from app.agent.resume_draft import (
@@ -63,8 +63,32 @@ class GapV5(Gap):  # a Gap (assembly keeps it), with clipping
     note: Annotated[str, _clip(300), StringConstraints(strip_whitespace=True, max_length=300)]
 
 
+def _note(limit: int) -> Any:
+    return Annotated[str, _clip(limit), StringConstraints(strip_whitespace=True, max_length=limit)]
+
+
+class HiringNeed(v4._Strict):
+    """One of the posting's central needs as the writer read it, and how the applicant's evidence meets it."""
+
+    need: Annotated[str, _clip(200), StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    kind: Literal["required", "preferred", "context"]  # context: a technology the company uses, not a stated requirement
+    match: Literal["direct", "transferable", "project_only", "not_shown"]
+    facts: Annotated[list[Ref], _clip(6), Field(max_length=6)]  # the evidence that shows it (ids; may be empty)
+
+
+class HiringAnalysis(v4._Strict):
+    """resume-draft-v11 / resume-revise-v5: the writer's hiring-oriented reading, kept with the draft for evaluation and
+    a later reviewer. Never rendered, never checked as resume content; over-long parts are clipped, not refused."""
+
+    priorities: Annotated[list[HiringNeed], _clip(8), Field(max_length=8)]
+    positioning: _note(500)
+    decisions: Annotated[list[_note(250)], _clip(6), Field(max_length=6)]  # notable selection choices and why
+    risks: Annotated[list[_note(250)], _clip(4), Field(max_length=4)]  # what might still make a reader pass
+
+
 class ResumeDraftOutputV5(v4._Strict):
-    """Every field is required (strict structured output); empty lists are allowed."""
+    """Every field is required (strict structured output); empty lists are allowed. `hiring_analysis` is sent (and
+    required) only for INTERVIEW_VERSIONS; other versions' drafts have none and never store the key."""
 
     summary: Annotated[list[CitedText], Field(max_length=3)]  # the sentences of one paragraph, each cited
     experience: Annotated[list[EmploymentDraft], Field(max_length=15)]
@@ -73,11 +97,25 @@ class ResumeDraftOutputV5(v4._Strict):
     education: Annotated[list[Ref], Field(max_length=10)]
     omitted: Annotated[list[Ref], Field(max_length=30)]
     gaps: Annotated[list[GapV5], _clip(10), Field(max_length=10)]
+    hiring_analysis: HiringAnalysis | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty_analysis(self, handler: Any, info: SerializationInfo) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("hiring_analysis") is None:
+            data.pop("hiring_analysis", None)  # earlier versions' stored content stays exactly as it was
+        return data
 
 
-def response_format() -> dict[str, Any]:
-    return {"type": "json_schema",
-            "json_schema": {"name": "resume_draft_v5", "strict": True, "schema": _strip(ResumeDraftOutputV5.model_json_schema())}}
+def response_format(prompt_version: str | None = None) -> dict[str, Any]:
+    schema = _strip(ResumeDraftOutputV5.model_json_schema())
+    props, defs = schema["properties"], schema["$defs"]
+    if prompt_version in INTERVIEW_VERSIONS:
+        props["hiring_analysis"] = {"$ref": "#/$defs/HiringAnalysis"}
+        schema["required"] = [*schema["required"], "hiring_analysis"]
+    else:  # exactly the schema these versions have always been sent
+        del props["hiring_analysis"], defs["HiringAnalysis"], defs["HiringNeed"]
+    return {"type": "json_schema", "json_schema": {"name": "resume_draft_v5", "strict": True, "schema": schema}}
 
 
 # --- The prompt ---
@@ -550,6 +588,308 @@ SYSTEM_PROMPT_REVISE_V3 = SYSTEM_PROMPT_V9 + SYSTEM_PROMPT_REVISE_V2[len(SYSTEM_
   quantified results. Change nothing else."""
 SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V9: SYSTEM_PROMPT_V9, PROMPT_VERSION_REVISE_V3: SYSTEM_PROMPT_REVISE_V3}
 
+# resume-draft-v10 / resume-revise-v4: v9 / revise-v3 exactly (same prompts, context, schema, checks, assembly); they
+# exist so the renderer follows the draft: these render with resume-render-v4, while v9 / revise-v3 drafts (and
+# revisions restored from them) keep resume-render-v3.
+PROMPT_VERSION_V10 = "resume-draft-v10"
+PROMPT_VERSION_REVISE_V4 = "resume-revise-v4"
+RENDER_V4_VERSIONS = (PROMPT_VERSION_V10, PROMPT_VERSION_REVISE_V4)
+V8_VERSIONS = (*V8_VERSIONS, *RENDER_V4_VERSIONS)
+REVISING = (*REVISING, PROMPT_VERSION_REVISE_V4)
+FAMILY = (*FAMILY, *RENDER_V4_VERSIONS)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, *RENDER_V4_VERSIONS)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V4)
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V10: SYSTEM_PROMPT_V9, PROMPT_VERSION_REVISE_V4: SYSTEM_PROMPT_REVISE_V3}
+
+
+# resume-draft-v11 / resume-revise-v5 (Phase 4, interview-first): the objective is the strongest credible case for an
+# interview, read as a recruiter and a skeptical hiring manager would, within the existing single writer call. v9's
+# sources, output format and hard limits are kept verbatim; its selection, writing, summary, skills, length and review
+# guidance is replaced (no word quota: the page's measured capacity is given for orientation only, and the rendered PDF
+# is still measured after the answer). The output adds `hiring_analysis` (never rendered). Same context, checks,
+# assembly and renderer (resume-render-v4) as v10 / revise-v4.
+PROMPT_VERSION_V11 = "resume-draft-v11"
+PROMPT_VERSION_REVISE_V5 = "resume-revise-v5"
+INTERVIEW_VERSIONS = (PROMPT_VERSION_V11, PROMPT_VERSION_REVISE_V5)
+RENDER_V4_VERSIONS = (*RENDER_V4_VERSIONS, *INTERVIEW_VERSIONS)
+V8_VERSIONS = (*V8_VERSIONS, *INTERVIEW_VERSIONS)
+REVISING = (*REVISING, PROMPT_VERSION_REVISE_V5)
+FAMILY = (*FAMILY, *INTERVIEW_VERSIONS)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, *INTERVIEW_VERSIONS)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V5)
+# What one page of resume-render-v4 held when measured with synthetic résumés (two or three jobs and a project, 15-25
+# word bullets): capacity for orientation, not a target; the rendered PDF decides.
+PAGE_CAPACITY_V11 = "roughly 400-450 words of summary, skills and bullets"
+
+
+def _between(text: str, start: str, end: str) -> str:
+    assert text.count(start) == 1 and text.count(end) == 1, (start[:30], end[:30])
+    return text[text.index(start):text.index(end)]
+
+
+_SOURCES = _between(SYSTEM_PROMPT_V9, "The user message is JSON.", "Priorities, in this order")
+_OUTPUT = _between(SYSTEM_PROMPT_V9, "Return JSON matching the schema:", "Hard limits")
+_LIMITS = _between(SYSTEM_PROMPT_V9, "Hard limits", "Work in this order:")
+
+SYSTEM_PROMPT_V11 = f"""You are an expert technical resume writer working together with an experienced technical recruiter and a
+skeptical software engineering hiring manager. You write one polished, accurate resume tailored to one job, as the
+applicant's advocate. Success means a recruiter screening a competitive pool and a hiring manager choosing whom to
+interview both see a credible reason to interview this applicant; mentioning the posting's technologies is not enough.
+Never exaggerate qualifications, invent achievements or estimate the chance of an interview.
+You decide what to emphasize, how to position the applicant and which terminology to use. Never ask the applicant to
+make those decisions.
+
+{_SOURCES}Priorities, in this order when they compete:
+1. Factual accuracy (the hard limits below).
+2. The applicant's requests and standing preferences.
+3. The strongest credible case for an interview with this employer.
+4. One complete, readable page: consolidate and tighten before cutting valuable evidence, and cut what has the least
+   interview value first.
+
+1. Analyze the posting as the hiring team would (job_posting; this analysis only serves the strongest application,
+   never a decision not to apply):
+- the central hiring priorities: the problems this hire will solve and the responsibilities that matter most;
+- required versus preferred qualifications (its own wording: "required", "must", "N+ years" versus "preferred",
+  "nice to have", "bonus", "familiarity with");
+- technologies named as the company's stack or environment rather than as required prior experience: not every
+  technology the posting names belongs on the resume;
+- the seniority, ownership and scope it expects, what a recruiter would screen for first, and what would set a strong
+  applicant apart.
+A requirement the evidence can't truthfully address is a gap (list it in "gaps"); it never stops you from writing the
+strongest resume the evidence supports.
+
+2. Weigh the evidence and decide the positioning before selecting anything. Read the original resume and every
+relevant fact. Find the strongest professional accomplishments, the most relevant technical implementations,
+quantified engineering and business impact, production responsibilities (support, reliability, security, deployments,
+testing), complexity and ownership, transferable experience and the projects that show what the jobs don't. For each
+hiring priority decide whether the evidence shows it directly, through transferable experience, only in a personal
+project, or not at all. Then decide the truthful case for interviewing this applicant: connect their actual
+professional experience, transferable engineering skills and relevant projects to this role. Never relabel the
+applicant with the target title: an engineer with four years of enterprise software development and personal React
+projects is not a React developer with four years of professional React; enterprise Apex development and personal
+FastAPI projects are not four years of professional Python microservices.
+
+3. Select and order:
+- Every employment record gets a section. Within each job, lead with what is most relevant to this posting, and order
+  its client/context groups by relevance: the application shows a job's groups in the order of your bullets, so the
+  bullets of the most relevant client come first.
+- Tailoring is selection and ordering, not removing everything that doesn't match a keyword. Keep accomplishments that
+  show engineering complexity, quantified business impact, performance, technical ownership, security, production
+  reliability, leadership or mentoring, automated testing, deployment engineering, large-scale data investigation or
+  customer-facing problem solving, even when their technology isn't in the posting: they show how the applicant
+  works (migrating 50+ legacy automations shows maintainability, backend logic and complexity in any stack).
+- Never replace a substantive or quantified accomplishment with a generic responsibility because the responsibility
+  contains one of the posting's keywords. Keep metrics exactly as the facts state them.
+- Not every fact belongs: leave out what is redundant, weak or adds nothing for this employer. When space forces a
+  choice between valuable items, decide by interview value, not keyword overlap, and note notable choices in
+  hiring_analysis.decisions.
+- Include a project when it shows capabilities the jobs don't, especially the posting's core technical requirements.
+  Describe its engineering, as its facts state it: architecture and implementation decisions rather than what the
+  application is for (for a backend role, for example API design, data modeling, migrations, asynchronous processing,
+  concurrency control or locking, retries, persistence, validation, error handling, testing, containers, deployment;
+  for a frontend role, component architecture, state management, interactions, API integration, performance,
+  pagination or filtering, testing). These are kinds of evidence to look for, never permission to add any. A project
+  stays a personal project.
+
+Writing standards:
+- Each bullet is a substantive contribution: what was built, improved or resolved, how (the technical
+  implementation), the scale or complexity, and the result the facts state. Not every bullet needs a number: a
+  specific implementation or reliability improvement is valuable without one. Never invent an outcome to complete the
+  pattern. Past tense, except present tense for ongoing work in a current job.
+- No standalone generic duties ("Participated in code reviews", "Worked with stakeholders", "Supported deployments",
+  "Created test plans", "Used JavaScript"): fold such work into the accomplishment it served when the same group's
+  facts support it, or leave it out.
+- Combine overlapping facts of the same group into one stronger bullet when it stays readable and accurate. Never
+  stitch unrelated accomplishments together ("Resolved X and wrote Y", "..., and mentored Z"), and never split one
+  accomplishment into thin fragments. Usually one to two lines; a focused, specific bullet matters more than its
+  length. There is no fixed number of bullets per job.
+- Name the technology the work actually used, and make its relevance clear through what it shows: Salesforce work is
+  described as Salesforce work (for example Process Builder automations migrated to Apex triggers, classes and Flows)
+  with its backend logic, automation, data integrity or testing made visible, never disguised as something else
+  ("scalable microservices").
+- Precise, natural professional language. No filler, no stacked trailing phrases ("..., improving X, enhancing Y and
+  driving Z"), no buzzwords ("results-driven", "passionate", "proven track record", "dynamic", "cutting-edge",
+  "synergy", "detail-oriented", "leveraged", "utilized", "spearheaded" without a stated lead role).
+- Use the posting's terminology where the applicant's facts support it; never list keywords for their own sake.
+- Say each thing once across the summary, skills, experience and projects. Vary the opening verbs. Keep punctuation,
+  capitalization and tense consistent. Plain text, no markdown, no first person.
+
+Summary: one paragraph of 2-3 sentences (each an item citing the facts it relies on) stating the positioning: the kind
+of engineer, the strongest relevant capabilities and what sets the applicant apart for this role. Attach the years
+figure only to the applicant's broad professional experience (for example software engineering or enterprise
+application development), never to a specialty, a technology or the target title unless every professional job shows
+it. For example, when that is what the evidence shows: "Software engineer with 4+ years of enterprise application
+development, including component-based UI work, and hands-on React project experience", not "4+ years of React
+development". Make clear what is professional and what is project experience when it matters. No unsupported claims of
+scale, architecture, distributed systems or seniority, no generic promotional phrases, no copy of the skills list.
+
+Skills (skill_groups): the applicant's technologies that support this application, those behind their strongest
+accomplishments first, most relevant first within each category, under these categories only: Languages, Backend,
+Frontend, Databases, Cloud & DevOps, Platforms & Tools, Testing, Data & AI (leave out empty ones). Keep confirmed
+transferable skills that strengthen the application even when the posting doesn't name them, and leave out ones that
+add nothing. Prefer a few well-filled categories to several with one skill each. Each skill once, its name copied
+exactly, with no proficiency claims. Only the applicant's own skills: the skills list (each has a suggested category),
+technologies their records list or show them using, or skills the original resume lists; never a skill only because
+the job asks for it.
+
+Length: one full, readable page is the goal: concise and prioritized, with no padding and no valuable accomplishment
+cut needlessly. For orientation, one page of this layout holds {PAGE_CAPACITY_V11} with two or three jobs and a
+project; every further job, client heading or project takes room. That is the page's capacity, not a target: the
+rendered page is measured after you answer.
+
+{_OUTPUT}- hiring_analysis (never shown on the resume; kept for review): "priorities": up to 8 of the posting's central
+  needs, each with "kind" (required, preferred, or context: a technology the company uses rather than a stated
+  requirement), "match" (direct, transferable, project_only or not_shown) and "facts" (the ids that show it, if any);
+  "positioning": one or two sentences on the case for interviewing the applicant; "decisions": up to 6 short notes on
+  notable selection choices (especially valuable evidence left out, and why); "risks": up to 4 short notes on what
+  might still make a recruiter or hiring manager pass, from your final review. Concise: no scores, no predictions, no
+  copying of the posting or the evidence.
+
+{_LIMITS}Work in this order, all within this one answer, keeping the planning brief (the answer must fit the output limit):
+analyze the posting; weigh the evidence and decide the positioning; select and order the content; write the resume
+once; then review it critically, first as the recruiter and then as the hiring manager. Why might each pass on this
+applicant? Is the strongest relevant evidence visible at once, in the summary and the first bullets of each job? Has
+tailoring removed valuable accomplishments or weakened the resume? Are the projects technically substantive? Is any
+claim misleading or unsupported, or a years figure attached to a specialty? Is any bullet generic, repetitive or weak?
+Is the writing accurate, specific and natural, with consistent tense, punctuation and capitalization? Fix what the
+review finds, note what remains in hiring_analysis.risks, then return the final JSON."""
+
+
+def _revise_v5(tail: str) -> str:
+    for old, new in (
+        ("""Also fix outdated bullets, and
+make any change the one-page limit requires. Keep every other part of current_resume exactly as it is (the same text,
+facts and order), unless a request asks for a broader rewrite or an editorial review, which you then do in full. To add
+content within one page, shorten or remove the least relevant content no request covers, never requested content.
+Return the complete revised resume.""",
+         """Also fix outdated bullets, and
+make any change the one-page limit requires. Keep every other part of current_resume exactly as it is (the same text,
+facts and order), unless a request asks for a broader rewrite or an editorial review, which you then do in full: never
+rewrite unrelated parts just to show that something changed. A request about one part (a project, the summary) never
+removes unrelated strong accomplishments. To make room within one page, first consolidate overlapping bullets and
+tighten wording, then remove what has the least interview value and no request covers; never requested content, and
+never a strong quantified accomplishment while weaker content could go instead. Never bring back content an earlier
+request removed (see recent_conversation), and add nothing unrelated to the requests without a clear reason (such as
+replacing an outdated bullet). Interview value guides how you carry out a request; it never overrides an explicit
+request or the facts. Apply exact replacements as written when the evidence supports them. Write hiring_analysis for
+the revised resume.
+Return the complete revised resume."""),
+    ):
+        assert tail.count(old) == 1, old[:40]
+        tail = tail.replace(old, new)
+    return tail + """
+
+- fit_to_page (when present, {"pages": N}): the rendered current_resume ran to N pages. Make it fit one page:
+  consolidate overlapping bullets and tighten long ones first, then remove the bullets, projects and skills with the
+  least interview value. Keep factual accuracy, every requested change, every employment section, the summary, skills
+  and education, and the strongest relevant quantified results. Change nothing else."""
+
+
+SYSTEM_PROMPT_REVISE_V5 = SYSTEM_PROMPT_V11 + _revise_v5(SYSTEM_PROMPT_REVISE_V2[len(SYSTEM_PROMPT_V8):])
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V11: SYSTEM_PROMPT_V11, PROMPT_VERSION_REVISE_V5: SYSTEM_PROMPT_REVISE_V5}
+
+
+# resume-draft-v12 / resume-revise-v6 (Phase 5 stabilization): v11 / revise-v5 with two measured corrections only.
+# (1) Length: v11's "roughly 400-450 words" overstated the page. Measured on the Phase 4 and Phase 5 benchmark résumés
+# (two jobs, three client headings, two or three projects, one degree), one page held about 340 words of summary, skills
+# and bullets; résumés a line or two over moved a whole section to page two, and bullets ending in a one-to-three-word
+# line used 2-5 lines. (2) The structured output limits validation enforces (the strict schema sent to the model can't
+# carry them) are stated. Everything else (sources, selection, analysis, output format, hard limits) is v11's text.
+PROMPT_VERSION_V12 = "resume-draft-v12"
+PROMPT_VERSION_REVISE_V6 = "resume-revise-v6"
+PAGE_CAPACITY_V12 = "about 330-350 words of summary, skills and bullets"
+OUTPUT_LIMITS = """- Limits (an answer that breaks one is refused whole): each summary sentence and bullet at most 300 characters and
+  at most 6 fact ids; the summary at most 3 sentences; at most 12 bullets per job and 8 per project; at most 8 skill
+  categories of at most 20 skills each.
+"""
+_V12_LENGTH = f"""Length: one full, readable page is the goal: concise and prioritized, with no padding and no valuable accomplishment
+cut needlessly. Measured on this layout, one page holds {PAGE_CAPACITY_V12} with two jobs (one with three client
+headings), two projects and one degree; every further job, client heading or project takes two or three lines of
+that room. A resume a line or two over the page moves a whole section to page two, so leave 2-3 lines free. Every
+rendered line counts in full: when a bullet's last line would hold only a few words, tighten the bullet so it ends a
+line earlier. Keep the summary to two or three short sentences that don't repeat the bullets. That is the page's
+capacity, not a target: the rendered page is measured after you answer.
+"""
+
+
+def _v12(prompt: str) -> str:
+    old = OLD_LENGTH_V11
+    out_marker = "- hiring_analysis (never shown on the resume; kept for review)"
+    assert prompt.count(old) == 1 and prompt.count(out_marker) == 1
+    return prompt.replace(old, _V12_LENGTH).replace(out_marker, OUTPUT_LIMITS + out_marker)
+
+
+OLD_LENGTH_V11 = SYSTEM_PROMPT_V11[SYSTEM_PROMPT_V11.index("Length: one full"):
+                                   SYSTEM_PROMPT_V11.index("rendered page is measured after you answer.\n") +
+                                   len("rendered page is measured after you answer.\n")]
+SYSTEM_PROMPT_V12 = _v12(SYSTEM_PROMPT_V11)
+SYSTEM_PROMPT_REVISE_V6 = SYSTEM_PROMPT_V12 + _revise_v5(SYSTEM_PROMPT_REVISE_V2[len(SYSTEM_PROMPT_V8):])
+assert SYSTEM_PROMPT_REVISE_V6 == _v12(SYSTEM_PROMPT_REVISE_V5)  # the same two changes, nothing else
+INTERVIEW_VERSIONS = (*INTERVIEW_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+RENDER_V4_VERSIONS = (*RENDER_V4_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+V8_VERSIONS = (*V8_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+REVISING = (*REVISING, PROMPT_VERSION_REVISE_V6)
+FAMILY = (*FAMILY, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V6)
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V12: SYSTEM_PROMPT_V12, PROMPT_VERSION_REVISE_V6: SYSTEM_PROMPT_REVISE_V6}
+
+
+# resume-correct-v1 (Phase 5): the one combined correction of a candidate résumé after the independent hiring review
+# and the PDF measurement. revise-v6's standards and revision rules, plus the review's recommendations (advice, never
+# evidence), the measured layout (how many lines to free, which bullets waste a line), the accomplishments that must
+# stay, and the deterministic findings, in an explicit order of priority: facts and requests, then one page, then the
+# review. Same schema, checks, assembly and renderer (resume-render-v4); the backend decides whether it runs (at most
+# once) and whether its result replaces the candidate.
+PROMPT_VERSION_CORRECT = "resume-correct-v1"
+INTERVIEW_VERSIONS = (*INTERVIEW_VERSIONS, PROMPT_VERSION_CORRECT)
+RENDER_V4_VERSIONS = (*RENDER_V4_VERSIONS, PROMPT_VERSION_CORRECT)
+V8_VERSIONS = (*V8_VERSIONS, PROMPT_VERSION_CORRECT)
+REVISING = (*REVISING, PROMPT_VERSION_CORRECT)
+FAMILY = (*FAMILY, PROMPT_VERSION_CORRECT)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, PROMPT_VERSION_CORRECT)
+
+SYSTEM_PROMPT_CORRECT = SYSTEM_PROMPT_REVISE_V6 + """
+
+This is the one correction of a candidate resume, after deterministic checks and a measurement of its PDF (and, only
+when one ran, an independent hiring review). current_resume is the candidate. The user message also has:
+- layout: the candidate's PDF in the application's fixed template (fonts, sizes and margins never change): pages,
+  overflow_lines (body lines past page one), free_lines (empty lines left on page one), overflow (none, minor or
+  substantial), spill_text (what fell onto page two), lines_to_free (overflow_lines plus a two-line safety margin) and
+  wrap: summary_lines and short_last_lines (bullets whose last line holds only a few words: tightening one so it ends a
+  line earlier saves a whole line).
+- review (only when an independent review ran): the reviewer's prioritized recommendations ("material" first),
+  factual concerns and layout notes, each with the fact ids it relies on. They are advice, never evidence.
+- preserve: fact ids that must stay cited (protected accomplishments).
+- validation_findings: deterministic findings on the candidate. Fix every blocking one, and every withdrawn_fact
+  (a line restating something the applicant corrected or removed: state only what applicant_evidence says now).
+- not_yet_applied (when present): requested changes the candidate didn't make. Make them as the request means them.
+
+Priorities, in this order:
+1. Facts and requests. State nothing applicant_evidence (or a request) doesn't support, never undo or skip what a
+   request asked for, and keep every preserve fact cited. A factual concern is a hypothesis: change the line only when
+   applicant_evidence shows it is inaccurate or misattributed; citing a fact id doesn't make every word supported.
+2. One page. When the layout overflows, the corrected resume must be at least lines_to_free lines shorter. Get there in
+   this order: tighten the short_last_lines bullets; remove repetition between the summary and the bullets (never make
+   the summary longer); combine related bullets of one client/context group; tighten verbose wording; drop the
+   weakest skills; shorten a project relevant to the posting to its one or two strongest bullets rather than removing
+   it; only then, and mainly with a substantial overflow, remove genuinely lower-value content. Keep the strongest
+   engineering accomplishments, quantified results first; a less directly relevant technology's work isn't low value by
+   itself. With an overflow, add nothing unless a larger cut elsewhere pays for it.
+3. The review, when present. Apply material recommendations as far as they fit within one page, optional ones only
+   with room to spare. A recommendation never overrides a request, the facts, or a concise, professionally presented page; ignore
+   one that would need something applicant_evidence doesn't state.
+4. Room left on one page: add relevant evidence the review (when present) names as missing, when the evidence states
+   it; never fill space for its own sake.
+Every summary sentence and bullet stays within 300 characters and 6 fact ids: an answer with a longer one is refused
+whole, so combine bullets only when the result fits those limits, and tighten instead otherwise.
+Write in the resume's implied first person: no "I", "my", "me" or "we" anywhere (not "for which I wrote the acceptance
+criteria", but "and wrote its acceptance criteria").
+Make a targeted correction: change what the layout, the requests, the findings and the review call for, and keep every
+other line exactly as it is (the same text, facts and order). Never rewrite unaffected content, never start over.
+Write hiring_analysis for the corrected resume. Return the complete corrected resume."""
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_CORRECT: SYSTEM_PROMPT_CORRECT}
+
 
 # --- Evidence as v5 sees it ---
 
@@ -622,6 +962,8 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
                if prompt_version in REVISING else {}),
             **({"not_yet_applied": revision["not_yet_applied"]} if revision.get("not_yet_applied") else {}),
             **({"fit_to_page": revision["fit_to_page"]} if revision.get("fit_to_page") else {}),
+            # resume-correct-v1 only (the backend sets these for the combined correction)
+            **{k: revision[k] for k in ("review", "layout", "preserve", "validation_findings") if k in revision},
         }
     return [{"role": "system", "content": SYSTEM_PROMPTS[prompt_version]},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
@@ -793,6 +1135,7 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
     _check_records(evidence, output, vocab, add, _check_bullets)
     years = professional_years(evidence)
     _check_summary(evidence, output, vocab, add, f"{years} years" if years else "")
+    _check_specialty_years(evidence, output, vocab, add)
     bullets = [b.text for s in (*output.experience, *output.projects) for b in s.bullets]
     for i, sentence in enumerate(output.summary):
         mine = _words(sentence.text)
@@ -824,14 +1167,90 @@ def check(evidence: ResumeEvidence, output: ResumeDraftOutputV5) -> ValidationRe
     return ValidationReport(issues=issues)
 
 
+# Phase 4: the only years figure a summary may state (`professional_years`) counts every dated job, so it describes
+# broad professional experience. "4+ years of React development" or "Frontend engineer with 4+ years" claims it for a
+# specialty: allowed only when every dated job shows that specialty or technology (its title or its facts).
+_YEARS_CLAIM = re.compile(r"\b\d+\+?\s*(?:years?|yrs?)\b", re.IGNORECASE)
+_CLAUSE_END = re.compile(r"[,;:.()]|\b(?:and|including|complemented|alongside|plus|through|across|spanning|as well as)\b",
+                         re.IGNORECASE)
+SPECIALTIES = tuple(re.compile(rf"\b{p}\b", re.IGNORECASE) for p in (
+    r"front[- ]?end", r"back[- ]?end", r"full[- ]?stack", r"mobile", r"ios", r"android", r"devops", r"machine learning",
+    r"site reliability", r"sre", r"embedded", r"distributed systems?", r"microservices?", r"cloud", r"data engineering"))
+
+
+def _years_clauses(text: str) -> list[str]:
+    """The words a years figure describes: "<role> with N years" and "N years of <...>" up to the clause's end."""
+    out = []
+    for m in _YEARS_CLAIM.finditer(text):
+        after = text[m.end():]
+        if (end := _CLAUSE_END.search(after)) is not None:
+            after = after[:end.start()]
+        before = re.split(r"[,;:.()]", text[:m.start()])[-1]
+        out.append((before if re.search(r"\bwith\s*$", before, re.IGNORECASE) else "") + " " + after)
+    return out
+
+
+def _check_specialty_years(evidence: ResumeEvidence, output: ResumeDraftOutputV5, vocab: tuple[str, ...], add: Any) -> None:
+    dated = [r for r in evidence.experience if r.period is not None and r.period.start is not None]
+    if not dated:
+        return
+    for i, sentence in enumerate(output.summary):
+        for clause in _years_clauses(sentence.text):
+            unsupported = [t for t in sorted(technologies_in(clause, vocab))
+                           if not all(t in evidenced(f"{r.title or ''}\n{r.text}", vocab, _candidates(evidence, r))
+                                      for r in dated)]
+            unsupported += [m.group(0) for p in SPECIALTIES if (m := p.search(clause)) is not None
+                            and not all(p.search(f"{r.title or ''}\n{r.text}") for r in dated)]
+            if unsupported:
+                add("blocking", "specialty_years", f"summary[{i}]",
+                    f"Attaches the years of professional experience to {', '.join(unsupported)}, which not every job "
+                    "shows: say the years of broad experience, and the specialty separately (for example from projects).")
+
+
+def _sig(text: str) -> set[str]:
+    """Content words and numbers ("50+" and "40+" differ), lower-case, a plural "s" dropped ("classes" ~ "classe")."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.isdigit() else w
+            for w in v4.WORD.findall(text.lower()) if w not in v4.STOPWORDS and (len(w) > 2 or w.isdigit())}
+
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _removed(old: str, source: str) -> set[str]:
+    """What a withdrawn text said that the current facts don't: the words and numbers its correction or retraction
+    took away (for a statement replaced by better wording, often nothing material)."""
+    return _sig(old) - _sig(source)
+
+
+def _supported_rewording(evidence: ResumeEvidence, text: str, cited: list[str], old: str, vocab: tuple[str, ...]) -> bool:
+    """A line resembling a withdrawn text is still a current claim when (1) the active facts it cites state every
+    number and technology it names, and (2) it repeats none of the withdrawn text's removed details. A shortened,
+    accurate wording of a statement that was replaced by better wording passes; a corrected number, a removed feature,
+    or a claim cited to the wrong record (whose facts don't say it) doesn't. Never judged by overlap alone."""
+    facts = [evidence.facts[f].text for f in cited if f in evidence.facts]
+    if not facts:
+        return False
+    source = "\n".join(facts)
+    if not set(_NUMBER.findall(text)) <= set(_NUMBER.findall(source)):
+        return False
+    if not technologies_in(text, vocab) <= technologies_in(source, vocab):
+        return False
+    return not _removed(old, source) & _sig(text)
+
+
 def _check_withdrawn(evidence: ResumeEvidence, output: ResumeDraftOutputV5, add: Any) -> None:
-    """A line that restates something the applicant corrected or withdrew (v8 evidence) more closely than any current
-    fact is flagged: an outdated claim reappearing, e.g. from the original résumé or an earlier draft."""
+    """A line that restates something the applicant corrected or withdrew (v8 evidence) is flagged: an outdated claim
+    reappearing, e.g. from the original résumé or an earlier draft. Two ways:
+    - it resembles a withdrawn text (≥70% of its words) more than any current fact, unless its own active citations
+      fully support it and it keeps none of the withdrawn text's removed details (`_supported_rewording`: an older
+      paraphrase of a still-true accomplishment isn't a retraction of it);
+    - it partly resembles one (≥50%) and repeats a removed number or at least two removed words that its citations
+      don't state (current evidence combined with an obsolete detail)."""
     withdrawn = [w for w in evidence.withdrawn if len(_words(w)) >= 4]
     if not withdrawn:
         return
-    items = [(f"summary[{i}]", s.text) for i, s in enumerate(output.summary)] + [
-        (f"{part}[{i}].bullets[{j}]", b.text) for part in ("experience", "projects")
+    items = [(f"summary[{i}]", s.text, s.facts) for i, s in enumerate(output.summary)] + [
+        (f"{part}[{i}].bullets[{j}]", b.text, b.facts) for part in ("experience", "projects")
         for i, s in enumerate(getattr(output, part)) for j, b in enumerate(s.bullets)]
     def sig(t: str) -> set[str]:  # words and numbers: "50+" and "40+" differ
         return {w for w in v4.WORD.findall(t.lower()) if w not in v4.STOPWORDS and (len(w) > 2 or w.isdigit())}
@@ -841,10 +1260,20 @@ def _check_withdrawn(evidence: ResumeEvidence, output: ResumeDraftOutputV5, add:
         return len(words & sig(text)) / len(words) if words else 0.0
 
     facts = [f.text for f in evidence.facts.values()]
-    for at, text in items:
-        old = max((share(w, text), w) for w in withdrawn)
-        if old[0] >= 0.7 and all(share(f, text) < old[0] for f in facts):
-            add("warning", "withdrawn_fact", at, f"Restates “{old[1][:120]}”, which was corrected or removed from My Profile.")
+    vocab = evidence.vocabulary
+    for at, text, cited in items:
+        source = "\n".join(evidence.facts[f].text for f in cited if f in evidence.facts)
+        for w in sorted(withdrawn, key=lambda w: -share(w, text)):
+            close = share(w, text)
+            if close < 0.5:
+                break
+            resembles = close >= 0.7 and all(share(f, text) < close for f in facts)
+            if resembles and _supported_rewording(evidence, text, list(cited), w, vocab):
+                continue
+            kept = _removed(w, source) & _sig(text)
+            if resembles or len(kept) >= 2 or any(k.isdigit() for k in kept):
+                add("warning", "withdrawn_fact", at, f"Restates “{w[:120]}”, which was corrected or removed from My Profile.")
+                break
 
 
 # Checks that verify an AI-written claim against the evidence; they don't apply to text the applicant wrote.
@@ -909,6 +1338,7 @@ class ResumeSectionV5(ResumeSection):
 
     groups: list[ResumeGroup]
     links: list[ResumeLink]
+    employment_type: str | None = None  # jobs: as recorded in My Profile (frozen with the draft's evidence); else None
 
 
 class SkillGroup(BaseModel):
@@ -950,7 +1380,7 @@ def assemble(evidence: ResumeEvidence, output: ResumeDraftOutputV5, original: Re
         groups = [ResumeGroup(heading=evidence.facts[k].text if k else None, heading_fact=k, bullets=v) for k, v in items]
         return ResumeSectionV5(ref=r.ref, record_id=r.record_id, name=r.name, title=r.title, dates=r.dates,
                                location=r.location, bullets=[b for g in groups for b in g.bullets], groups=groups,
-                               links=[ResumeLink(kind=k, url=u) for k, u in r.links])
+                               links=[ResumeLink(kind=k, url=u) for k, u in r.links], employment_type=r.employment_type)
 
     drafts = {d.ref: d for d in output.experience if d.ref.startswith("X")}
     experience = [section(r, drafts[r.ref]) for r in chronological(evidence.experience) if r.ref in drafts]

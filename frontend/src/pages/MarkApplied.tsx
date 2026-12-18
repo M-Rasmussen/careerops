@@ -2,7 +2,7 @@ import { useId, useState, type FormEvent } from "react";
 import { useData } from "../api/context";
 import { addDays, today } from "../dates";
 
-/** "Mark as applied" for a Preparing draft: after you've submitted on the employer's site, the draft becomes the
+/** "Mark as applied" for a saved job or its Preparing draft: after you've submitted on the employer's site, the draft becomes the
  * Applied record (same application; the server keeps its résumés, conversation and documents). */
 export function MarkApplied({ jobId, title, onDone }: { jobId: string; title: string; onDone: () => void }) {
   const data = useData();

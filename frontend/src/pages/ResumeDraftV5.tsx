@@ -235,12 +235,13 @@ export function V5DraftContent({ draft, work, editable, dirty, onChange }: {
               {items.map(({ b, j }, n) => line(`${part}[${i}].bullets[${j}]`, s.ref, b,
                   editable && (
                     <div className="draft-line-tools" role="group" aria-label={`Bullet ${j + 1} of ${record?.name ?? s.ref}`}>
-                      <button type="button" className="btn btn-small" disabled={n === 0} aria-label="Move up within this group"
+                      <button type="button" className="btn btn-small" disabled={n === 0} aria-label={`Move up: ${excerpt(b.text)}`}
                         onClick={() => onChange(moveBullet(work, ev, kinds, part, i, j, -1))}>↑</button>
-                      <button type="button" className="btn btn-small" disabled={n === items.length - 1} aria-label="Move down within this group"
+                      <button type="button" className="btn btn-small" disabled={n === items.length - 1} aria-label={`Move down: ${excerpt(b.text)}`}
                         onClick={() => onChange(moveBullet(work, ev, kinds, part, i, j, 1))}>↓</button>
                       <button type="button" className="btn btn-small" disabled={only}
                         title={only ? (part === "experience" ? "A job keeps at least one bullet" : "Remove the project instead") : undefined}
+                        aria-label={`Remove bullet: ${excerpt(b.text)}`}
                         onClick={() => onChange(removeBullet(work, part, i, j))}>Remove</button>
                     </div>
                   )))}
@@ -538,4 +539,9 @@ function RememberLine({ draft, refId, item }: { draft: DocumentDraft; refId: str
       {state !== "idle" && state !== "busy" && <span className="error small" role="alert"> {state}</span>}
     </>
   );
+}
+
+/** A bullet's opening words, so each line's Move / Remove buttons have their own accessible name. */
+function excerpt(text: string): string {
+  return text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text;
 }

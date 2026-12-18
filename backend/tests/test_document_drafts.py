@@ -57,11 +57,36 @@ def reply(output: Any = GOOD, cost: str | None = "0.0012", finish: str = "stop")
                       cost_usd=None if cost is None else Decimal(cost), finish_reason=finish, response_id="gen-x")
 
 
+NO_CHANGES = {"correction_recommended": False, "weaknesses": [], "recommendations": [], "factual_concerns": [],
+              "layout": [], "gaps": [], "preserve": []}
+
+
+class Reviewed(ScriptedProvider):
+    """The scripted writer, plus the Phase 5 independent review answered from its own script (`reviews`; by default
+    "no changes needed"). Review requests are recorded in `review_calls`, not `calls`, so writer tests keep counting
+    writer calls; the review still runs and is metered (agent_runs kind resume_review)."""
+
+    def __init__(self, replies: list[Any], reviews: list[Any] | None = None) -> None:
+        super().__init__(replies)
+        self.reviews = list(reviews or [])
+        self.review_calls: list[list[dict[str, Any]]] = []
+
+    def complete(self, messages: list[dict[str, Any]], tools: Any = (), *, response_format: dict[str, Any] | None = None,
+                 extra: dict[str, Any] | None = None) -> ModelReply:
+        if (response_format or {}).get("json_schema", {}).get("name") != "resume_review":
+            return super().complete(messages, tools, response_format=response_format, extra=extra)
+        self.review_calls.append([dict(m) for m in messages])
+        answer = self.reviews.pop(0) if self.reviews else reply(NO_CHANGES)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
 @pytest.fixture
 def model(client: TestClient) -> Iterator[Callable[..., ScriptedProvider]]:
-    """Installs settings, a fake price list and a scripted model for the API under test."""
-    def install(*script: Any) -> ScriptedProvider:
-        provider = ScriptedProvider(list(script))
+    """Installs settings, a fake price list and a scripted model for the API under test (see Reviewed)."""
+    def install(*script: Any, reviews: list[Any] | None = None) -> ScriptedProvider:
+        provider = Reviewed(list(script), reviews)
         app.dependency_overrides[get_generation_settings] = lambda: SETTINGS
         app.dependency_overrides[get_generation_provider] = lambda: provider
         app.dependency_overrides[get_price_catalog] = lambda: FakeCatalog()

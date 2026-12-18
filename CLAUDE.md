@@ -464,6 +464,357 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
 - Tests: `test_experience_attribution.py` (Scenarios A, B, F, this-résumé-only), version/boundary tests in
   `resumeDraftsV5.test.tsx`; conftest clears the developer's task-model/effort variables.
 
+**Frontend simplification and workflow consolidation** (branch `feature/frontend-simplification`, no migration):
+- **Workflow:** Discover jobs → Save → Saved jobs "Prepare application" → Preparation workspace (Prepare résumé →
+  consultation → review / ask for changes / edit → Download PDF or DOCX → Open employer application) → Mark as applied.
+- **Navigation** (`components/Layout.tsx`):
+  - Job Search: Dashboard, Discover jobs, Saved jobs, Applications.
+  - Career Resources: Documents, My profile.
+  - `/matching` and `/companies` routes and deep links stay. Company Directory is now "Manage sources", linked from
+    Discover jobs; Discover jobs stays highlighted while it's open.
+- **Legacy AI matching is opt-in:**
+  - `MATCHING_WORKER_ENABLED` defaults to false (config, compose, `.env.example`). Nothing else in the workflow
+    depends on matching.
+  - Ollama is only used by matching (`GENERATION_MODELS` are OpenRouter), so it runs only with
+    `docker compose --profile local-ai up -d`. A container already started keeps running (`restart: unless-stopped`)
+    until `docker compose stop ollama`.
+  - To use legacy matching: set `AI_PROVIDER`/`AI_MODEL`/`AI_BASE_URL`, start Ollama with the profile, set
+    `MATCHING_WORKER_ENABLED=true` for queued work, and open `/matching`.
+  - Tables, history and the API are unchanged; cancelled match tasks are never re-queued.
+- **Discover jobs:**
+  - The default view is your explicit preferences: `filter_result` match + unknown. The API takes repeatable
+    `filter_result`; the page URL uses `filter_result=all` or a comma list, and an older single value still works.
+  - "All jobs" is one click; links with `company=` default to all of that employer's jobs.
+  - Compact cards: no coloured borders, and "Outside preferences" is neutral. Role classification, source, timestamps,
+    duplicates and filter reasons sit under Details.
+  - Run status and provider errors live in "Sources and coverage"; a failed or partial latest run shows one
+    dismissible line.
+- **Manage sources:** `GET /api/companies?sort=useful` (watchlist, then verified ATS, then job count, then name) is the
+  page default; the API default stays `name`.
+- **Saved jobs:**
+  - Shows "Not started" by default (`?show=preparing|submitted|all`).
+  - Prepare application (primary), Mark as applied (direct; works without a draft, same confirmed submission), and a
+    quiet Remove. Record application stays on Applications.
+- **Applications:**
+  - Preparing / Submitted views (`?view=submitted`).
+  - Preparing rows: résumé state, started date, Continue, Mark as applied, Delete draft.
+  - Submitted rows: Open workspace (read-only) and Edit.
+- **Delete draft** (`pages/DeleteDraft.tsx`, existing `DELETE /api/applications/{id}?documents=keep|delete`):
+  - Preparing only, with an explicit confirmation of what goes and what stays.
+  - Documents are kept by default when the application owns any.
+  - The saved job and everything in My Profile stay.
+- **Preparation workspace** (`pages/ResumeWorkspace.tsx`), the only generation and revision path in the UI:
+  - Action bar: Open employer application/posting next to Mark as applied; Delete draft at the end.
+  - Tabs (`?tab=edit|history`; `?tab=assistant` = the Résumé tab; panels stay mounted and hidden, so polling and
+    unsaved edits survive):
+    - Résumé: status, consultation, pending changes, the Career assistant conversation (collapsible, open by default),
+      then the preview header (revision, page check, Download PDF/DOCX of the current revision (preparing; disabled
+      while edits are unsaved), Open PDF, Refresh) and the preview. The preview draws the server's PDF bytes page by
+      page with pdf.js (`components/PdfPages.tsx`, `pdfjs-dist`, lazy chunk) as white sheets (max 60rem wide); if
+      pdf.js can't run it falls back to the browser's viewer in an iframe.
+    - Edit résumé: `ResumeDraftSection`, always the current revision, says "Editing Revision N"; no Generate, model
+      picker, draft picker, discard or duplicate downloads.
+    - Revision history, with Restore.
+  - Layout: `main` is centred up to 1640px; Discover jobs shows two card columns from 1700px, the Dashboard puts
+    follow-ups beside next steps from 1500px.
+  - Job details are collapsed; Application documents are collapsed (open once submitted).
+  - The Applicant profile card is gone.
+  - Legacy draft endpoints (`POST …/document-drafts`, approve/render, discard) remain in the API; nothing in the UI
+    calls them.
+- **Dashboard:** next steps from existing endpoints (overdue follow-ups, consultation questions, pending changes,
+  résumés ready, learned details waiting, saved jobs not started, new preference matches), compact totals (preparing
+  is never counted as submitted), and upcoming follow-ups.
+- **My Profile:**
+  - Section order: Professional experience, Personal projects, Technical skills, Education and qualifications, Other
+    knowledge, Contact information + links, Common application questions, Résumé preferences, completeness.
+  - Statements: `GET /api/applicant-profile/statements[?history=true]`; new `POST …/statements/{id}/correct {text}`
+    (supersede; source `profile`, `source_detail.via` `my_profile`), `…/retract` and `…/restore` (404 unknown, 409
+    not allowed).
+  - Each job and project lists its statements by client group, with source, Edit (correction), Remove (retract) and
+    History/Restore. Nothing is deleted permanently.
+  - "Waiting for your decision" (`GET /api/learned/pending`: pending proposals across applications, grouped by
+    message) reuses the conversation's PendingCard and group endpoint, and never blocks generation.
+  - Skills are chips by category behind "Edit technical skills". Category names that differ only by case or "&"/"and"
+    display together; the data is unchanged.
+  - The privacy note says relevant profile knowledge goes to the configured AI provider when AI help is requested.
+- **Documents:** a master résumé / cover letter summary, the master row highlighted, and a note that application
+  résumés live with their application.
+- Tests: `backend/tests/test_frontend_simplification.py`, `frontend/src/test/simplification.test.tsx`.
+
+**Résumé workflow foundations, Phase 1A** (branch `feature/resume-workflow-foundations`, no migration):
+- **No cloud AI confirmations:** configuring a cloud model and its key on the server is the authorization. The
+  `window.confirm` before Career assistant messages and the per-session one before résumé work
+  (`pages/resumePreparation.ts`, sessionStorage `careerops-resume-cloud-confirmed`) are removed; nothing replaces them.
+  Spending caps, budgets, reservation/settlement, privacy routing and the server-side key are unchanged; destructive
+  actions keep their confirmations.
+- **Revision baseline = the résumé the workspace shows:** `resume_preparation.adopt_current` (called by `request()` unless a
+  worker is running) makes `current_draft()` (the preparation's ready draft, else the newest ready draft) the
+  preparation's `draft_id` when it names none that is still ready, so applications whose drafts predate preparations
+  revise that résumé (`resume-revise-v3`, `revision_of` set) instead of generating a new one. A valid current draft (a
+  restored revision) is never replaced; only v5-family drafts are adopted (v2-v4 text drafts and failed or other
+  applications' drafts never are: the next step is an initial generation). A change recorded on such an application
+  reads as ready with pending changes (task revise), not "ready to generate". No new model calls, retries or workers.
+- **Standing constraint for later phases:** every AI operation has a finite, backend-enforced budget (generation,
+  review, correction and provider retries all count; restarts never reset it); the model never decides how many calls
+  are made; limits reached = stop and keep the best valid résumé.
+- Tests: `backend/tests/test_resume_workflow_foundations.py`, "Cloud AI actions never ask for confirmation" in
+  `frontend/src/test/assistant.test.tsx`.
+
+**Résumé workflow foundations, Phase 1B — one authoritative résumé and honest revision reporting** (no migration):
+- **The workspace's draft is the only résumé** (`current_draft`: the preparation's ready draft, else the newest ready
+  one): preview, downloads, verification and completion notes all use it; a failed revision never replaces it.
+- **Chat (`assistant-chat-v6`):** discusses and suggests (single bullets/wording allowed); never writes a complete résumé
+  or claims a change. `assistant_chat.guard` (deterministic) cuts a complete résumé (3+ section headings on their own
+  lines) and drops sentences claiming a change was made (unless future/pending wording); an all-claim reply becomes
+  `NO_CLAIM`. Checklist items gain action `heading` and `optional` (all properties required in the strict schema;
+  stored items without `optional` read as required). The API appends the request's real status to the reply
+  (`resume_preparation.chat_status`: recorded in Pending changes / writing now / waiting behind a running revision /
+  not recorded + reason). A change made only of heading items is never recorded (no writer call).
+- **Verification (`revision_check.verify(resume, items)`):** statuses applied / partial / not_applied /
+  unverified / unsupported (+ `optional`). Evidence comes from the named part; with none, the body without the
+  Technical skills list (found only in skills = unverified); removals still check everything. Only explicit additions,
+  removals and exact replacements are checked; an `edit` (rewording, depth, consolidation, positioning, quality) is
+  always unverified, whatever words or technologies appear (an explicit term to include is an `add`). `heading` items and short
+  employment-type labels ("contract", "full-time") are unsupported (template limitation; Phase 2). Conditional wording
+  ("if space permits"…) or `optional` = optional.
+- **Only required `not_applied` changes** are corrected (once, within `MAX_WRITER_CALLS`) and kept in Pending changes
+  (`resume_preparation.missing`); optional, unsupported and unverified ones never are.
+- **Completion note** (`resume_preparation.report`, from the stored verification only): "ready" line, then only the
+  non-empty groups: Confirmed / Partly found / Couldn't be verified / Not applied (kept pending) / Not changed
+  (template) / Optional not included. UI `ChangeChecks` lists the same groups; ✓ only when everything is confirmed.
+- No new model calls, retries, workers or loops. Tests: `backend/tests/test_revision_reporting.py`, ChangeChecks tests in
+  `frontend/src/test/assistant.test.tsx`.
+
+**Résumé template, Phase 2 — resume-render-v4 (active for new drafts)** (no migration; API image adds
+`fonts-crosextra-carlito`):
+- `services/resume_render_v4.py` (`RENDERER_VERSION` "resume-render-v4"): one design, `DESIGN` (modern technical:
+  Carlito / DOCX Calibri, body 10.5/12.5 pt, name 20 pt, navy section headings 11 pt with 6 pt before and a rule,
+  margins 0.6" sides / 0.5" top-bottom); `render(fmt, resume, contact)`.
+- **Activation by version:** new drafts record `resume-draft-v10` and revisions `resume-revise-v4` (v9 / revise-v3's
+  prompts, context, schema and checks exactly; `resume_draft_v5.RENDER_V4_VERSIONS`), which `renderer_for` renders
+  with v4. Every earlier draft keeps its renderer (v7-v9 / revise-v1..v3: v3; v5/v6: v2; v2-v4: v1), so restored
+  revisions, previews and stored documents never change; a revision of an older draft is a new v4 draft.
+- **PDF is authoritative:** preview, downloads, page count and `measure()` use the rendered PDF (preview bytes =
+  downloaded PDF). DOCX is a secondary export with the same content; Word pagination parity is not a goal.
+- Projects: name, then repository / other URLs as written ("github.com/owner/repo") and "Live demo", all clickable, on
+  the heading line when they fit (`links_inline`, measured), else on their own line; recorded dates on the right (a
+  same-month range reads once); no project role.
+- Structured headings (deterministic): `job_heading` = "Employer — Title (Contract)": designation from My Profile's
+  `employment_type` (contract / contract-to-hire / freelance / part-time / temporary / internship only; never inferred;
+  not repeated when the title says it); `display_title` turns a promotion arrow into " to ". Stored titles unchanged.
+  `RecordEvidence.employment_type` / `ResumeSectionV5.employment_type`: frozen with new drafts (optional JSON key;
+  older evidence reads None; not sent to the writer).
+- Heading requests: `revision_check.verify(resume, items, headings)` marks a heading item applied only when the job's
+  heading as the draft's own renderer draws it (`resume_preparation.headings_of`) shows it; else unsupported. In the
+  chat, a heading-only request is never recorded; `resume_preparation.heading_status` reports "already shows" from the
+  rendered heading, or the unsupported message. No writer call either way; My Profile is never changed.
+- Layout: link labels shorten only as needed to keep the contact line on one line (`contact_line`, measured);
+  `skill_lines` packs short categories onto one line; `bullet_indent` aligns wrapped bullet lines with the first
+  (ReportLab's 0.6 x bullet-size gap); one level of KeepTogether (nesting broke pages early).
+- **Phase 5 integration point:** `resume_render_v4.measure()` -> `Measure(pages, content_width, content_height,
+  last_page_used, remaining, overflow)` from one deterministic render (ReportLab `afterFlowable` positions). Measured
+  layout decisions belong where `resume_preparation.process` calls `_pages` (`resume_documents.estimate_pages`), within
+  the existing writer budget.
+- Tests: `backend/tests/test_resume_render_v4.py`. Review samples are local only (never committed).
+
+**Phase 3 — applicant knowledge and nonblocking preparation** (no migration):
+- **No question step:** Prepare / Prepare all queue the writer at once (`resume_preparation.process`; `ask` and
+  `agent/resume_questions.py` removed: one model call fewer per first résumé). Nothing new is put in `needs_attention`;
+  rows the old consultation left there read as `ready_to_generate` (`read`, the chat context; the API's status type no
+  longer lists needs_attention) and the stored row isn't changed. The consultation UI (Consulting / Skip, question
+  dots, "Questions to answer") is removed. With no employment or project descriptions at all, the step fails with the
+  existing "Add … to My Profile first" message before any model call.
+- **Chat `assistant-chat-v7`:** no consultation and no `ready_to_generate` output (`mark_ready_to_generate` removed); a
+  résumé is never made to wait for answers; at most two optional experience questions, never about motivation or fit;
+  headings described as the v4 template draws them; context adds `withdrawn_statements` (≤50); new output
+  `withdraw: [{statement: "S.."}]` for statements the applicant says are no longer true, with nothing replacing them.
+- **Memory (`conversation_memory`):** wording and numbers are compared after `_canon` (number words zero–twenty →
+  digits, "1,200" → "1200", hyphens → spaces) and crude stems, so "two"/"2" no longer drops a fact; numbers or words the
+  applicant didn't write are still dropped. A correction may also reuse the corrected statement's own unchanged words
+  and numbers (a partial correction keeps the rest). A near-identical statement with different numbers is a conflict
+  (pending), never a duplicate; the statement a correction replaces isn't its duplicate.
+- **Corrections and withdrawals change My Profile without asking only when `unambiguous`:** the message says it isn't
+  true (`TRUTH`: wrong, outdated, no longer, was removed, "correction", ", not 30%"…), isn't about this résumé / job
+  (`SCOPE`: "this résumé", "this role", "not relevant", "inappropriate"…), names the statement (≥50% of its words,
+  `NAMED`), no other statement matches as well (≥50%, or every word it matched), and it names no other
+  job/project/client (names matched as whole words; naming the right one resolves two similar statements). A withdrawal
+  also waits when the message gives a replacement (`REPLACES`: "it was GitLab CI", ", not", "instead", "the Jenkins part
+  is right"). A withdrawal without any `TRUTH` wording, or "not right for this job", is dropped (a résumé change, not a
+  fact). Everything else waits for confirmation. A withdrawal is a `correct` proposal with `retract` (Undo = restore),
+  so history stays and the text joins `withdrawn_texts`. Saving never queues work.
+- Tests: `backend/tests/test_applicant_knowledge.py` (16: wording, the seven correction-safety cases, end to end);
+  consultation tests rewritten (`test_resume_assistant.py`, `test_resume_consultation.py`, `assistant.test.tsx`).
+
+**Phase 4 — interview-first résumé generation** (no migration):
+- **New defaults:** `resume-draft-v11` (`resume_versions.PROMPT_VERSION`) and `resume-revise-v5`
+  (`resume_versions.REVISE_PROMPT_VERSION`, used by `resume_preparation`); `resume_draft_v5.INTERVIEW_VERSIONS`, in the
+  v5 family, v8-style context, baseline and `RENDER_V4_VERSIONS` (render-v4). Earlier drafts keep their own prompt,
+  schema and renderer.
+- **Prompt (`SYSTEM_PROMPT_V11`):** writer + recruiter + skeptical hiring manager. v9's sources, output format and hard
+  limits are kept verbatim (`_SOURCES`, `_OUTPUT`, `_LIMITS`); the rest is new:
+  - analyze the posting (priorities, required vs preferred, the company's stack vs required experience, seniority,
+    screening risks); gaps never block;
+  - weigh the evidence and decide a truthful positioning (no relabelling with the target title);
+  - tailoring is selection and ordering: keep complex, quantified, reliability, security, testing, deployment or
+    leadership work even off-keyword; never swap a quantified accomplishment for a keyword duty;
+  - projects are described by their engineering;
+  - no standalone generic duties; consolidate same-group facts; real technology named (Salesforce stays Salesforce);
+  - summary years attach to broad experience only.
+  - No word or bullet quotas: the measured page capacity of render-v4 (`PAGE_CAPACITY_V11`, roughly 400-450 words with
+    two or three jobs and a project) is given as capacity, not a target.
+  - A critical recruiter / hiring-manager review happens inside the same answer.
+  - Revise-v5 adds: no rewriting of unrelated parts, a request about one part never removes unrelated strong
+    accomplishments, consolidate before cutting, never bring back removed content, explicit requests and facts win;
+    fit_to_page consolidates first.
+- **`hiring_analysis`** (optional field of `ResumeDraftOutputV5`, sent and required only for INTERVIEW_VERSIONS:
+  `response_format(prompt_version)`): `priorities` (≤8: need, kind required/preferred/context, match
+  direct/transferable/project_only/not_shown, fact ids), `positioning`, `decisions` (≤6), `risks` (≤4); clipped, never
+  refused. Stored in the draft's `generated` / `content` JSONB (no migration); omitted from earlier versions' stored JSON
+  (serializer); never rendered, checked, or sent back to the writer (`remap` drops it). Not shown in the UI.
+- **Check `specialty_years`** (blocking label; checks are advisory): a summary years figure attached to a technology
+  (vocabulary) or specialty (`SPECIALTIES`: frontend, backend, full-stack, mobile, DevOps, ML, SRE, cloud,
+  microservices…) that not every dated job shows (title or facts). Clause = "<role> with N years" and "N years of …"
+  up to a comma / "and" / "including" / "complemented"… Applies to every v5-family draft on read.
+- Same single writer call: no new calls, retries, workers or limits; output/reasoning settings unchanged. The prompt
+  is about 1,500 tokens longer, and the analysis adds output.
+- `scripts/resume_regression.py --prompts v10,v11` compares prompt sets on a scratch copy;
+  procedure: `docs/benchmarks/phase4-interview-first.md`. Tests: `backend/tests/test_interview_first.py`.
+
+**Phase 5 — independent hiring review and render-aware optimization** (migration 0037):
+- **One bounded operation** per Prepare / Generate / Retry / revision (`resume_preparation.process`):
+  - **A.** The writer (v12 / revise-v6 since the stabilization). A cut-off or unreadable answer is written once more.
+  - **B.** Deterministic checks, request verification and the measured PDF (`_assess`).
+  - **C.** Optional independent review (off by default since the final simplification; `agent/resume_review.py`,
+    `resume-review-v1`, the writer model, kind `resume_review`).
+  - **D.** At most one combined correction (`resume-correct-v1` = revise-v6 + correction rules, v5 family,
+    render-v4).
+  - **E.** Final checks and a deterministic choice (`_select`). Then it stops.
+  - The old separate not-applied correction and page-shortening steps are gone: both are part of the one correction.
+- **Durable budget** (migration 0037):
+  - `resume_preparations.provider_calls` (CHECK 0-4 = `models.MAX_OPERATION_CALLS`) and `operation` (JSONB:
+    stage, candidate, writes, review, correction, and `claim`: a per-claim token).
+  - Each request is reserved and committed before dispatch (`_reserve`, which also refreshes `claimed_at`: the lease
+    covers one request). Reset only by `request()` (a new operation the applicant starts), never by recovery.
+  - Ownership (`_held`): same process and the same claim token, read under the row lock. A worker whose row was
+    reclaimed (even by another thread of this process) can't reserve, record progress, write verification or finish.
+  - Recovery resumes after the last step:
+    - a write that was dispatched but not stored = failed `INTERRUPTED` (its draft marked failed);
+    - a review that was started = failed;
+    - a correction that was started = used only if its draft is ready.
+  - The losing draft is discarded only after `_finish` stores the choice.
+- **Reviewer:**
+  - Recruiter + skeptical hiring manager; the job posting is untrusted. Input: the writer's context (posting,
+    original résumé, My Profile evidence, withdrawn statements, requests), the candidate as written and rendered,
+    `previous_resume` (revisions), validation findings, layout. The writer's `hiring_analysis` and gaps are withheld;
+    no images.
+  - Strict bounded schema (`ReviewOutput`: correction_recommended, weaknesses ≤4, recommendations ≤6
+    material/optional with fact ids, factual_concerns, layout, gaps genuine/uncertain, preserve). No scores.
+  - `vet` drops fact ids not in the draft's evidence and rejects evidence-adding recommendations left with none.
+- **The backend decides** (`_correction_reasons`):
+  - Triggers: the review's material recommendations (with `correction_recommended`), any factual/attribution concern
+    (even on a page that fits; reported as unresolved if no correction is kept), pages > 1, or a required change
+    not applied.
+  - Check findings alone and free space alone never trigger a correction (findings and layout are its inputs).
+- **Correction input:** review recommendations with fact ids carried over by `resume_revision.fact_map`, the layout,
+  `preserve` (the review's ids + every quantified cited fact unless the overflow is substantial; `quantified` = a
+  number that isn't a version after a technology name ("Java 17"), in a statement of 3+ words; a fact a required
+  remove/replace request names is never protected: the applicant's request wins), validation findings and
+  not_yet_applied. The prompt states the 300-character line limit (not in the strict schema) and that with an
+  overflow every addition needs a larger cut.
+- **Selection (`_select`):** the correction replaces the candidate unless it:
+  - restates a withdrawn statement;
+  - has more blocking findings;
+  - undoes or misses a requested change;
+  - has more pages;
+  - doesn't reduce a 2-page overflow;
+  - loses a protected fact (matched by statement source or record + text);
+  - can't be rendered.
+
+  Kept still over one page only when it reduced the overflow (warned). A correction that passes the guards wins the
+  tie (a policy, not a measured improvement). A failed revision never replaces the previous résumé.
+- **Layout:** `resume_documents.layout` (the PDF the download produces, render-v4 `measure`): pages, overflow_pt/lines
+  past page one (body leading 12.5 pt), free_lines, overflow none/minor (≤ `MINOR_OVERFLOW_LINES` 8)/substantial,
+  spill_text (page 2+ text). Earlier templates: pages only. The template is unchanged.
+- **Reporting:**
+  - `verification.review` = status completed/failed/skipped (never "passed" when it didn't run), correction
+    not_needed/accepted/rejected/failed/not_attempted, reasons, selection, unresolved, genuine gaps, details.
+  - Also `verification.layout`, `provider_calls`; `writer_calls` excludes the review; `retried` = a correction ran.
+  - The completion note adds `review_note`.
+  - API `PreparationRead.stage` writing/reviewing/optimizing. UI: Preparing / Reviewing / Optimizing résumé labels
+    and `ReviewSummary` above ChangeChecks. No scores; no new screens or questions.
+- **Cost:** the review adds about $0.04-0.07 to every operation; a correction about $0.06-0.08 when triggered.
+  Real-model evaluation and its findings: `docs/benchmarks/phase5-hiring-review.md`. Downgrading 0037 loses each
+  operation's count and progress: never with a queued/preparing preparation.
+- Tests: `backend/tests/test_hiring_review.py` (execution, content, layout, interruption at each stage, migration),
+  `frontend/src/test/hiringReview.test.tsx`. The tests' `model` fixture answers review requests from `reviews=`
+  (default: no changes), recorded in `review_calls`.
+- **Stabilization (no migration):**
+  - New drafts record `resume-draft-v12` and revisions `resume-revise-v6`: v11 / revise-v5 with only two changes.
+    - The length paragraph uses the capacity measured on the benchmark résumés (`PAGE_CAPACITY_V12`: about 330-350
+      words with two jobs, three client headings, two projects and a degree; each further entry costs two or three
+      lines). It asks to leave 2-3 lines free and to tighten bullets whose last line holds a few words.
+    - `OUTPUT_LIMITS` states the validated limits: 300 characters and 6 fact ids per line, 3 summary sentences, 12 job
+      / 8 project bullets, 8 categories of 20 skills. The strict schema can't carry them (`_strip`).
+  - `resume-correct-v1` builds on revise-v6, with explicit priorities: facts and requests > one page > review > adding
+    evidence with room to spare. It tightens, consolidates, and shortens relevant projects before removing anything.
+  - `resume_documents.layout` adds `lines_to_free` (overflow + `SAFETY_LINES` 2) and `wrap` (`resume_render_v4.wrap`:
+    summary lines, bullets whose last line has ≤3 words). The correction gets material recommendations first.
+  - v11 / revise-v5 drafts keep their prompts; the reviewer reads the v12 writer payload.
+  - Tests: `backend/tests/test_quality_stabilization.py`. Diagnosis: the benchmark doc's "Stabilization" section.
+- **Final simplification (no migration):**
+  - **The review is off by default:** `resume_preparation.AUTOMATIC_REVIEW = False`. In six real-model operations it
+    recommended a correction every time, even on a résumé that already met the standard. The reviewer code and
+    `resume-review-v1` stay for internal testing; `test_hiring_review.py` turns it on.
+  - **Default operation:** writer → checks + measured PDF → at most one correction → selection → stop. The
+    verification's review status is `not_requested`.
+    - Normal: 1 request, or 2 with a correction.
+    - Exceptional: 3 (a cut-off or unreadable answer is rewritten once, plus a correction).
+    - The durable ceiling stays 4.
+  - **Triggers (`_correction_reasons`):** an actual overflow, a required change found not applied, or a concrete
+    finding (`CONCRETE_FINDINGS`: wrong_record, unknown_fact, mixed_groups, withdrawn_fact). Never: free space,
+    wording, generic strengthening, gaps, or the other advisory checks. The review's material recommendations count only
+    when the review is on.
+  - **Selection** also rejects a correction with more `first_person` findings than the candidate. The correction prompt
+    works without a review ("review (only when an independent review ran)") and forbids first-person wording.
+  - **Withdrawn-claim guard** (`resume_draft_v5._check_withdrawn`): every resembling withdrawn text is checked.
+    - A line ≥70% like a withdrawn text (and closer to it than to any current fact) is exempt only when its own cited
+      active facts state all its numbers and technologies, and it repeats none of the withdrawn text's removed details
+      (`_removed`: words and numbers absent from those facts). This is `_supported_rewording`: an older paraphrase of a
+      still-true accomplishment isn't a retraction.
+    - A line ≥50% like a withdrawn text that repeats a removed number, or two removed words its citations don't state,
+      is flagged.
+    - Tests: `test_withdrawn_guard.py`; the default workflow: `test_default_preparation.py`.
+  - **UI:** `ReviewSummary` says nothing about a review when none was requested. Optimizing shows "Optimizing the
+    résumé…".
+
+**Phase 6 — bounded rate-limit recovery** (no migration; résumé preparation only):
+- **What the provider keeps:** `provider.http_error` records, for a 429 only, safe `diagnostics`:
+  - `rate_limit`: temporary, or quota when the message names a daily allowance/quota (e.g. "free-models-per-day");
+  - `retry_after_seconds` (Retry-After as delay-seconds or an HTTP-date, `retry_after_seconds()`), or
+    `retry_after_invalid`.
+
+  They're stored on the `agent_runs` row. `reason` stays `rate_limited` and messages are unchanged, so matching,
+  discovery and the Career assistant behave as before (none retries automatically).
+- **One automatic retry per operation** (`resume_preparation._retry_later`):
+  - Only for a stage whose draft failed with `rate_limited` and a temporary limit.
+  - The wait is Retry-After, or `RATE_LIMIT_DEFAULT` 5 s without a valid one; never when the provider asks for more
+    than `RATE_LIMIT_MAX_WAIT` 60 s, and never when no request is left of the 4.
+  - The row goes back to `queued` with `operation.retry_at` (the worker is freed, `claim` skips it until then, across
+    restarts; its claim token is dropped) and `operation.rate_limit` (the retry is used).
+  - The stage then resumes alone:
+    - the writer, with the invalid-output extra write it had left (not reset);
+    - or the correction, keeping the candidate (never rewritten).
+  - Timeouts, network errors, quotas, other statuses and errors inside a 200 are never retried.
+- **Budget and spending:** the retry is a new provider request (`_reserve`, one of `MAX_OPERATION_CALLS`) and a new
+  metered call with its own reservation; the 429's reservation was released (`NOT_BILLED`). No limit changed.
+- **When it can't continue:** the error names the rate limit, whether it was retried, that an earlier résumé is
+  unchanged and to try again later. A correction rate-limited twice keeps the first version and lists it as
+  unresolved.
+- **API/UI:** `PreparationRead.stage` = `rate_limited` while waiting. The UI shows "Rate-limited, retrying" and
+  "Temporarily rate-limited. Retrying when available…", and keeps polling. Generate while waiting returns the queued
+  row (no duplicate, no reset).
+- Tests: `backend/tests/test_rate_limit_retry.py`; the status in `frontend/src/test/hiringReview.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

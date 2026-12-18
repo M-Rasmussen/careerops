@@ -8,10 +8,17 @@ import { renderAt, spiedAdapter } from "./render";
 
 const panel = (name: "Resume" | "Cover letter") => screen.getByRole("region", { name });
 
+/** The Preparation page keeps application documents in a collapsed section (read when opened). */
+async function openDocuments() {
+  const summary = await screen.findByText("Application documents", { exact: false, selector: "summary" });
+  if (!summary.closest("details")!.open) await userEvent.click(summary); // open by default once submitted
+  await screen.findByRole("region", { name: "Resume" });
+}
+
 async function openDraft(adapter: DataAdapter, id?: string) {
   const draftId = id ?? (await adapter.listApplications({ status: "preparing" }, 50, 0))[0].id;
   renderAt(`/applications/drafts/${draftId}`, adapter);
-  await screen.findByRole("region", { name: "Resume" });
+  await openDocuments();
   return draftId;
 }
 

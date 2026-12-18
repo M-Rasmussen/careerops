@@ -9,10 +9,10 @@ afterEach(() => vi.unstubAllGlobals());
 const analyzeForm = () => screen.findByRole("form", { name: "Analyze a saved job" });
 
 describe("AI matching page", () => {
-  it("is reachable from the sidebar and never starts an analysis on load", async () => {
+  it("stays reachable by its link (not in the navigation) and never starts an analysis on load", async () => {
     const adapter = spiedAdapter();
-    renderAt("/", adapter);
-    await userEvent.click(screen.getByRole("link", { name: "AI matching" }));
+    renderAt("/matching", adapter);
+    expect(within(screen.getByRole("navigation", { name: "Main" })).queryByRole("link", { name: /AI matching/ })).toBeNull();
     expect(await screen.findByRole("heading", { name: "AI matching" })).toBeInTheDocument();
     await screen.findByText("Backend Engineer (Python) at Lumen Harbor Labs"); // seeded previous assessment
     expect(adapter.getAIStatus).toHaveBeenCalled();

@@ -32,7 +32,7 @@ describe("Saved Jobs application actions", () => {
     });
     renderAt("/jobs", adapter);
     await screen.findByText("Kestrel Data Co.", { selector: "strong" });
-    const start = within(row("Kestrel Data Co.")).getByRole("button", { name: /Start application for Python Developer/ });
+    const start = within(row("Kestrel Data Co.")).getByRole("button", { name: /Prepare application for Python Developer/ });
     await userEvent.click(start);
     expect(start).toHaveTextContent("Starting…");
     expect(start).toBeDisabled();
@@ -43,50 +43,50 @@ describe("Saved Jobs application actions", () => {
     expect(await screen.findByRole("heading", { name: "Python Developer" })).toBeInTheDocument();
     expect(window.location.pathname).toMatch(/^\/applications\/drafts\/[\w-]+$/);
     expect(screen.getByText("Preparing", { selector: ".badge" })).toBeInTheDocument();
-    expect(screen.getByText(/Preparation started/)).toBeInTheDocument();
+    expect(screen.getByText(/started /)).toBeInTheDocument();
     expect(adapter.createApplication).not.toHaveBeenCalled();
   });
 
-  it("shows Continue application and a Preparing badge for an existing draft, without creating another", async () => {
+  it("shows Continue application for an existing draft, without creating another", async () => {
     const adapter = spiedAdapter();
-    renderAt("/jobs", adapter);
+    renderAt("/jobs?show=preparing", adapter);
     await screen.findByText("Quarry Lane Studio", { selector: "strong" });
     const r = row("Quarry Lane Studio");
-    expect(within(r).getByText("Preparing", { selector: ".badge" })).toBeInTheDocument();
-    expect(within(r).queryByRole("button", { name: /Start application/ })).not.toBeInTheDocument();
+    expect(within(r).queryByText("Preparing", { selector: ".badge" })).not.toBeInTheDocument(); // the view says so already
+    expect(within(r).queryByRole("button", { name: /Prepare application/ })).not.toBeInTheDocument();
     await userEvent.click(within(r).getByRole("link", { name: /Continue application for Junior Developer/ }));
     expect(await screen.findByRole("heading", { name: "Junior Developer" })).toBeInTheDocument();
     expect(adapter.startApplicationDraft).not.toHaveBeenCalled();
     // No posting link was ever saved for this fictional job: an honest unavailable state.
-    expect(screen.getByText(/No employer application or posting link is available/)).toBeInTheDocument();
+    expect(screen.getByText(/No employer application or posting link for this job/)).toBeInTheDocument();
     expect(screen.getByText("No job description was saved for this job.")).toBeInTheDocument();
   });
 
   it("shows submitted applications as such, with no way to start another draft", async () => {
-    renderAt("/jobs", spiedAdapter());
+    renderAt("/jobs?show=submitted", spiedAdapter());
     await screen.findByText("Lumen Harbor Labs", { selector: "strong" });
     const r = row("Lumen Harbor Labs");
     expect(within(r).getByText("Interviewing", { selector: ".badge" })).toBeInTheDocument();
-    expect(within(r).getByRole("link", { name: /View application/ })).toHaveAttribute("href", "/applications");
-    expect(within(r).queryByRole("button", { name: /Start application/ })).not.toBeInTheDocument();
+    expect(within(r).getByRole("link", { name: /View application/ })).toHaveAttribute("href", "/applications?view=submitted");
+    expect(within(r).queryByRole("button", { name: /Prepare application|Mark as applied/ })).not.toBeInTheDocument();
   });
 
   it("reports a failed start and lets the user try again", async () => {
     const adapter = spiedAdapter({ startApplicationDraft: async () => { throw new Error("Cannot reach the CareerOps API."); } });
     renderAt("/jobs", adapter);
     await screen.findByText("Kestrel Data Co.", { selector: "strong" });
-    await userEvent.click(within(row("Kestrel Data Co.")).getByRole("button", { name: /Start application/ }));
+    await userEvent.click(within(row("Kestrel Data Co.")).getByRole("button", { name: /Prepare application/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Couldn't start the application for “Python Developer”: Cannot reach/);
-    await waitFor(() => expect(within(row("Kestrel Data Co.")).getByRole("button", { name: /Start application/ })).toBeEnabled());
+    await waitFor(() => expect(within(row("Kestrel Data Co.")).getByRole("button", { name: /Prepare application/ })).toBeEnabled());
     expect(window.location.pathname).toBe("/jobs");
   });
 
   it("removing a job with a draft keeps the draft", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const adapter = spiedAdapter();
-    renderAt("/jobs", adapter);
+    renderAt("/jobs?show=preparing", adapter);
     await screen.findByText("Quarry Lane Studio", { selector: "strong" });
-    await userEvent.click(within(row("Quarry Lane Studio")).getByRole("button", { name: /Remove from saved/ }));
+    await userEvent.click(within(row("Quarry Lane Studio")).getByRole("button", { name: /^Remove .* from saved jobs$/ }));
     expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Your application draft is kept"));
     await waitFor(() => expect(screen.queryByText("Quarry Lane Studio", { selector: "strong" })).not.toBeInTheDocument());
     const drafts = await adapter.listApplications({ status: "preparing" }, 50, 0);
@@ -102,27 +102,31 @@ describe("Application preparation page", () => {
     renderAt(`/applications/drafts/${id}`, spiedAdapter());
     expect(await screen.findByRole("heading", { name: "Backend Developer (Python)" })).toBeInTheDocument();
     expect(screen.getByText("Kestrel Data Co.")).toBeInTheDocument();
-    const facts = screen.getByRole("region", { name: "Job information" });
+    const facts = screen.getByText("Job details").closest("details")!;
+    expect(facts).not.toHaveAttribute("open"); // the description is one click away
     const detail = await first.getApplicationPreparation(id);
-    expect(within(facts).getByText(detail.posting!.employment_type ?? "Not stated")).toBeInTheDocument();
-    const apply = within(screen.getByRole("region", { name: "Employer application" })).getByRole("link", { name: /Open employer application/ });
+    expect(within(facts).getByText(detail.posting!.employment_type ?? "Not stated", { selector: "dd" })).toBeInTheDocument();
+    expect(within(facts).getByRole("heading", { name: "Job description", hidden: true })).toBeInTheDocument();
+    const apply = within(screen.getByRole("group", { name: "Application actions" })).getByRole("link", { name: /Open employer application/ });
     expect(apply).toHaveAttribute("href", detail.posting!.application_url);
     expect(apply).toHaveAttribute("target", "_blank");
     expect(apply).toHaveAttribute("rel", "noopener noreferrer");
-    expect(within(facts).getByText("Full job description")).toBeInTheDocument();
-    const docs = screen.getByRole("region", { name: "Application documents" });
+    expect(screen.queryByRole("region", { name: "Applicant profile" })).not.toBeInTheDocument(); // My Profile is the source
+    expect(screen.queryByRole("button", { name: /Generate/ })).not.toBeInTheDocument(); // one generation path: Prepare résumé
+    await userEvent.click(screen.getByText("Application documents", { exact: false, selector: "summary" }));
+    const docs = await screen.findByRole("region", { name: "Application documents" });
     expect(await within(docs).findByText("No resume selected.")).toBeInTheDocument(); // nothing is chosen automatically
     expect(within(docs).getByText("No cover letter selected.")).toBeInTheDocument();
     await userEvent.click(apply);
     expect((await first.getApplicationPreparation(id)).status).toBe("preparing"); // opening the link changes nothing
-    expect(screen.getAllByRole("link", { name: /Back to Saved Jobs/ })[0]).toHaveAttribute("href", "/jobs");
+    expect(screen.getByRole("link", { name: /← Applications/ })).toHaveAttribute("href", "/applications");
   });
 
   it("shows a useful error with retry when the draft can't be loaded", async () => {
     renderAt("/applications/drafts/missing", spiedAdapter());
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load this application draft: Application not found");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load this application: Application not found");
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Back to Saved Jobs/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /← Applications/ })).toBeInTheDocument();
   });
 });
 
@@ -152,9 +156,15 @@ describe("Applications page", () => {
     const preparing = await screen.findByRole("region", { name: "Preparing" });
     expect(within(preparing).getByText("Quarry Lane Studio")).toBeInTheDocument();
     expect(within(preparing).getByRole("link", { name: /Continue application/ })).toHaveAttribute("href", expect.stringMatching(/^\/applications\/drafts\//));
+    expect(within(preparing).queryByText("Preparing", { selector: ".badge" })).not.toBeInTheDocument();
+    expect(within(preparing).getByRole("button", { name: /Mark as applied for Junior Developer/ })).toBeInTheDocument();
+    expect(within(preparing).getByRole("button", { name: /Delete draft for Junior Developer/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Submitted" }));
     await screen.findByText("Lumen Harbor Labs");
+    expect(window.location.search).toBe("?view=submitted");
     const table = screen.getByRole("table");
     expect(within(table).queryByText("Quarry Lane Studio")).not.toBeInTheDocument();
+    expect(within(table).getAllByRole("link", { name: /^Open workspace/ })[0]).toHaveAttribute("href", expect.stringMatching(/^\/applications\/drafts\//));
   });
 });
 
@@ -191,7 +201,7 @@ describe("live adapter drafts", () => {
 describe("Mark as applied", () => {
   it("marks a Preparing draft applied from Saved Jobs, on the date chosen, without a second record", async () => {
     const adapter = spiedAdapter();
-    renderAt("/jobs", adapter);
+    renderAt("/jobs?show=all", adapter);
     await screen.findByText("Quarry Lane Studio", { selector: "strong" });
     await userEvent.click(within(row("Quarry Lane Studio")).getByRole("button", { name: /Mark as applied for Junior Developer/ }));
     const dialog = screen.getByRole("dialog", { name: /Mark “Junior Developer at Quarry Lane Studio” as applied/ });
@@ -219,8 +229,8 @@ describe("Mark as applied", () => {
     expect(adapter.createApplication).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /Mark as applied/ }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm applied" }));
-    expect(await screen.findByText(/recorded as submitted. Manage it on the/)).toBeInTheDocument();
-    expect(screen.getByText(/its drafts are read-only/)).toBeInTheDocument(); // résumé drafts kept, as for any submission
+    expect(await screen.findByText(/This application is recorded as submitted\. Its résumé/)).toBeInTheDocument();
+    expect(screen.getByText(/This application is submitted: its résumé is shown as it was prepared/)).toBeInTheDocument(); // kept
     expect(screen.queryByRole("button", { name: /Mark as applied/ })).not.toBeInTheDocument();
     expect((await adapter.getApplicationPreparation(id))).toMatchObject({ id, status: "applied" });
   });

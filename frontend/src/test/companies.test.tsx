@@ -5,13 +5,22 @@ import { renderAt, spiedAdapter } from "./render";
 const companyRow = (name: string) => screen.getByText(name, { selector: "strong" }).closest("tr")!;
 
 describe("Company directory", () => {
-  it("is in the sidebar and lists employers by name with status, ATS, and job counts (no ranking)", async () => {
+  it("is reached through Manage sources and lists watched and verified employers first, with status, ATS, and job counts (no ranking)", async () => {
     const adapter = spiedAdapter();
-    renderAt("/", adapter);
-    await userEvent.click(screen.getByRole("link", { name: "Company directory" }));
-    expect(await screen.findByRole("heading", { name: "Company directory" })).toBeInTheDocument();
+    renderAt("/discovery", adapter);
+    expect(within(screen.getByRole("navigation", { name: "Main" })).queryByRole("link", { name: /Company directory/ })).toBeNull();
+    await userEvent.click(await screen.findByRole("link", { name: "Manage sources" }));
+    expect(await screen.findByRole("heading", { name: "Manage sources" })).toBeInTheDocument();
+    // Still part of job discovery in the navigation.
+    expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Discover jobs" })).toHaveClass("active");
+    expect(screen.getByLabelText("Sort")).toHaveValue("useful");
     const names = (await screen.findAllByText(/./, { selector: "td[data-label=Company] > strong" })).map((n) => n.textContent);
-    expect(names).toEqual([...names].sort((a, b) => a!.toLowerCase().localeCompare(b!.toLowerCase())));
+    expect(names.indexOf("Lumen Harbor Labs")).toBeLessThan(names.indexOf("Orbital Fern")); // watched + verified first
+    await userEvent.selectOptions(screen.getByLabelText("Sort"), "name");
+    await waitFor(() => {
+      const sorted = screen.getAllByText(/./, { selector: "td[data-label=Company] > strong" }).map((n) => n.textContent);
+      expect(sorted).toEqual([...sorted].sort((a, b) => a!.toLowerCase().localeCompare(b!.toLowerCase())));
+    });
     expect(screen.queryByText(/^P[123]$/)).toBeNull();
     expect(screen.queryByLabelText("Priority")).toBeNull();
     const lumen = companyRow("Lumen Harbor Labs");

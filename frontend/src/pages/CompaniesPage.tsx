@@ -20,7 +20,7 @@ const DISCOVERY_LABELS: Record<Company["discovery_status"], string> = {
 const IDENTITY_LABELS: Record<Company["verification_status"], string> = {
   verified: "Verified domain", provider_reported: "Reported by job feed", unresolved: "Unresolved (name only)",
 };
-const DEFAULT_QUERY: CompanyQuery = { q: "", ats_status: "", origin: "", sort: "name" };
+const DEFAULT_QUERY: CompanyQuery = { q: "", ats_status: "", origin: "", sort: "useful" };
 
 export function CompaniesPage() {
   const data = useData();
@@ -53,8 +53,9 @@ export function CompaniesPage() {
     <>
       <div className="page-head">
         <div>
-          <h1>Company directory</h1>
-          <p className="page-sub">Employers you watch or that discovery found, and their job boards. Every employer is treated the same; a verified board means its official job API answered.</p>
+          <Link className="btn btn-small btn-ghost" to="/discovery">← Discover jobs</Link>
+          <h1>Manage sources</h1>
+          <p className="page-sub">Employers and their official job boards. Watched employers, verified boards and employers with jobs are listed first; a verified board means its official job API answered.</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => setShowForm((v) => !v)} aria-expanded={showForm}>
           {showForm ? "Close form" : "Add company"}
@@ -82,7 +83,7 @@ export function CompaniesPage() {
           </label>
           <label>Sort
             <select value={query.sort} onChange={(e) => set({ sort: e.target.value as CompanyQuery["sort"] })}>
-              <option value="name">Name</option><option value="jobs">Most jobs</option><option value="last_seen">Recently seen</option>
+              <option value="useful">Watched and verified first</option><option value="name">Name</option><option value="jobs">Most jobs</option><option value="last_seen">Recently seen</option>
             </select>
           </label>
         </div>
