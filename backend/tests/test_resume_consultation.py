@@ -15,7 +15,7 @@ from app.agent.provider import ProviderError
 from app.config import get_generation_settings
 from app.main import app
 from app.models import AgentRun, DocumentDraft, ProfileStatement, ResumePreparation
-from app.services import resume_preparation
+from app.services import resume_documents, resume_preparation
 from tests.test_ai_usage import CHEAP, LOCAL, SETTINGS, FakeCatalog, factory  # noqa: F401 (fixture)
 from tests.test_applicant_info import ok
 from tests.test_conversations import answer, send, url
@@ -39,6 +39,7 @@ def test_enough_knowledge_writes_the_resume_at_once(client: TestClient, db_sessi
     app_id, provider = ready(client, factory, model)
     assert ok(client.get(prep_url(app_id)))["status"] == "ready"
     assert len(drafts(db_session, app_id)) == 1 and len(provider.calls) == 1  # one résumé, no question call
+    assert provider.review_calls == []  # no independent review by default: a valid one-page résumé is one request
 
 
 # 4. New experience after a résumé exists: remembered, nothing regenerated.
@@ -102,24 +103,33 @@ def test_pending_changes_survive_restarts_and_failures_and_the_resume_is_kept(
     assert done["status"] == "ready" and done["draft_id"] != current and done["requests"] == []
 
 
-# 8. A two-page result gets exactly one shortening attempt.
+# 8. A two-page result gets the one combined correction (Phase 5), kept only if it fits or reduces the overflow.
+def overflow(pages: int, lines: int = 3) -> dict:
+    return {"pages": pages, "renderer": "resume-render-v4", "overflow_lines": lines if pages > 1 else 0,
+            "overflow_pt": lines * 12.5 if pages > 1 else 0.0, "free_lines": 0 if pages > 1 else 4,
+            "overflow": "minor" if pages > 1 else "none", "spill_text": "Education" if pages > 1 else ""}
+
+
 @pytest.mark.parametrize("pages, fits", [([2, 1], True), ([2, 2], False)])
-def test_one_shortening_attempt_for_an_overflowing_resume(
+def test_one_combined_correction_for_an_overflowing_resume(
         client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch, pages: list[int], fits: bool) -> None:
-    measured = iter([*pages, 9, 9])
-    monkeypatch.setattr(resume_preparation, "_pages", lambda *_: next(measured))
+    measured = iter([overflow(n) for n in pages] + [overflow(9)] * 2)
+    monkeypatch.setattr(resume_documents, "layout", lambda *_: next(measured))
     shorter = {**FIRST, "projects": [], "omitted": ["P1"]}
     app_id, provider = ready(client, factory, model, reply(shorter))
-    assert writer_calls(provider) == 2  # the generation and one shortening attempt, never more
-    assert json.loads(provider.calls[-1][1]["content"])["fit_to_page"] == {"pages": 2}
+    assert writer_calls(provider) == 2 and provider.review_calls == []  # writer + one correction, no review
+    sent = json.loads(provider.calls[-1][1]["content"])  # the combined correction: measured layout and findings
+    assert sent["layout"]["overflow_lines"] == 3 and "spill_text" in sent["layout"] and "review" not in sent
     prep = ok(client.get(prep_url(app_id)))
     kept = db_session.get(DocumentDraft, uuid.UUID(prep["draft_id"]))
     assert kept.verification["page"] == {"pages": 1 if fits else 2, "attempted": True, "corrected": fits, "fits": fits}
+    assert kept.verification["review"]["correction"] == ("accepted" if fits else "rejected")
     assert sorted(d.status for d in drafts(db_session, app_id)) == ["discarded", "ready"]
-    assert kept.revision_of is None  # the shortened initial résumé is still the initial résumé
+    assert kept.revision_of is None  # the corrected initial résumé is still the initial résumé
     note = ok(client.get(url(app_id)))["messages"][-1]["content"]
-    assert ("shortened it to fit" in note) if fits else ("one-page check failed" in note)
+    assert ("One automatic optimization was applied (to fit one page)" in note) if fits else ("Still 2 pages" in note)
+    assert "review" not in note.lower()
 
 
 # 9. Manual edits: preview and page count, no model call.
@@ -150,25 +160,27 @@ def test_each_task_uses_its_configured_model(client: TestClient, db_session: Ses
     resume_preparation.run_next(factory, tasks, provider=provider, catalog=FakeCatalog())
     ok(send(client, app_id, "About twelve.", model_id=CHEAP.id))
     used = [(r.kind, r.model) for r in db_session.scalars(select(AgentRun).order_by(AgentRun.started_at))]
-    assert used == [("resume_generation", CHEAP.model), ("assistant_chat", LOCAL.model)]
+    assert used == [("resume_generation", CHEAP.model), ("assistant_chat", LOCAL.model)]  # no review by default
 
 
-# 11. Retries are bounded: never more than MAX_WRITER_CALLS writer calls in one step, and nothing re-queues itself.
+# 11. Retries are bounded: never more than MAX_OPERATION_CALLS provider requests in one operation, and nothing
+# re-queues itself.
 def test_retries_are_bounded(client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any,  # noqa: F811
                              monkeypatch: pytest.MonkeyPatch) -> None:
     app_id, provider = ready(client, factory, model)
-    # Unreadable twice: two attempts, then failed (the previous résumé stays).
+    # Unreadable twice: two attempts, then failed (the previous résumé stays); nothing to review.
     current = ok(client.get(prep_url(app_id)))["draft_id"]
     with factory() as session:
         resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
                                    change=change("Shorten it."))
     provider._replies += [reply("not json"), reply("not json"), reply(FIRST)]
-    before = writer_calls(provider)
+    before, reviews = writer_calls(provider), len(provider.review_calls)
     work(factory, provider)
-    assert writer_calls(provider) - before == 2
+    assert writer_calls(provider) - before == 2 and len(provider.review_calls) == reviews
     assert ok(client.get(prep_url(app_id)))["draft_id"] == current and not work(factory, provider)
-    # Every corrective step at once (a failure, a missed change, an overflow): at most four calls.
-    monkeypatch.setattr(resume_preparation, "_pages", lambda *_: 2)
+    # Every corrective condition at once (an unreadable answer, a missed change, an overflow): writer twice and one
+    # correction = three requests, the default's exceptional maximum (the database ceiling stays four).
+    monkeypatch.setattr(resume_documents, "layout", lambda *_: overflow(2))
     with factory() as session:
         resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
                                    change=change("Take Jira out.", {"action": "remove", "where": "Example Telecom",
@@ -176,12 +188,15 @@ def test_retries_are_bounded(client: TestClient, db_session: Session, factory: C
     provider._replies[:] = [reply("not json"), reply(FIRST), reply(FIRST), reply(FIRST), reply(FIRST), reply(FIRST)]
     before = writer_calls(provider)
     work(factory, provider)
-    assert writer_calls(provider) - before == resume_preparation.MAX_WRITER_CALLS == 4
+    prep = db_session.get(ResumePreparation, uuid.UUID(app_id))
+    db_session.refresh(prep)
+    assert writer_calls(provider) - before == 3 and prep.provider_calls == 3 and provider.review_calls == []
+    assert resume_preparation.MAX_OPERATION_CALLS == 4
     assert ok(client.get(prep_url(app_id)))["status"] == "ready" and not work(factory, provider)
 
 
-# E. A change the revision didn't make stays pending (marked), the applied ones leave; page fitting keeps each applied
-# change (a shorter version that trades one requested change for another is refused).
+# E. A change the revision didn't make stays pending (marked), the applied ones leave; the combined correction must keep
+# each applied change (a shorter version that trades one requested change for another is refused).
 def test_unapplied_requests_stay_and_shortening_keeps_each_applied_change(
         client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,12 +209,12 @@ def test_unapplied_requests_stay_and_shortening_keeps_each_applied_change(
             resume_preparation.request(session, SETTINGS, uuid.UUID(app_id), task="revise", model_id=CHEAP.id,
                                        change=c, start=False)
         session.commit()
-    measured = iter([2, 1, 9, 9])
-    monkeypatch.setattr(resume_preparation, "_pages", lambda *_: next(measured))
+    measured = iter([overflow(2), overflow(1)])
+    monkeypatch.setattr(resume_documents, "layout", lambda *_: next(measured))
     traded = {**FIRST, "experience": [{"ref": "X1", "bullets": [
         b("Resolved failures across 152 daily automated tests", "X1.5"),
         b("Built Kafka streaming pipelines for claims", "X1.5")]}]}  # shorter, but "flows" is gone
-    provider._replies += [reply(FIRST), reply(FIRST), reply(traded)]  # revision, corrected attempt, shortening
+    provider._replies += [reply(FIRST), reply(traded)]  # the revision, then the one combined correction
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id, "task": "generate"}), 202)
     assert work(factory, provider)
     prep = ok(client.get(prep_url(app_id)))

@@ -789,6 +789,108 @@ SYSTEM_PROMPT_REVISE_V5 = SYSTEM_PROMPT_V11 + _revise_v5(SYSTEM_PROMPT_REVISE_V2
 SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V11: SYSTEM_PROMPT_V11, PROMPT_VERSION_REVISE_V5: SYSTEM_PROMPT_REVISE_V5}
 
 
+# resume-draft-v12 / resume-revise-v6 (Phase 5 stabilization): v11 / revise-v5 with two measured corrections only.
+# (1) Length: v11's "roughly 400-450 words" overstated the page. Measured on the Phase 4 and Phase 5 benchmark résumés
+# (two jobs, three client headings, two or three projects, one degree), one page held about 340 words of summary, skills
+# and bullets; résumés a line or two over moved a whole section to page two, and bullets ending in a one-to-three-word
+# line used 2-5 lines. (2) The structured output limits validation enforces (the strict schema sent to the model can't
+# carry them) are stated. Everything else (sources, selection, analysis, output format, hard limits) is v11's text.
+PROMPT_VERSION_V12 = "resume-draft-v12"
+PROMPT_VERSION_REVISE_V6 = "resume-revise-v6"
+PAGE_CAPACITY_V12 = "about 330-350 words of summary, skills and bullets"
+OUTPUT_LIMITS = """- Limits (an answer that breaks one is refused whole): each summary sentence and bullet at most 300 characters and
+  at most 6 fact ids; the summary at most 3 sentences; at most 12 bullets per job and 8 per project; at most 8 skill
+  categories of at most 20 skills each.
+"""
+_V12_LENGTH = f"""Length: one full, readable page is the goal: concise and prioritized, with no padding and no valuable accomplishment
+cut needlessly. Measured on this layout, one page holds {PAGE_CAPACITY_V12} with two jobs (one with three client
+headings), two projects and one degree; every further job, client heading or project takes two or three lines of
+that room. A resume a line or two over the page moves a whole section to page two, so leave 2-3 lines free. Every
+rendered line counts in full: when a bullet's last line would hold only a few words, tighten the bullet so it ends a
+line earlier. Keep the summary to two or three short sentences that don't repeat the bullets. That is the page's
+capacity, not a target: the rendered page is measured after you answer.
+"""
+
+
+def _v12(prompt: str) -> str:
+    old = OLD_LENGTH_V11
+    out_marker = "- hiring_analysis (never shown on the resume; kept for review)"
+    assert prompt.count(old) == 1 and prompt.count(out_marker) == 1
+    return prompt.replace(old, _V12_LENGTH).replace(out_marker, OUTPUT_LIMITS + out_marker)
+
+
+OLD_LENGTH_V11 = SYSTEM_PROMPT_V11[SYSTEM_PROMPT_V11.index("Length: one full"):
+                                   SYSTEM_PROMPT_V11.index("rendered page is measured after you answer.\n") +
+                                   len("rendered page is measured after you answer.\n")]
+SYSTEM_PROMPT_V12 = _v12(SYSTEM_PROMPT_V11)
+SYSTEM_PROMPT_REVISE_V6 = SYSTEM_PROMPT_V12 + _revise_v5(SYSTEM_PROMPT_REVISE_V2[len(SYSTEM_PROMPT_V8):])
+assert SYSTEM_PROMPT_REVISE_V6 == _v12(SYSTEM_PROMPT_REVISE_V5)  # the same two changes, nothing else
+INTERVIEW_VERSIONS = (*INTERVIEW_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+RENDER_V4_VERSIONS = (*RENDER_V4_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+V8_VERSIONS = (*V8_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+REVISING = (*REVISING, PROMPT_VERSION_REVISE_V6)
+FAMILY = (*FAMILY, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, PROMPT_VERSION_V12, PROMPT_VERSION_REVISE_V6)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V6)
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V12: SYSTEM_PROMPT_V12, PROMPT_VERSION_REVISE_V6: SYSTEM_PROMPT_REVISE_V6}
+
+
+# resume-correct-v1 (Phase 5): the one combined correction of a candidate résumé after the independent hiring review
+# and the PDF measurement. revise-v6's standards and revision rules, plus the review's recommendations (advice, never
+# evidence), the measured layout (how many lines to free, which bullets waste a line), the accomplishments that must
+# stay, and the deterministic findings, in an explicit order of priority: facts and requests, then one page, then the
+# review. Same schema, checks, assembly and renderer (resume-render-v4); the backend decides whether it runs (at most
+# once) and whether its result replaces the candidate.
+PROMPT_VERSION_CORRECT = "resume-correct-v1"
+INTERVIEW_VERSIONS = (*INTERVIEW_VERSIONS, PROMPT_VERSION_CORRECT)
+RENDER_V4_VERSIONS = (*RENDER_V4_VERSIONS, PROMPT_VERSION_CORRECT)
+V8_VERSIONS = (*V8_VERSIONS, PROMPT_VERSION_CORRECT)
+REVISING = (*REVISING, PROMPT_VERSION_CORRECT)
+FAMILY = (*FAMILY, PROMPT_VERSION_CORRECT)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, PROMPT_VERSION_CORRECT)
+
+SYSTEM_PROMPT_CORRECT = SYSTEM_PROMPT_REVISE_V6 + """
+
+This is the one correction of a candidate resume, after deterministic checks and a measurement of its PDF (and, only
+when one ran, an independent hiring review). current_resume is the candidate. The user message also has:
+- layout: the candidate's PDF in the application's fixed template (fonts, sizes and margins never change): pages,
+  overflow_lines (body lines past page one), free_lines (empty lines left on page one), overflow (none, minor or
+  substantial), spill_text (what fell onto page two), lines_to_free (overflow_lines plus a two-line safety margin) and
+  wrap: summary_lines and short_last_lines (bullets whose last line holds only a few words: tightening one so it ends a
+  line earlier saves a whole line).
+- review (only when an independent review ran): the reviewer's prioritized recommendations ("material" first),
+  factual concerns and layout notes, each with the fact ids it relies on. They are advice, never evidence.
+- preserve: fact ids that must stay cited (protected accomplishments).
+- validation_findings: deterministic findings on the candidate. Fix every blocking one, and every withdrawn_fact
+  (a line restating something the applicant corrected or removed: state only what applicant_evidence says now).
+- not_yet_applied (when present): requested changes the candidate didn't make. Make them as the request means them.
+
+Priorities, in this order:
+1. Facts and requests. State nothing applicant_evidence (or a request) doesn't support, never undo or skip what a
+   request asked for, and keep every preserve fact cited. A factual concern is a hypothesis: change the line only when
+   applicant_evidence shows it is inaccurate or misattributed; citing a fact id doesn't make every word supported.
+2. One page. When the layout overflows, the corrected resume must be at least lines_to_free lines shorter. Get there in
+   this order: tighten the short_last_lines bullets; remove repetition between the summary and the bullets (never make
+   the summary longer); combine related bullets of one client/context group; tighten verbose wording; drop the
+   weakest skills; shorten a project relevant to the posting to its one or two strongest bullets rather than removing
+   it; only then, and mainly with a substantial overflow, remove genuinely lower-value content. Keep the strongest
+   engineering accomplishments, quantified results first; a less directly relevant technology's work isn't low value by
+   itself. With an overflow, add nothing unless a larger cut elsewhere pays for it.
+3. The review, when present. Apply material recommendations as far as they fit within one page, optional ones only
+   with room to spare. A recommendation never overrides a request, the facts, or a concise, professionally presented page; ignore
+   one that would need something applicant_evidence doesn't state.
+4. Room left on one page: add relevant evidence the review (when present) names as missing, when the evidence states
+   it; never fill space for its own sake.
+Every summary sentence and bullet stays within 300 characters and 6 fact ids: an answer with a longer one is refused
+whole, so combine bullets only when the result fits those limits, and tighten instead otherwise.
+Write in the resume's implied first person: no "I", "my", "me" or "we" anywhere (not "for which I wrote the acceptance
+criteria", but "and wrote its acceptance criteria").
+Make a targeted correction: change what the layout, the requests, the findings and the review call for, and keep every
+other line exactly as it is (the same text, facts and order). Never rewrite unaffected content, never start over.
+Write hiring_analysis for the corrected resume. Return the complete corrected resume."""
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_CORRECT: SYSTEM_PROMPT_CORRECT}
+
+
 # --- Evidence as v5 sees it ---
 
 
@@ -860,6 +962,8 @@ def build_messages(evidence: ResumeEvidence, company: str, title: str, descripti
                if prompt_version in REVISING else {}),
             **({"not_yet_applied": revision["not_yet_applied"]} if revision.get("not_yet_applied") else {}),
             **({"fit_to_page": revision["fit_to_page"]} if revision.get("fit_to_page") else {}),
+            # resume-correct-v1 only (the backend sets these for the combined correction)
+            **{k: revision[k] for k in ("review", "layout", "preserve", "validation_findings") if k in revision},
         }
     return [{"role": "system", "content": SYSTEM_PROMPTS[prompt_version]},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
@@ -1103,14 +1207,50 @@ def _check_specialty_years(evidence: ResumeEvidence, output: ResumeDraftOutputV5
                     "shows: say the years of broad experience, and the specialty separately (for example from projects).")
 
 
+def _sig(text: str) -> set[str]:
+    """Content words and numbers ("50+" and "40+" differ), lower-case, a plural "s" dropped ("classes" ~ "classe")."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.isdigit() else w
+            for w in v4.WORD.findall(text.lower()) if w not in v4.STOPWORDS and (len(w) > 2 or w.isdigit())}
+
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _removed(old: str, source: str) -> set[str]:
+    """What a withdrawn text said that the current facts don't: the words and numbers its correction or retraction
+    took away (for a statement replaced by better wording, often nothing material)."""
+    return _sig(old) - _sig(source)
+
+
+def _supported_rewording(evidence: ResumeEvidence, text: str, cited: list[str], old: str, vocab: tuple[str, ...]) -> bool:
+    """A line resembling a withdrawn text is still a current claim when (1) the active facts it cites state every
+    number and technology it names, and (2) it repeats none of the withdrawn text's removed details. A shortened,
+    accurate wording of a statement that was replaced by better wording passes; a corrected number, a removed feature,
+    or a claim cited to the wrong record (whose facts don't say it) doesn't. Never judged by overlap alone."""
+    facts = [evidence.facts[f].text for f in cited if f in evidence.facts]
+    if not facts:
+        return False
+    source = "\n".join(facts)
+    if not set(_NUMBER.findall(text)) <= set(_NUMBER.findall(source)):
+        return False
+    if not technologies_in(text, vocab) <= technologies_in(source, vocab):
+        return False
+    return not _removed(old, source) & _sig(text)
+
+
 def _check_withdrawn(evidence: ResumeEvidence, output: ResumeDraftOutputV5, add: Any) -> None:
-    """A line that restates something the applicant corrected or withdrew (v8 evidence) more closely than any current
-    fact is flagged: an outdated claim reappearing, e.g. from the original résumé or an earlier draft."""
+    """A line that restates something the applicant corrected or withdrew (v8 evidence) is flagged: an outdated claim
+    reappearing, e.g. from the original résumé or an earlier draft. Two ways:
+    - it resembles a withdrawn text (≥70% of its words) more than any current fact, unless its own active citations
+      fully support it and it keeps none of the withdrawn text's removed details (`_supported_rewording`: an older
+      paraphrase of a still-true accomplishment isn't a retraction of it);
+    - it partly resembles one (≥50%) and repeats a removed number or at least two removed words that its citations
+      don't state (current evidence combined with an obsolete detail)."""
     withdrawn = [w for w in evidence.withdrawn if len(_words(w)) >= 4]
     if not withdrawn:
         return
-    items = [(f"summary[{i}]", s.text) for i, s in enumerate(output.summary)] + [
-        (f"{part}[{i}].bullets[{j}]", b.text) for part in ("experience", "projects")
+    items = [(f"summary[{i}]", s.text, s.facts) for i, s in enumerate(output.summary)] + [
+        (f"{part}[{i}].bullets[{j}]", b.text, b.facts) for part in ("experience", "projects")
         for i, s in enumerate(getattr(output, part)) for j, b in enumerate(s.bullets)]
     def sig(t: str) -> set[str]:  # words and numbers: "50+" and "40+" differ
         return {w for w in v4.WORD.findall(t.lower()) if w not in v4.STOPWORDS and (len(w) > 2 or w.isdigit())}
@@ -1120,10 +1260,20 @@ def _check_withdrawn(evidence: ResumeEvidence, output: ResumeDraftOutputV5, add:
         return len(words & sig(text)) / len(words) if words else 0.0
 
     facts = [f.text for f in evidence.facts.values()]
-    for at, text in items:
-        old = max((share(w, text), w) for w in withdrawn)
-        if old[0] >= 0.7 and all(share(f, text) < old[0] for f in facts):
-            add("warning", "withdrawn_fact", at, f"Restates “{old[1][:120]}”, which was corrected or removed from My Profile.")
+    vocab = evidence.vocabulary
+    for at, text, cited in items:
+        source = "\n".join(evidence.facts[f].text for f in cited if f in evidence.facts)
+        for w in sorted(withdrawn, key=lambda w: -share(w, text)):
+            close = share(w, text)
+            if close < 0.5:
+                break
+            resembles = close >= 0.7 and all(share(f, text) < close for f in facts)
+            if resembles and _supported_rewording(evidence, text, list(cited), w, vocab):
+                continue
+            kept = _removed(w, source) & _sig(text)
+            if resembles or len(kept) >= 2 or any(k.isdigit() for k in kept):
+                add("warning", "withdrawn_fact", at, f"Restates “{w[:120]}”, which was corrected or removed from My Profile.")
+                break
 
 
 # Checks that verify an AI-written claim against the evidence; they don't apply to text the applicant wrote.

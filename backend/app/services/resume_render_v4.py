@@ -550,6 +550,40 @@ def render(fmt: str, resume: dict[str, Any], contact: dict[str, Any]) -> bytes:
     raise RenderError("Choose PDF or DOCX.")
 
 
+@dataclass(frozen=True)
+class Wrap:
+    summary_lines: int
+    short_last_lines: tuple[str, ...]  # bullets (as written) whose last rendered line holds at most SHORT_LAST words
+
+
+SHORT_LAST = 3
+
+
+def wrap(resume: dict[str, Any], contact: dict[str, Any], d: Design = DESIGN) -> Wrap:
+    """How the summary and bullets wrap at the template's text width (the same fonts, sizes and indents as `_pdf`):
+    a bullet ending in a line of one to three words spends a whole line on them."""
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph
+    lay = layout(resume, contact)
+    _fonts(d.font)
+    width = (8.5 - 2 * d.margins[0]) * 72 - 12
+    base = ParagraphStyle("w", fontName=f"CO4-{d.font}", fontSize=d.base[0], leading=d.base[1])
+    bullet = ParagraphStyle("wb", parent=base, leftIndent=bullet_indent(d))
+
+    def lines(text: str, style: Any) -> list[Any]:
+        para = Paragraph(escape(text), style)
+        para.wrap(width, 100_000)
+        return para.blPara.lines
+
+    def last_words(ls: list[Any]) -> int:  # plain text: each line is (extra space, words)
+        last = ls[-1]
+        return len(last[1]) if isinstance(last, tuple) else len(getattr(last, "words", ()) or ())
+
+    short = tuple(b for e in (*lay.experience, *lay.projects) for g in e.groups for b in g.bullets
+                  if len(ls := lines(b, bullet)) > 1 and last_words(ls) <= SHORT_LAST)
+    return Wrap(summary_lines=len(lines(lay.summary, base)) if lay.summary else 0, short_last_lines=short)
+
+
 def measure(resume: dict[str, Any], contact: dict[str, Any]) -> Measure:
     """Pages and space of the PDF these exact rules produce (one deterministic render; nothing stored or changed)."""
     return _pdf(layout(resume, contact), DESIGN)[1]

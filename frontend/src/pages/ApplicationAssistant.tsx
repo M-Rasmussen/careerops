@@ -7,7 +7,7 @@ import { dayLabel, formatDateTime, formatTime, localDay } from "../dates";
 import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
-import { startPreparation } from "./resumePreparation";
+import { progressText, startPreparation } from "./resumePreparation";
 import type { Conversation, ConversationMessage, GroupBody, LearnedItem, ResumePreparation } from "../types";
 
 const POLL_MS = 4000;
@@ -175,8 +175,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
         )}
         {busy && (
           <p className="muted small" role="status">
-            {preparation?.task === "revise" ? "Revising your résumé…" : preparation?.task === "prepare"
-              ? "Reviewing the job and your experience…" : "Generating your résumé…"} You can keep chatting or leave this
+            {progressText(preparation)} You can keep chatting or leave this
             page; it continues in the background.
           </p>
         )}

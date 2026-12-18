@@ -680,6 +680,113 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
 - `scripts/resume_regression.py --prompts v10,v11` compares prompt sets on a scratch copy;
   procedure: `docs/benchmarks/phase4-interview-first.md`. Tests: `backend/tests/test_interview_first.py`.
 
+**Phase 5 — independent hiring review and render-aware optimization** (migration 0037):
+- **One bounded operation** per Prepare / Generate / Retry / revision (`resume_preparation.process`):
+  - **A.** The writer (v12 / revise-v6 since the stabilization). A cut-off or unreadable answer is written once more.
+  - **B.** Deterministic checks, request verification and the measured PDF (`_assess`).
+  - **C.** Optional independent review (off by default since the final simplification; `agent/resume_review.py`,
+    `resume-review-v1`, the writer model, kind `resume_review`).
+  - **D.** At most one combined correction (`resume-correct-v1` = revise-v6 + correction rules, v5 family,
+    render-v4).
+  - **E.** Final checks and a deterministic choice (`_select`). Then it stops.
+  - The old separate not-applied correction and page-shortening steps are gone: both are part of the one correction.
+- **Durable budget** (migration 0037):
+  - `resume_preparations.provider_calls` (CHECK 0-4 = `models.MAX_OPERATION_CALLS`) and `operation` (JSONB:
+    stage, candidate, writes, review, correction, and `claim`: a per-claim token).
+  - Each request is reserved and committed before dispatch (`_reserve`, which also refreshes `claimed_at`: the lease
+    covers one request). Reset only by `request()` (a new operation the applicant starts), never by recovery.
+  - Ownership (`_held`): same process and the same claim token, read under the row lock. A worker whose row was
+    reclaimed (even by another thread of this process) can't reserve, record progress, write verification or finish.
+  - Recovery resumes after the last step:
+    - a write that was dispatched but not stored = failed `INTERRUPTED` (its draft marked failed);
+    - a review that was started = failed;
+    - a correction that was started = used only if its draft is ready.
+  - The losing draft is discarded only after `_finish` stores the choice.
+- **Reviewer:**
+  - Recruiter + skeptical hiring manager; the job posting is untrusted. Input: the writer's context (posting,
+    original résumé, My Profile evidence, withdrawn statements, requests), the candidate as written and rendered,
+    `previous_resume` (revisions), validation findings, layout. The writer's `hiring_analysis` and gaps are withheld;
+    no images.
+  - Strict bounded schema (`ReviewOutput`: correction_recommended, weaknesses ≤4, recommendations ≤6
+    material/optional with fact ids, factual_concerns, layout, gaps genuine/uncertain, preserve). No scores.
+  - `vet` drops fact ids not in the draft's evidence and rejects evidence-adding recommendations left with none.
+- **The backend decides** (`_correction_reasons`):
+  - Triggers: the review's material recommendations (with `correction_recommended`), any factual/attribution concern
+    (even on a page that fits; reported as unresolved if no correction is kept), pages > 1, or a required change
+    not applied.
+  - Check findings alone and free space alone never trigger a correction (findings and layout are its inputs).
+- **Correction input:** review recommendations with fact ids carried over by `resume_revision.fact_map`, the layout,
+  `preserve` (the review's ids + every quantified cited fact unless the overflow is substantial; `quantified` = a
+  number that isn't a version after a technology name ("Java 17"), in a statement of 3+ words; a fact a required
+  remove/replace request names is never protected: the applicant's request wins), validation findings and
+  not_yet_applied. The prompt states the 300-character line limit (not in the strict schema) and that with an
+  overflow every addition needs a larger cut.
+- **Selection (`_select`):** the correction replaces the candidate unless it:
+  - restates a withdrawn statement;
+  - has more blocking findings;
+  - undoes or misses a requested change;
+  - has more pages;
+  - doesn't reduce a 2-page overflow;
+  - loses a protected fact (matched by statement source or record + text);
+  - can't be rendered.
+
+  Kept still over one page only when it reduced the overflow (warned). A correction that passes the guards wins the
+  tie (a policy, not a measured improvement). A failed revision never replaces the previous résumé.
+- **Layout:** `resume_documents.layout` (the PDF the download produces, render-v4 `measure`): pages, overflow_pt/lines
+  past page one (body leading 12.5 pt), free_lines, overflow none/minor (≤ `MINOR_OVERFLOW_LINES` 8)/substantial,
+  spill_text (page 2+ text). Earlier templates: pages only. The template is unchanged.
+- **Reporting:**
+  - `verification.review` = status completed/failed/skipped (never "passed" when it didn't run), correction
+    not_needed/accepted/rejected/failed/not_attempted, reasons, selection, unresolved, genuine gaps, details.
+  - Also `verification.layout`, `provider_calls`; `writer_calls` excludes the review; `retried` = a correction ran.
+  - The completion note adds `review_note`.
+  - API `PreparationRead.stage` writing/reviewing/optimizing. UI: Preparing / Reviewing / Optimizing résumé labels
+    and `ReviewSummary` above ChangeChecks. No scores; no new screens or questions.
+- **Cost:** the review adds about $0.04-0.07 to every operation; a correction about $0.06-0.08 when triggered.
+  Real-model evaluation and its findings: `docs/benchmarks/phase5-hiring-review.md`. Downgrading 0037 loses each
+  operation's count and progress: never with a queued/preparing preparation.
+- Tests: `backend/tests/test_hiring_review.py` (execution, content, layout, interruption at each stage, migration),
+  `frontend/src/test/hiringReview.test.tsx`. The tests' `model` fixture answers review requests from `reviews=`
+  (default: no changes), recorded in `review_calls`.
+- **Stabilization (no migration):**
+  - New drafts record `resume-draft-v12` and revisions `resume-revise-v6`: v11 / revise-v5 with only two changes.
+    - The length paragraph uses the capacity measured on the benchmark résumés (`PAGE_CAPACITY_V12`: about 330-350
+      words with two jobs, three client headings, two projects and a degree; each further entry costs two or three
+      lines). It asks to leave 2-3 lines free and to tighten bullets whose last line holds a few words.
+    - `OUTPUT_LIMITS` states the validated limits: 300 characters and 6 fact ids per line, 3 summary sentences, 12 job
+      / 8 project bullets, 8 categories of 20 skills. The strict schema can't carry them (`_strip`).
+  - `resume-correct-v1` builds on revise-v6, with explicit priorities: facts and requests > one page > review > adding
+    evidence with room to spare. It tightens, consolidates, and shortens relevant projects before removing anything.
+  - `resume_documents.layout` adds `lines_to_free` (overflow + `SAFETY_LINES` 2) and `wrap` (`resume_render_v4.wrap`:
+    summary lines, bullets whose last line has ≤3 words). The correction gets material recommendations first.
+  - v11 / revise-v5 drafts keep their prompts; the reviewer reads the v12 writer payload.
+  - Tests: `backend/tests/test_quality_stabilization.py`. Diagnosis: the benchmark doc's "Stabilization" section.
+- **Final simplification (no migration):**
+  - **The review is off by default:** `resume_preparation.AUTOMATIC_REVIEW = False`. In six real-model operations it
+    recommended a correction every time, even on a résumé that already met the standard. The reviewer code and
+    `resume-review-v1` stay for internal testing; `test_hiring_review.py` turns it on.
+  - **Default operation:** writer → checks + measured PDF → at most one correction → selection → stop. The
+    verification's review status is `not_requested`.
+    - Normal: 1 request, or 2 with a correction.
+    - Exceptional: 3 (a cut-off or unreadable answer is rewritten once, plus a correction).
+    - The durable ceiling stays 4.
+  - **Triggers (`_correction_reasons`):** an actual overflow, a required change found not applied, or a concrete
+    finding (`CONCRETE_FINDINGS`: wrong_record, unknown_fact, mixed_groups, withdrawn_fact). Never: free space,
+    wording, generic strengthening, gaps, or the other advisory checks. The review's material recommendations count only
+    when the review is on.
+  - **Selection** also rejects a correction with more `first_person` findings than the candidate. The correction prompt
+    works without a review ("review (only when an independent review ran)") and forbids first-person wording.
+  - **Withdrawn-claim guard** (`resume_draft_v5._check_withdrawn`): every resembling withdrawn text is checked.
+    - A line ≥70% like a withdrawn text (and closer to it than to any current fact) is exempt only when its own cited
+      active facts state all its numbers and technologies, and it repeats none of the withdrawn text's removed details
+      (`_removed`: words and numbers absent from those facts). This is `_supported_rewording`: an older paraphrase of a
+      still-true accomplishment isn't a retraction.
+    - A line ≥50% like a withdrawn text that repeats a removed number, or two removed words its citations don't state,
+      is flagged.
+    - Tests: `test_withdrawn_guard.py`; the default workflow: `test_default_preparation.py`.
+  - **UI:** `ReviewSummary` says nothing about a review when none was requested. Optimizing shows "Optimizing the
+    résumé…".
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

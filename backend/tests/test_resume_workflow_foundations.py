@@ -63,7 +63,7 @@ def test_a_legacy_resume_without_a_preparation_is_revised_not_regenerated(
     assert len(provider.calls) == calls + 1  # one writer call: no extra generation
     done = ok(client.get(prep_url(app_id)))
     draft = db_session.get(DocumentDraft, uuid.UUID(done["draft_id"]))
-    assert draft.prompt_version == "resume-revise-v5" and str(draft.revision_of) == legacy
+    assert draft.prompt_version == "resume-revise-v6" and str(draft.revision_of) == legacy
     sent = json.loads(provider.calls[-1][1]["content"])
     assert sent["current_resume"]["experience"][0]["bullets"][0]["text"] == "Maintained Python APIs"
     assert [r["verbatim"] for r in sent["requests"]] == ["Please mention documentation in the first bullet."]
@@ -97,7 +97,7 @@ def test_without_a_resume_a_change_waits_for_the_first_generation(
     assert generate(client, app_id)["task"] == "generate"
     work(factory, provider)
     draft = db_session.get(DocumentDraft, uuid.UUID(ok(client.get(prep_url(app_id)))["draft_id"]))
-    assert draft.revision_of is None and draft.prompt_version == "resume-draft-v11"
+    assert draft.revision_of is None and draft.prompt_version == "resume-draft-v12"
     assert [r["verbatim"] for r in json.loads(provider.calls[-1][1]["content"])["requests"]] == \
         ["Please mention documentation in the first bullet."]  # the waiting request went into the first résumé
 

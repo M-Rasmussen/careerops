@@ -1278,6 +1278,9 @@ PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready_to_gene
 PREPARATION_TASKS = ("prepare", "generate", "revise")
 
 
+MAX_OPERATION_CALLS = 4  # Phase 5: provider requests of one preparation operation, at most (also a DB CHECK)
+
+
 class ResumePreparation(Base):
     """The AI's résumé work for one application (no row = not started). `task` is what the worker does when the row is
     queued: prepare or generate (written at once; Phase 3 removed the questions step), or revise the current
@@ -1296,6 +1299,10 @@ class ResumePreparation(Base):
     draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
     questions_asked: Mapped[bool] = mapped_column(Boolean, default=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # Phase 5: outbound model requests consumed by the current operation (reserved before each one; never reset by a
+    # retry, lease expiry or restart, only by a new operation the applicant starts) and its persisted progress.
+    provider_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    operation: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     error: Mapped[str | None] = mapped_column(String(500))  # safe, user-facing
     runner: Mapped[str | None] = mapped_column(String(36))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1306,6 +1313,7 @@ class ResumePreparation(Base):
         CheckConstraint(f"status IN {PREPARATION_STATUSES}", name="ck_resume_preparations_status"),
         CheckConstraint(f"task IN {PREPARATION_TASKS}", name="ck_resume_preparations_task"),
         CheckConstraint("task <> 'revise' OR instruction IS NOT NULL", name="ck_resume_preparations_instruction"),
+        CheckConstraint(f"provider_calls BETWEEN 0 AND {MAX_OPERATION_CALLS}", name="ck_resume_preparations_provider_calls"),
         Index("ix_resume_preparations_queue", "status", "updated_at"),
     )
 

@@ -1038,12 +1038,27 @@ export interface DraftVerification {
   /** The rendered PDF's pages after the step (and whether one shortening attempt was made / helped). */
   page?: { pages: number; attempted: boolean; corrected: boolean; fits: boolean };
   writer_calls?: number;
+  /** Phase 5: the independent review and the one optimization (absent on earlier drafts). */
+  review?: ResumeReviewSummary;
+}
+
+export interface ResumeReviewSummary {
+  /** not_requested (the default: no independent review), completed, failed (couldn't run: never "passed"), skipped
+   * (no model calls left). */
+  status: "not_requested" | "completed" | "failed" | "skipped";
+  reason: string | null;
+  correction: "not_needed" | "accepted" | "rejected" | "failed" | "not_attempted";
+  selection: string | null;
+  unresolved: string[];
+  gaps: string[];
 }
 
 export interface ResumePreparation {
   application_id: string;
   status: ResumePreparationStatus;
   task: "prepare" | "generate" | "revise" | null;
+  /** While preparing: writing, reviewing (independent review) or optimizing (the one correction). */
+  stage?: "writing" | "reviewing" | "optimizing" | null;
   /** The current résumé (a ready draft). */
   draft_id: string | null;
   error: string | null;

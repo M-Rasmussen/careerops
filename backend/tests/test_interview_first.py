@@ -66,7 +66,7 @@ def specialty(evidence: Any, text: str) -> list[str]:
 # --- Versions ---
 
 def test_new_drafts_and_revisions_use_the_interview_first_prompts_with_render_v4() -> None:
-    assert versions.PROMPT_VERSION == "resume-draft-v11" and versions.REVISE_PROMPT_VERSION == "resume-revise-v5"
+    assert versions.PROMPT_VERSION == "resume-draft-v12" and versions.REVISE_PROMPT_VERSION == "resume-revise-v6"
     for version in v5.INTERVIEW_VERSIONS:
         assert version in v5.FAMILY and version in v5.V8_VERSIONS and version in v5.BASELINE_VERSIONS
         assert resume_documents.renderer_for(version).RENDERER_VERSION == "resume-render-v4"
@@ -181,11 +181,12 @@ def test_a_qualification_gap_never_blocks_and_the_first_resume_is_one_writer_cal
     provider = model(reply({**V5, "gaps": gaps, "hiring_analysis": ANALYSIS}))
     ok(client.post(prep_url(app_id), json={"model": CHEAP.id}), 202)
     assert work(factory, provider) and not work(factory, provider)
-    assert len(provider.calls) == 1 and db_session.scalar(select(func.count()).select_from(AgentRun)) == 1
-    assert provider.requests[0]["response_format"] == versions.response_format("resume-draft-v11")
-    assert provider.calls[0][0]["content"] == V11
+    assert len(provider.calls) == 1 and provider.review_calls == []  # one writer call: a gap triggers nothing
+    assert db_session.scalar(select(func.count()).select_from(AgentRun)) == 1
+    assert provider.requests[0]["response_format"] == versions.response_format("resume-draft-v12")
+    assert provider.calls[0][0]["content"] == v5.SYSTEM_PROMPT_V12  # the current default (v11 + measured length)
     draft = db_session.scalars(select(DocumentDraft)).one()
-    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v11"
+    assert draft.status == "ready" and draft.prompt_version == "resume-draft-v12"
     assert draft.generated["hiring_analysis"] == ANALYSIS and draft.generated["gaps"] == gaps
     assert ok(client.get(prep_url(app_id)))["status"] == "ready"
     view = ok(client.get(f"/api/applications/{app_id}/document-drafts/{draft.id}"))
@@ -198,7 +199,7 @@ def test_a_qualification_gap_never_blocks_and_the_first_resume_is_one_writer_cal
     assert saved["content"]["hiring_analysis"] == ANALYSIS
 
 
-def test_a_revision_records_revise_v5_without_extra_calls(
+def test_a_revision_records_the_revision_prompt_without_extra_calls(
         client: TestClient, db_session: Session, factory: Callable[[], Session], model: Any) -> None:  # noqa: F811
     fill_profile(client)
     app_id = new_draft(client, "Example Robotics")
@@ -214,10 +215,10 @@ def test_a_revision_records_revise_v5_without_extra_calls(
     assert work(factory, provider)
     assert len(provider.calls) == 2
     sent = json.loads(provider.calls[1][1]["content"])
-    assert provider.calls[1][0]["content"] == R5 and "current_resume" in sent
+    assert provider.calls[1][0]["content"] == v5.SYSTEM_PROMPT_REVISE_V6 and "current_resume" in sent
     assert "hiring_analysis" not in json.dumps(sent["current_resume"])  # an earlier draft's analysis is never input
     first, revised = sorted(db_session.scalars(select(DocumentDraft)), key=lambda d: d.revision_of is not None)
-    assert first.prompt_version == "resume-draft-v11" and revised.prompt_version == "resume-revise-v5"
+    assert first.prompt_version == "resume-draft-v12" and revised.prompt_version == "resume-revise-v6"
     assert revised.revision_of == first.id
 
 

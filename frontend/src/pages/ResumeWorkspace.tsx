@@ -10,12 +10,12 @@ import { useData } from "../api/context";
 import { ExternalLink, saveBlob } from "../components/ui";
 import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
-import type { DocumentDraftSummary, DraftVerification, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
+import type { DocumentDraftSummary, DraftVerification, ResumeReviewSummary, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
 import { DeleteDraft } from "./DeleteDraft";
 import { MarkApplied } from "./MarkApplied";
 import { ResumeDraftSection } from "./ResumeDraftSection";
-import { isWorking, startPreparation, stateLabel } from "./resumePreparation";
+import { isWorking, progressText, startPreparation, stateLabel } from "./resumePreparation";
 
 const TABS = [
   { id: "resume", label: "Résumé" },
@@ -186,14 +186,13 @@ function ResumePane({ applicationId, preparing, prep, draftId, current, busy, sa
           <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => onStart("prepare")}>
             Prepare résumé
           </button>
-          <p className="muted small">The assistant reviews the job and My Profile, asks only if something would materially
-            strengthen the résumé, and otherwise writes it straight away.</p>
+          <p className="muted small">The assistant writes it straight away from the job and My Profile, then an
+            independent review checks it and, if needed, it's optimized once.</p>
         </div>
       )}
       {isWorking(prep) && (
         <p className="notice" role="status">
-          {prep?.task === "revise" ? `Applying your ${(prep.pending_requests ?? 0) > 1 ? `${prep.pending_requests} changes` : "change"}…`
-            : prep?.task === "prepare" ? "Reviewing the job and your experience…" : "Writing your résumé…"}{" "}
+          {progressText(prep)}{" "}
           This continues if you leave the page.{draftId && <> The current résumé stays until the new one is ready.</>}
         </p>
       )}
@@ -244,6 +243,7 @@ function ResumePane({ applicationId, preparing, prep, draftId, current, busy, sa
               <button type="button" className="btn btn-small btn-ghost" onClick={() => setRefresh((n) => n + 1)}>Refresh preview</button>
             </span>
           </div>
+          {current?.draft.verification?.review && <ReviewSummary review={current.draft.verification.review} />}
           {current?.draft.verification && <ChangeChecks verification={current.draft.verification} />}
           {previewError && <p className="error small" role="alert">Couldn't render the preview: {previewError}</p>}
           {preview ? <PdfPages url={preview.url} label="Résumé preview" />
@@ -343,6 +343,52 @@ export function revisionHistory(drafts: DocumentDraftSummary[], currentId: strin
     edited: (d.version ?? 1) > 1,
     restored: d.id === currentId && d.id !== newest,
   })).reverse();
+}
+
+const CORRECTION: Record<ResumeReviewSummary["correction"], string> = {
+  not_needed: "no changes were needed",
+  accepted: "one optimization was applied",
+  rejected: "its suggested optimization wasn't used",
+  failed: "the optimization couldn't be completed",
+  not_attempted: "no model calls were left to apply its suggestions",
+};
+
+const AUTOMATIC: Record<ResumeReviewSummary["correction"], string> = {
+  not_needed: "",
+  accepted: "One automatic optimization was applied",
+  rejected: "An automatic optimization wasn't used",
+  failed: "An automatic optimization couldn't be completed, so this is the first version",
+  not_attempted: "No model calls were left for an automatic optimization",
+};
+
+/** What the preparation did after writing, in one line plus what is still open: never a score, never a promise. The
+ * independent review is optional and off by default: when none was requested, nothing is said about a review. */
+export function ReviewSummary({ review }: { review: ResumeReviewSummary }) {
+  if (review.status === "not_requested") {
+    const line = AUTOMATIC[review.correction];
+    if (!line && !review.unresolved.length) return null;
+    return (
+      <div className={`change-checks small${review.unresolved.length || review.correction !== "accepted" ? " warn-text" : ""}`} role="note">
+        {line && <span>{line}{review.correction === "rejected" && review.selection ? ` (${review.selection})` : ""}.</span>}
+        {review.unresolved.length > 0 && <ul>{review.unresolved.map((u) => <li key={u}>{u}</li>)}</ul>}
+      </div>
+    );
+  }
+  const done = review.status === "completed";
+  return (
+    <div className={`change-checks small${done && !review.unresolved.length ? "" : " warn-text"}`} role="note">
+      <span>
+        {done ? `Independent review completed: ${CORRECTION[review.correction]}`
+          : `Independent review didn't complete${review.reason ? ` (${review.reason})` : ""}: this résumé hasn't been independently reviewed`}
+        {review.correction === "rejected" && review.selection ? ` (${review.selection})` : ""}
+        {!done && review.correction === "accepted" ? "; a layout optimization was applied" : ""}.
+      </span>
+      {review.unresolved.length > 0 && <ul>{review.unresolved.map((u) => <li key={u}>{u}</li>)}</ul>}
+      {review.gaps.length > 0 && (
+        <span className="muted">Experience the posting asks for that your profile doesn't show: {review.gaps.join("; ")}.</span>
+      )}
+    </div>
+  );
 }
 
 /** What was checked after a revision, from the stored draft's verification: confirmed changes are counted; every other

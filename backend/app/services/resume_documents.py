@@ -96,6 +96,43 @@ def estimate_pages(session: Session, application_id: uuid.UUID, draft_id: uuid.U
     return PageEstimate(p.pages, p.renderer_version, p.draft_version)
 
 
+# Phase 5: what the rendered PDF shows, in lines of the template's body text, for the reviewer and the one combined
+# correction. A few lines past page one is a minor overflow (consolidate); more is substantial (also select).
+MINOR_OVERFLOW_LINES = 8
+SAFETY_LINES = 2  # lines a correction frees beyond the measured overflow
+SPILL_CHARS = 1500
+
+
+def layout(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) -> dict[str, Any]:
+    """Pages, space and overflow of the PDF the download would produce (the same render as `preview`), plus the text
+    that fell past page one. Line counts use the template's body leading. Read-only."""
+    p = preview(session, application_id, draft_id)
+    out: dict[str, Any] = {"pages": p.pages, "renderer": p.renderer_version}
+    draft = document_drafts.get(session, application_id, draft_id)[0]
+    renderer = renderer_for(draft.prompt_version)
+    if renderer is not resume_render_v4:  # earlier templates: pages only
+        return out
+    resume = assemble(evidence_from_json(draft.evidence), parse(draft.prompt_version, draft.content), None,
+                      draft.prompt_version).model_dump(mode="json")
+    contact = document_drafts.contact_header(document_drafts.profile_snapshot(session))
+    m = renderer.measure(resume, contact)
+    w = renderer.wrap(resume, contact)
+    line = renderer.DESIGN.base[1]
+    overflow = (m.pages - 2) * m.content_height + m.last_page_used if m.pages > 1 else 0.0  # past page one
+    overflow_lines = int(-(-overflow // line))  # rounded up
+    spill = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(p.data)).pages[1:]).strip()
+    return out | {
+        "content_height_pt": round(m.content_height, 1), "remaining_pt": round(m.remaining, 1),
+        "overflow_pt": round(overflow, 1), "overflow_lines": overflow_lines,
+        # A page break moves whole entries (a heading stays with its first bullet), so freeing exactly the overflow
+        # often isn't enough: the correction is asked for a margin on top.
+        "lines_to_free": overflow_lines + SAFETY_LINES if m.pages > 1 else 0,
+        "free_lines": int(m.remaining // line) if m.pages == 1 else 0,
+        "overflow": "none" if m.pages == 1 else "minor" if overflow <= MINOR_OVERFLOW_LINES * line else "substantial",
+        "spill_text": spill[:SPILL_CHARS],
+        "wrap": {"summary_lines": w.summary_lines, "short_last_lines": list(w.short_last_lines)}}
+
+
 def download(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID, version: int, fmt: str,
              quota: int) -> "Created":
     """Generate -> Review/Edit -> Download: freezes the saved revision the user is looking at (`version`; an approval

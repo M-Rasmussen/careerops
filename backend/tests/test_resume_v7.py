@@ -35,7 +35,7 @@ def test_redaction_keeps_the_resume_and_removes_contact_details() -> None:
 
 
 def test_v7_is_the_default_and_shares_v5_schema_checks_and_assembly() -> None:
-    assert versions.PROMPT_VERSION == "resume-draft-v11"  # v8, v9, v10 (v9 + render-v4), then v11 (interview-first) replaced v7 as the default; v7 drafts keep v7
+    assert versions.PROMPT_VERSION == "resume-draft-v12"  # v8, v9, v10 (v9 + render-v4), v11 (interview-first), then v12 (measured length) replaced v7 as the default; v7 drafts keep v7
     parsed = versions.parse("resume-draft-v7", EXAMPLE)
     assert versions.check(E, parsed).model_dump() == v5.check(E, parsed).model_dump()
     assert versions.response_format("resume-draft-v7") == v5.response_format()
@@ -80,7 +80,7 @@ def test_generation_sends_the_master_resume_without_contact_details(client: Test
     app_id = new_draft(client, "Example Freight")
     provider = model(reply(EXAMPLE))
     draft = ok(client.get(url(app_id, f"/{ok(post(client, app_id), 202)['id']}")))
-    assert draft["prompt_version"] == "resume-draft-v11"  # v11 keeps v7's original résumé input
+    assert draft["prompt_version"] == "resume-draft-v12"  # v12 keeps v7's original résumé input
     sent = json.loads(provider.calls[0][1]["content"])
     assert "Backend engineer who likes boring, reliable systems." in sent["original_resume"]
     assert "jordan.sample@example.com" not in provider.calls[0][1]["content"] and "Jordan" not in sent["original_resume"]
