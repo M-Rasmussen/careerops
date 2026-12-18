@@ -17,7 +17,8 @@ from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Application, ApplicationDocumentSelection, ApplicationStatus, Document, DocumentFile, DocumentVersion
+from app.models import (ApplicantProfile, Application, ApplicationDocumentSelection, ApplicationStatus, Document, DocumentFile,
+                        DocumentVersion, Job)
 from app.schemas import DocumentDetail, DocumentRead, DocumentVersionRead
 from app.services import document_storage as storage
 from app.services.document_validation import ValidatedDocument
@@ -61,11 +62,28 @@ def clean_filename(name: str | None) -> str | None:
     return base[:255] or None
 
 
-def download_name(title: str, version_no: int, media_type: str) -> str:
-    """Server-made, ASCII-only file name: "<title>-v<n>.<ext>"."""
+def library_name(title: str, version_no: int, media_type: str) -> str:
+    """Server-made, ASCII-only file name of a library document: "<title>-v<n>.<ext>"."""
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", ascii_title).strip("-_")[:80].strip("-_") or "document"
     return f"{slug}-v{version_no}.{EXTENSIONS[media_type]}"
+
+
+KIND_LABELS = {"resume": "Resume", "cover_letter": "Cover_Letter"}
+
+
+def _name_part(text: str | None) -> str:
+    """ASCII letters, digits and hyphens joined by "_": no path separators, dots, quotes or control characters."""
+    ascii_text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode()
+    ascii_text = re.sub(r"['.]", "", ascii_text)  # O'Brien -> OBrien, "Acme, Inc." -> Acme_Inc
+    return re.sub(r"[^A-Za-z0-9-]+", "_", ascii_text).strip("_-")[:60].strip("_-")
+
+
+def download_name(first_name: str | None, last_name: str | None, company: str | None, kind: str, media_type: str) -> str:
+    """Application documents: server-made, ASCII-only "First_Last_Company_Resume.pdf"; missing parts are left out (at least "Resume.pdf").
+    Never a version, revision, draft id or date."""
+    parts = [_name_part(p) for p in (first_name, last_name, company)] + [KIND_LABELS.get(kind, "Document")]
+    return "_".join(p for p in parts if p) + f".{EXTENSIONS[media_type]}"
 
 
 _VERSION_COLUMNS = (DocumentVersion.id, DocumentVersion.document_id, DocumentVersion.version_no, DocumentVersion.original_filename,
@@ -294,11 +312,21 @@ def get_document(session: Session, document_id: uuid.UUID) -> DocumentDetail:
 
 
 def download(session: Session, version_id: uuid.UUID) -> tuple[bytes, str, str]:
-    """(bytes verified against their hash, media type, download file name)."""
-    row = session.execute(select(DocumentVersion.file_sha256, DocumentVersion.version_no, Document.title, DocumentFile.media_type)
+    """(bytes verified against their hash, media type, download file name: an application's document = My Profile's
+    name + its company, read now; a library document = its title and version number)."""
+    row = session.execute(select(DocumentVersion.file_sha256, DocumentVersion.version_no, Document.title, Document.kind,
+                                 Document.application_id, DocumentFile.media_type, Job.company)
                           .join(Document, Document.id == DocumentVersion.document_id)
                           .join(DocumentFile, DocumentFile.sha256 == DocumentVersion.file_sha256)
+                          .outerjoin(Application, Application.id == Document.application_id)
+                          .outerjoin(Job, Job.id == Application.job_id)
                           .where(DocumentVersion.id == version_id)).first()
     if row is None:
         raise DocumentNotFoundError
-    return storage.read(session, row.file_sha256), row.media_type, download_name(row.title, row.version_no, row.media_type)
+    if row.application_id is None:
+        name = library_name(row.title, row.version_no, row.media_type)
+    else:
+        profile = session.get(ApplicantProfile, 1)
+        first, last = (profile.first_name, profile.last_name) if profile else (None, None)
+        name = download_name(first, last, row.company, row.kind, row.media_type)
+    return storage.read(session, row.file_sha256), row.media_type, name
