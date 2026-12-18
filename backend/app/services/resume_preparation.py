@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import DateTime, cast, or_, select
 from sqlalchemy.orm import Session
 
 from app.agent import pricing
@@ -35,7 +35,7 @@ from app.agent.resume_facts import evidence_from_json
 from app.agent import resume_review
 from app.agent.resume_revision import fact_map, readable, remap
 from app.config import GenerationSettings
-from app.models import MAX_OPERATION_CALLS, Application, ApplicationStatus, DocumentDraft, ResumePreparation
+from app.models import MAX_OPERATION_CALLS, AgentRun, Application, ApplicationStatus, DocumentDraft, ResumePreparation
 from app.services import (ai_usage, conversations, document_drafts, profile_evidence, profile_statements,
                           resume_baseline, resume_documents)
 from app.services.applicant_profile import resume_preferences
@@ -272,13 +272,16 @@ def claim(factory: Callable[[], Session], now: datetime | None = None) -> Claime
     now = now or datetime.now(UTC)
     with factory() as session, session.begin():
         recover(session, now)
-        prep = session.scalar(select(ResumePreparation).where(ResumePreparation.status == "queued")
+        retry_at = ResumePreparation.operation["retry_at"].astext  # set while waiting out a rate limit (_retry_later)
+        prep = session.scalar(select(ResumePreparation).where(
+            ResumePreparation.status == "queued", or_(retry_at.is_(None), cast(retry_at, DateTime(timezone=True)) <= now))
                               .order_by(ResumePreparation.updated_at).with_for_update(skip_locked=True).limit(1))
         if prep is None:
             return None
         prep.status, prep.runner, prep.claimed_at, prep.attempts = "preparing", RUNNER, now, prep.attempts + 1
         token = str(uuid.uuid4())
-        prep.operation = {**(prep.operation or {}), "claim": token}  # the operation's progress (and budget) carry over
+        op = {k: v for k, v in (prep.operation or {}).items() if k != "retry_at"}
+        prep.operation = {**op, "claim": token}  # the operation's progress (and budget) carry over
         return Claimed(prep.application_id, prep.task, prep.instruction, prep.model_id, prep.draft_id, prep.questions_asked,
                        tuple(prep.requests or ()), token)
 
@@ -406,6 +409,54 @@ class Budget:
 
     def take(self) -> bool:
         return _reserve(self.factory, self.item, self.stage)
+
+
+# Phase 6: one automatic retry per operation after an explicit, temporary rate limit (HTTP 429), of the stage that was
+# limited only. The row waits as queued with `operation.retry_at` (the worker is freed; claim skips it until then,
+# across restarts); `operation.rate_limit` records that the retry is used. The retry is a new provider request: it
+# takes one of MAX_OPERATION_CALLS and reserves its own spending (a 429 is refused before inference: its reservation
+# was released). Nothing else (timeouts, network errors, quotas, other statuses) is retried.
+RATE_LIMIT_DEFAULT = 5.0  # seconds, when the 429 gave no valid Retry-After
+RATE_LIMIT_MAX_WAIT = 60.0  # a longer requested wait is reported instead of retried early
+
+
+def _retry_later(factory: Callable[[], Session], item: Claimed, stage: str) -> tuple[bool, str | None]:
+    """After the stage's draft failed: (True, None) = the row now waits for its one rate-limit retry; (False, text) =
+    a rate limit that can't be retried, with the applicant's explanation; (False, None) = not a rate limit."""
+    with factory() as session, session.begin():
+        prep = session.get(ResumePreparation, item.application_id, with_for_update=True)
+        if not _held(prep, item):
+            return False, None
+        op = dict(prep.operation or {})  # type: ignore[union-attr]
+        raw = (op.get("writes") or [None])[-1] if stage == "writing" else (op.get("correction") or {}).get("draft")
+        draft = session.get(DocumentDraft, uuid.UUID(raw)) if raw else None
+        if draft is None or draft.error_type != "rate_limited":
+            return False, None
+        run = session.get(AgentRun, draft.run_id) if draft.run_id else None
+        info = (run.diagnostics if run is not None else None) or {}
+        delay = info.get("retry_after_seconds", RATE_LIMIT_DEFAULT)
+        if "rate_limit" in op:
+            why = "it was retried once automatically and was rate-limited again"
+        elif info.get("rate_limit") != "temporary":
+            why = "the provider reported a usage quota, not a short rate limit, so it wasn't retried automatically"
+        elif not isinstance(delay, (int, float)) or delay > RATE_LIMIT_MAX_WAIT:
+            why = "the provider asked to wait more than a minute, so it wasn't retried automatically"
+        elif prep.provider_calls >= MAX_OPERATION_CALLS:  # type: ignore[union-attr]
+            why = "no requests were left in this operation's limit, so it wasn't retried automatically"
+        else:
+            at = datetime.now(UTC) + timedelta(seconds=max(0.0, float(delay)))
+            if stage == "optimizing":
+                op["correction"] = {**op["correction"], "status": "rate_limited"}
+            op.pop("claim", None)  # this worker's claim ends here
+            prep.operation = {**op, "retry_at": at.isoformat(),  # type: ignore[union-attr]
+                              "rate_limit": {"stage": stage, "draft": raw, "delay": delay}}
+            prep.status, prep.runner, prep.claimed_at = "queued", None, None  # type: ignore[union-attr]
+            prep.attempts = max(0, prep.attempts - 1)  # type: ignore[union-attr]  # waiting isn't an interruption
+            return True, None
+        if stage == "optimizing":
+            return False, f"The automatic optimization was rate-limited by the AI provider: {why}. The first version is kept."
+        return False, (f"The AI provider rate-limited the request: {why}. Any earlier résumé is unchanged; you can try "
+                       "again in a few minutes.")
 
 
 def _abandon(factory: Callable[[], Session], item: Claimed, ids: list[str | None]) -> None:
@@ -612,7 +663,7 @@ def _summary(review: dict[str, Any], reasons: list[str], correction: dict[str, A
         state = "failed"
     else:
         state = "accepted" if outcome[0] else "rejected"
-    unresolved = []
+    unresolved = [correction["rate_limited"]] if correction.get("rate_limited") else []
     if final["pages"] > 1:
         unresolved.append(f"Still {final['pages']} pages: about {final['layout'].get('overflow_lines', '?')} lines run "
                           "past page one.")
@@ -688,16 +739,20 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
 
     # A. The candidate: written once (recovery uses a write that completed; one that was dispatched is never repeated).
     candidate = _ready(factory, [op.get("candidate")])
+    writes, limited = op.get("writes", []), op.get("rate_limit") or {}
+    waited = limited.get("stage") == "writing" and writes[-1:] == [limited.get("draft")]  # its one retry is due
     if candidate is None:
-        if op.get("stage"):  # a write was reserved or dispatched before an interruption
+        if op.get("stage") and not waited:  # a write was reserved or dispatched before an interruption
             candidate = _ready(factory, op.get("writes", [])[-1:])
             if candidate is None:
                 _abandon(factory, item, op.get("writes", []))
                 _finish(factory, item, status="failed", error=INTERRUPTED)
                 return
         else:
+            # An unreadable answer before the rate limit already used the writer's one extra write.
             candidate, _ = _write(factory, settings, item, requests, base if revising else None, provider, catalog,
-                                  budget=Budget(factory, item), on_start=lambda d: _record_write(factory, item, d))
+                                  budget=Budget(factory, item), on_start=lambda d: _record_write(factory, item, d),
+                                  attempts=2 - max(0, len(writes) - 1) if waited else 2)
             if candidate is None:
                 return
         _update(factory, item, candidate=str(candidate))
@@ -724,12 +779,19 @@ def process(factory: Callable[[], Session], settings: GenerationSettings, item: 
     protected = _protected(first, review, items)
     correction = op.get("correction") or {}
     corrected: uuid.UUID | None = None
-    if not correction and reasons:
+    if (not correction or correction.get("status") == "rate_limited") and reasons:  # or its rate-limit retry is due
+        limited_note = None
         if _reserve(factory, item, "optimizing", correction={"status": "started", "reasons": reasons}):
             corrected = _correct(factory, settings, item, requests, first, review, reasons, protected, provider, catalog)
+            if corrected is None:
+                waiting, limited_note = _retry_later(factory, item, "optimizing")
+                if waiting:
+                    return  # the candidate is kept in `operation`; only the correction is retried
             started_draft = (_operation(factory, item)[0].get("correction") or {}).get("draft")  # kept for diagnosis
             correction = {"status": "done" if corrected else "failed", "reasons": reasons,
                           "draft": str(corrected) if corrected else started_draft}
+            if limited_note:
+                correction["rate_limited"] = limited_note
         else:
             correction = {"status": "not_attempted", "reasons": reasons, "reason": NO_CALLS}
         _update(factory, item, correction=correction)
@@ -891,7 +953,7 @@ def _write(factory: Callable[[], Session], settings: GenerationSettings, item: C
     off or didn't match the schema is tried again within `attempts` and the step's writer budget (a new draft; the
     failed one stays as a record). `parent`: the revision_of to record when it isn't `base` (a corrective attempt
     belongs where the draft it corrects belongs)."""
-    draft_id, prompt_version, error = None, "", None
+    draft_id, prompt_version, error, error_type = None, "", None, None
     for attempt in range(attempts):
         if not budget.take():
             error = error or "The résumé couldn't be generated within this step's limit of model calls."
@@ -900,6 +962,11 @@ def _write(factory: Callable[[], Session], settings: GenerationSettings, item: C
                                                                catalog, missed, fit, parent, on_start=on_start)
         if draft_id is not None or error_type not in RETRYABLE:
             break
+    if draft_id is None and error_type == "rate_limited":
+        waiting, why = _retry_later(factory, item, "writing")
+        if waiting:
+            return None, prompt_version
+        error = why or error
     if draft_id is None:
         if not quiet:
             _finish(factory, item, status="failed", error=(error or "The résumé couldn't be generated.")[:500])
@@ -953,7 +1020,8 @@ def read(prep: ResumePreparation | None, application_id: uuid.UUID) -> dict[str,
         return {"application_id": application_id, "status": "not_started", "task": None, "draft_id": None, "stage": None,
                 "error": None, "instruction": None, "updated_at": None, "pending_requests": 0, "requests": []}
     status = "ready_to_generate" if prep.status == "needs_attention" else prep.status  # left by the removed consultation
-    stage = (prep.operation or {}).get("stage") if prep.status == "preparing" else None
+    stage = (prep.operation or {}).get("stage") if prep.status == "preparing" else \
+        "rate_limited" if prep.status == "queued" and (prep.operation or {}).get("retry_at") else None
     return {"application_id": prep.application_id, "status": status, "task": prep.task, "draft_id": prep.draft_id,
             "stage": stage,
             "error": prep.error, "instruction": prep.instruction, "updated_at": prep.updated_at,

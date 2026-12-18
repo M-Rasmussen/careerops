@@ -32,7 +32,7 @@ class PreparationRead(BaseModel):
     status: Literal["not_started", "queued", "preparing", "ready_to_generate", "ready", "failed"]
     task: str | None
     # while preparing (Phase 5): writing (the résumé), reviewing (independent review), optimizing (one correction)
-    stage: Literal["writing", "reviewing", "optimizing"] | None = None
+    stage: Literal["writing", "reviewing", "optimizing", "rate_limited"] | None = None
     draft_id: uuid.UUID | None
     error: str | None
     instruction: str | None

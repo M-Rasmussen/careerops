@@ -787,6 +787,34 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
   - **UI:** `ReviewSummary` says nothing about a review when none was requested. Optimizing shows "Optimizing the
     résumé…".
 
+**Phase 6 — bounded rate-limit recovery** (no migration; résumé preparation only):
+- **What the provider keeps:** `provider.http_error` records, for a 429 only, safe `diagnostics`:
+  - `rate_limit`: temporary, or quota when the message names a daily allowance/quota (e.g. "free-models-per-day");
+  - `retry_after_seconds` (Retry-After as delay-seconds or an HTTP-date, `retry_after_seconds()`), or
+    `retry_after_invalid`.
+
+  They're stored on the `agent_runs` row. `reason` stays `rate_limited` and messages are unchanged, so matching,
+  discovery and the Career assistant behave as before (none retries automatically).
+- **One automatic retry per operation** (`resume_preparation._retry_later`):
+  - Only for a stage whose draft failed with `rate_limited` and a temporary limit.
+  - The wait is Retry-After, or `RATE_LIMIT_DEFAULT` 5 s without a valid one; never when the provider asks for more
+    than `RATE_LIMIT_MAX_WAIT` 60 s, and never when no request is left of the 4.
+  - The row goes back to `queued` with `operation.retry_at` (the worker is freed, `claim` skips it until then, across
+    restarts; its claim token is dropped) and `operation.rate_limit` (the retry is used).
+  - The stage then resumes alone:
+    - the writer, with the invalid-output extra write it had left (not reset);
+    - or the correction, keeping the candidate (never rewritten).
+  - Timeouts, network errors, quotas, other statuses and errors inside a 200 are never retried.
+- **Budget and spending:** the retry is a new provider request (`_reserve`, one of `MAX_OPERATION_CALLS`) and a new
+  metered call with its own reservation; the 429's reservation was released (`NOT_BILLED`). No limit changed.
+- **When it can't continue:** the error names the rate limit, whether it was retried, that an earlier résumé is
+  unchanged and to try again later. A correction rate-limited twice keeps the first version and lists it as
+  unresolved.
+- **API/UI:** `PreparationRead.stage` = `rate_limited` while waiting. The UI shows "Rate-limited, retrying" and
+  "Temporarily rate-limited. Retrying when available…", and keeps polling. Generate while waiting returns the queued
+  row (no duplicate, no reset).
+- Tests: `backend/tests/test_rate_limit_retry.py`; the status in `frontend/src/test/hiringReview.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

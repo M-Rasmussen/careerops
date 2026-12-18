@@ -1057,8 +1057,9 @@ export interface ResumePreparation {
   application_id: string;
   status: ResumePreparationStatus;
   task: "prepare" | "generate" | "revise" | null;
-  /** While preparing: writing, reviewing (independent review) or optimizing (the one correction). */
-  stage?: "writing" | "reviewing" | "optimizing" | null;
+  /** While preparing: writing, reviewing (independent review) or optimizing (the one correction). While queued:
+   * rate_limited = waiting for the one automatic retry after a temporary provider rate limit. */
+  stage?: "writing" | "reviewing" | "optimizing" | "rate_limited" | null;
   /** The current résumé (a ready draft). */
   draft_id: string | null;
   error: string | null;

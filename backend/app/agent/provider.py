@@ -2,10 +2,13 @@
 
 import http.client
 import json
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
@@ -74,9 +77,44 @@ def _limit_source(body: bytes) -> str | None:
         return None
 
 
-def http_error(status: int, body: bytes = b"") -> ProviderError:
+# A 429 whose message names a daily allowance or quota is not a short-lived rate limit (e.g. OpenRouter's
+# "free-models-per-day"): waiting a few seconds won't help.
+_QUOTA = re.compile(r"per[- ]day|daily|quota", re.IGNORECASE)
+
+
+def retry_after_seconds(value: str | None, now: datetime | None = None) -> float | None:
+    """An HTTP Retry-After value (delay-seconds or an HTTP-date) as seconds from now (never negative), else None."""
+    value = (value or "").strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when.tzinfo is None:  # RFC 9110 dates are GMT; parsedate gives a naive datetime for "-0000"
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - (now or datetime.now(UTC))).total_seconds())
+
+
+def _rate_limit(body: bytes, retry_after: str | None) -> dict[str, Any]:
+    """Safe diagnostics of a 429: whether it reads as temporary, and the Retry-After delay if valid. No content."""
+    try:
+        message = json.loads(body).get("error", {}).get("message")
+    except (ValueError, AttributeError):
+        message = None
+    out: dict[str, Any] = {"rate_limit": "quota" if isinstance(message, str) and _QUOTA.search(message) else "temporary"}
+    delay = retry_after_seconds(retry_after)
+    if delay is not None:
+        out["retry_after_seconds"] = round(delay, 3)
+    elif retry_after:
+        out["retry_after_invalid"] = True
+    return out
+
+
+def http_error(status: int, body: bytes = b"", retry_after: str | None = None) -> ProviderError:
     """A non-2xx response as a safe ProviderError. kind stays "provider_http_error" (stored on matching runs);
-    `reason` tells budget, credential and routing failures apart."""
+    `reason` tells budget, credential and routing failures apart. A 429 also records `rate_limit` (temporary/quota)
+    and the Retry-After delay in `diagnostics` (only résumé preparation acts on them)."""
     limit = _limit_source(body) if status in (402, 403) else None
     reason = {401: "auth", 402: "credits", 429: "rate_limited", 503: "no_provider"}.get(status, "http_error")
     if limit:
@@ -85,7 +123,8 @@ def http_error(status: int, body: bytes = b"") -> ProviderError:
         reason = "forbidden"  # e.g. moderation
     elif status in TIMEOUT_STATUSES:
         reason = "timeout"
-    return ProviderError("provider_http_error", f"Provider returned HTTP {status}", status=status, reason=reason)
+    return ProviderError("provider_http_error", f"Provider returned HTTP {status}", status=status, reason=reason,
+                         diagnostics=_rate_limit(body, retry_after) if status == 429 else None)
 
 
 class OpenAICompatibleProvider:
@@ -126,7 +165,7 @@ class OpenAICompatibleProvider:
                 body = exc.read(MAX_ERROR_BYTES) if exc.fp is not None else b""
             except (OSError, http.client.HTTPException):
                 body = b""
-            raise http_error(exc.code, body) from None
+            raise http_error(exc.code, body, exc.headers.get("Retry-After") if exc.headers else None) from None
         except TimeoutError:
             raise timed_out from None
         except urllib.error.URLError as exc:

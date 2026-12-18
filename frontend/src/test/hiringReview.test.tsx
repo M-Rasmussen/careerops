@@ -2,7 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ResumePreparation, ResumeReviewSummary } from "../types";
 import { ReviewSummary } from "../pages/ResumeWorkspace";
-import { progressText, stateLabel } from "../pages/resumePreparation";
+import { isWorking, progressText, stateLabel } from "../pages/resumePreparation";
 
 afterEach(cleanup);
 
@@ -23,6 +23,14 @@ describe("Phase 5: independent review and optimization", () => {
     expect(stateLabel(prep({ status: "ready" }))).toBe("Résumé ready");
     expect(stateLabel(prep({ status: "failed" }))).toBe("Generation failed");
     expect(progressText(prep({ stage: "reviewing" }))).toMatch(/recruiter and hiring manager/);
+  });
+
+  it("says when the work waits for its one retry after a rate limit", () => {
+    const waiting = prep({ status: "queued", stage: "rate_limited" });
+    expect(stateLabel(waiting)).toBe("Rate-limited, retrying");
+    expect(progressText(waiting)).toBe("Temporarily rate-limited. Retrying when available…");
+    expect(isWorking(waiting)).toBe(true); // keeps polling until the retry runs
+    expect(stateLabel(prep({ status: "queued" }))).toBe("Queued");
   });
 
   it("says plainly what the review did, without scores or promises", () => {

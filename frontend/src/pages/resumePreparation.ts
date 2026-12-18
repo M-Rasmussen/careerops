@@ -13,7 +13,7 @@ export const isWorking = (p: ResumePreparation | null | undefined) => p?.status 
  * changes / formatting issue / résumé ready / generation failed. `pages`: the current résumé's rendered pages, when known. */
 export function stateLabel(p: ResumePreparation | null | undefined, pages?: number | null): string {
   const status = p?.status ?? "not_started";
-  if (status === "queued") return "Queued";
+  if (status === "queued") return p?.stage === "rate_limited" ? "Rate-limited, retrying" : "Queued";
   if (status === "preparing") {
     if (p?.stage === "reviewing") return "Reviewing résumé";
     if (p?.stage === "optimizing") return "Optimizing résumé";
@@ -28,6 +28,7 @@ export function stateLabel(p: ResumePreparation | null | undefined, pages?: numb
 
 /** What the background work is doing now, as one sentence. */
 export function progressText(p: ResumePreparation | null | undefined): string {
+  if (p?.stage === "rate_limited") return "Temporarily rate-limited. Retrying when available…";
   if (p?.stage === "reviewing") return "Reviewing the résumé as a recruiter and hiring manager would…";
   if (p?.stage === "optimizing") return "Optimizing the résumé…";
   if (p?.task === "revise") {
