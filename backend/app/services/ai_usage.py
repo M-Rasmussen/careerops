@@ -9,7 +9,14 @@ A metered model call runs in three phases, so no database connection is held whi
               cost is uncertain, the estimate stays charged ("assumed"). Nothing that may have been billed is released.
 
 Money is Decimal USD. Months are UTC calendar months by the run's start time. These are CareerOps' own conservative
-estimates: the only hard cap is the spending limit set on the OpenRouter API key itself."""
+estimates: the only hard cap is the spending limit set on the OpenRouter API key itself.
+
+ChatGPT plan models (`chatgpt:<model>`, Sign in with ChatGPT) have no USD cost but a limited, shared allowance, so they
+are never treated as unlimited: each request is counted against CareerOps' own daily ceiling
+(CHATGPT_MAX_REQUESTS_PER_DAY) under SUBSCRIPTION_LOCK in the reservation transaction, a usage-limit error pauses plan
+usage until the applicant resumes it, and nothing ever falls back to OpenRouter or a paid API. Applicant data is never
+sent with plan usage unless CHATGPT_APPLICANT_DATA_ENABLED is set (retention and training for plan usage are
+undocumented)."""
 
 import json
 import logging
@@ -25,12 +32,15 @@ from sqlalchemy.orm import Session
 
 from app.agent import pricing
 from app.agent.provider import ModelProvider, ModelReply, ProviderError, build_generation_provider
+from app.agent.chatgpt_provider import ChatGPTSubscriptionProvider
 from app.config import GenerationModel, GenerationSettings
 from app.models import AgentRun
+from app.services import chatgpt_account
 
 log = logging.getLogger(__name__)
 
 BUDGET_LOCK = 4_041_002  # serializes reservations (transaction-scoped advisory lock)
+SUBSCRIPTION_LOCK = 4_041_005  # serializes ChatGPT plan requests against the daily ceiling
 STALE_AFTER = timedelta(hours=1)  # a reservation still open this long is treated as billed ("assumed")
 # Refused by OpenRouter before any model work (bad request, credentials, credits / spending limit, moderation,
 # rate limit, no eligible provider): nothing was billed, so the reservation is released.
@@ -64,6 +74,20 @@ PROVIDER_MESSAGES = {
     "truncated": "The model's answer was cut off (output limit reached).",
     "invalid_response": "The model returned an answer that couldn't be read.",
     "provider_error": "The model provider reported an error during generation.",
+    # ChatGPT plan (Sign in with ChatGPT)
+    "usage_limit": "Your ChatGPT plan's usage limit was reached, so ChatGPT plan usage is paused in CareerOps. Check "
+                   "Manage usage (chatgpt.com/settings/usage), then resume it in AI settings.",
+    "chatgpt_auth": "ChatGPT rejected the session. Sign in again with Continue with ChatGPT in AI settings.",
+    "not_eligible": "This ChatGPT account can't use its plan in CareerOps.",
+    "unsupported_capability": "The request used something ChatGPT plan usage doesn't support.",
+    "usage_unavailable": "ChatGPT plan usage is temporarily unavailable. Try again later.",
+    "chatgpt_rate_limited": "ChatGPT is limiting requests. Try again later.",
+    "chatgpt_error": "ChatGPT reported an error.",
+    "refused": "The model declined to answer.",
+    "incomplete": "The model's response was incomplete.",
+    "interrupted": "The connection to ChatGPT was interrupted before the response completed.",
+    "deadline": "ChatGPT didn't finish in time.",
+    "output_limit": "The model's answer was longer than CareerOps allows.",
 }
 
 
@@ -89,6 +113,30 @@ class CostCapExceededError(UsageError):
 
 class MonthlyBudgetExceededError(UsageError):
     pass
+
+
+class SubscriptionDisabledError(UsageError):
+    pass
+
+
+class SubscriptionUnavailableError(UsageError):
+    pass
+
+
+class SubscriptionLimitError(UsageError):
+    pass
+
+
+def day_window(now: datetime) -> tuple[datetime, datetime]:
+    start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start, start + timedelta(days=1)
+
+
+def subscription_requests(session: Session, now: datetime | None = None) -> int:
+    """ChatGPT plan requests started this UTC day (every attempt counts, whatever its outcome)."""
+    start, end = day_window(now or datetime.now(timezone.utc))
+    return session.scalar(select(func.count()).select_from(AgentRun).where(
+        AgentRun.provider == "chatgpt", AgentRun.started_at >= start, AgentRun.started_at < end)) or 0
 
 
 def describe(error: ProviderError) -> str:
@@ -145,10 +193,19 @@ def reserve(factory: Callable[[], Session], settings: GenerationSettings, model:
             now: datetime | None = None) -> uuid.UUID:
     """Records the call before it is made. Cloud calls (estimate given) must fit the per-generation cap (together with
     this operation's earlier calls) and the monthly budget; concurrent reservations are serialized by BUDGET_LOCK,
-    so they can't overspend together. Local calls (estimate None) cost nothing and are only recorded."""
+    so they can't overspend together. Local calls (estimate None) cost nothing and are only recorded. ChatGPT plan
+    calls cost no USD but must fit the daily request ceiling (serialized by SUBSCRIPTION_LOCK, counted and recorded in
+    one transaction, so concurrent calls can't pass it together)."""
     now = now or datetime.now(timezone.utc)
     estimate = None if estimate is None else ceil_usd(estimate)
     with factory() as session, session.begin():
+        if model.subscription:
+            session.execute(select(func.pg_advisory_xact_lock(SUBSCRIPTION_LOCK)))
+            ceiling = settings.chatgpt.max_requests_per_day
+            if subscription_requests(session, now) >= ceiling:
+                raise SubscriptionLimitError(
+                    f"CareerOps' daily limit of {ceiling} ChatGPT plan requests has been reached "
+                    "(CHATGPT_MAX_REQUESTS_PER_DAY). It resets at midnight UTC.")
         if estimate is not None:
             session.execute(select(func.pg_advisory_xact_lock(BUDGET_LOCK)))
             expire_stale(session, now)
@@ -287,7 +344,12 @@ def metered_completion(
         raise ModelNotAllowedError("This model isn't one of the configured generation models.")
     estimate: Decimal | None = None
     extra: dict[str, Any] | None = None
-    if not model.local:
+    if model.subscription:
+        checked = subscription_provider(settings, model)  # refused before any reservation or call, always
+        client = provider or checked
+        if settings.reasoning_effort:
+            extra = {"reasoning": {"effort": settings.reasoning_effort}}  # sent only if the model advertises it
+    elif not model.local:
         if not settings.cloud_configured:
             raise CloudNotConfiguredError("Cloud generation isn't configured (no OpenRouter API key).")
         price = (catalog or default_catalog()).price(model.model)  # network, before any DB work
@@ -305,7 +367,8 @@ def metered_completion(
                 {"max_tokens": settings.max_output_tokens // 2}
     run_id = reserve(factory, settings, model, kind=kind, estimate=estimate, operation_id=operation_id, job_id=job_id,
                      now=now)
-    client = provider or build_generation_provider(settings, model)
+    if not model.subscription:
+        client = provider or build_generation_provider(settings, model)
     reply: ModelReply | None = None
     try:
         reply = client.complete(messages, response_format=response_format, extra=extra)
@@ -318,6 +381,8 @@ def metered_completion(
                                     reply=reply, diagnostics=validation_diagnostics(exc)) from None
     except ProviderError as exc:
         settle(factory, run_id, reply=exc.reply or reply, error=exc)
+        if model.subscription:
+            _after_subscription_error(settings, exc)
         raise
     except Exception as exc:
         settle(factory, run_id, reply=reply, error=exc)
@@ -326,6 +391,40 @@ def metered_completion(
         raise ProviderError("internal_error", "Unexpected error during the model call") from None
     settle(factory, run_id, reply=reply, error=None)
     return MeteredReply(reply, run_id, data)
+
+
+def subscription_provider(settings: GenerationSettings, model: GenerationModel) -> ChatGPTSubscriptionProvider:
+    """The connected account's provider for an allowlisted chatgpt model, or a UsageError before anything is reserved
+    or sent: applicant data not enabled, not connected / needs sign-in / plan usage not granted / paused, or the model
+    isn't in the account's own catalog. Never another provider."""
+    if not settings.chatgpt.applicant_data_enabled:
+        raise SubscriptionDisabledError(
+            "ChatGPT plan usage is not enabled for applicant data. OpenAI doesn't document how plan-usage prompts are "
+            "retained or whether they're used for training; set CHATGPT_APPLICANT_DATA_ENABLED=true only after "
+            "reviewing that.")
+    account = chatgpt_account.get_account(settings.chatgpt)
+    try:
+        account.check_usable()
+        info = account.model(model.model)
+    except chatgpt_account.AccountError as exc:
+        raise SubscriptionUnavailableError(str(exc)) from None
+    if info is None:
+        raise SubscriptionUnavailableError("This model isn't available to the connected ChatGPT account.")
+    return ChatGPTSubscriptionProvider(model.model, account.access_token, deadline_seconds=settings.chatgpt.deadline_seconds,
+                                       max_output_chars=settings.chatgpt.max_output_chars,
+                                       reasoning_levels=info["reasoning_levels"], opener=account.opener)
+
+
+def _after_subscription_error(settings: GenerationSettings, error: ProviderError) -> None:
+    """An exhausted allowance pauses plan usage (never retried); a rejected session asks for a new sign-in."""
+    account = chatgpt_account.get_account(settings.chatgpt)
+    try:
+        if error.reason == "usage_limit":
+            account.pause("usage_limit")
+        elif error.reason == "chatgpt_auth":
+            account.require_reauth("invalid_user")
+    except (OSError, chatgpt_account.AccountError):
+        log.error("Couldn't record the ChatGPT account state after a %s error", error.reason)
 
 
 _catalog: pricing.PriceCatalog | None = None

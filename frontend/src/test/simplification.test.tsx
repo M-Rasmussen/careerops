@@ -15,7 +15,7 @@ describe("navigation", () => {
     const search = await screen.findByRole("group", { name: "Job Search" });
     expect(within(search).getAllByRole("link").map((l) => l.textContent)).toEqual(["Dashboard", "Discover jobs", "Saved jobs", "Applications"]);
     expect(within(screen.getByRole("group", { name: "Career Resources" })).getAllByRole("link").map((l) => l.textContent))
-      .toEqual(["Documents", "My profile"]);
+      .toEqual(["Documents", "My profile", "AI settings"]);
     expect(nav().queryByRole("link", { name: /AI matching|Company directory/ })).not.toBeInTheDocument();
     expect(nav().getByRole("link", { name: "Dashboard" })).toHaveAttribute("aria-current", "page");
   });

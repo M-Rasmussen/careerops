@@ -162,6 +162,10 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
   },
   getGenerationStatus: () => json("/api/ai/generation"),
+  getChatGPTStatus: () => json("/api/ai/chatgpt"),
+  connectChatGPT: () => json("/api/ai/chatgpt/connect", { method: "POST" }),
+  disconnectChatGPT: (forget = false) => json("/api/ai/chatgpt/disconnect", send("POST", { forget })),
+  resumeChatGPT: async () => { await request("/api/ai/chatgpt/resume", { method: "POST" }); },
   getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
   sendConversationMessage: (id, model, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,

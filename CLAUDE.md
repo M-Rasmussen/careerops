@@ -826,6 +826,55 @@ PDF/DOCX (disabled while work is queued or running, or a request is in flight; n
 - Same budget, ceiling, rate-limit recovery and claim rules as any operation. Tests: `backend/tests/test_fresh_generation.py`,
   the workspace tests in `frontend/src/test/assistant.test.tsx`.
 
+**Sign in with ChatGPT — account connection and subscription provider** (branch `feature/chatgpt-subscription-provider`,
+no migration; design, privacy questions and limits: `docs/design/chatgpt-subscription-provider.md`):
+- **Off for applicant data:** `CHATGPT_APPLICANT_DATA_ENABLED` (default false). Until it is set,
+  `ai_usage.metered_completion` refuses every `chatgpt:` call before reserving or sending, even with an injected
+  provider. OpenAI doesn't document plan-usage retention or training; `store: false` is not zero retention. No provider
+  default changed.
+- **OAuth** (`agent/chatgpt_auth.py`):
+  - PKCE S256, single-use state/nonce (10 min);
+  - `dynamic_agent_client` registration, then the issued `oaiapp_…` id;
+  - stable `ext_agent_host_id`;
+  - ID token verified (RS256 via JWKS `kid`, ≥2048-bit, iss/aud/exp/nonce/sub) before anything is saved; plan usage
+    needs scope `chatgpt.tokens.use.direct`.
+- **Account** (`services/chatgpt_account.py`):
+  - credentials only in `CHATGPT_STATE_DIR` (volume `careerops_chatgpt`; 0700/0600, atomic writes, overwritten on
+    delete): never the database, backups, logs or frontend;
+  - refresh serialized (thread lock + `flock`, re-read after locking; rotated refresh token stored with the access
+    token);
+  - terminal refresh errors or a 401 → `needs_reauth` (never automatic); disconnect revokes remotely (one retry) and
+    keeps the registration;
+  - usage-limit pause / resume.
+- **Provider** (`agent/chatgpt_provider.py`, `ChatGPTSubscriptionProvider`, the `ModelProvider` interface):
+  - Responses API, `stream`+`store: false`, system → `instructions`, strict json_schema → `text.format`, advertised
+    reasoning levels only;
+  - only `response.completed` succeeds; interrupted / incomplete / refused / failed / deadline / output cap raise
+    without partial text;
+  - documented error codes classified (`usage_limit`, `chatgpt_auth`, `not_eligible`, …); no SDK, no retries.
+- **Metering** (`ai_usage`):
+  - `chatgpt:<slug>` allowlisted in `GENERATION_MODELS` and listed in the account's own catalog; never an implicit
+    default;
+  - `CHATGPT_MAX_REQUESTS_PER_DAY` (40 per UTC day, every attempt) counted atomically under `SUBSCRIPTION_LOCK`;
+  - `CHATGPT_DEADLINE_SECONDS` (240; checked before every read and each socket operation may wait 30 s, so 270 s
+    worst case once headers arrived; the connection phase is limited per operation: see the design doc),
+    `CHATGPT_MAX_OUTPUT_CHARS` (60k);
+  - a usage limit pauses plan usage; never a fallback to OpenRouter or a paid OpenAI API; whether ChatGPT itself
+    uses purchased credits is the ChatGPT account's setting (Manage usage), not CareerOps';
+  - `cost_status: none`; OpenRouter spending controls unchanged.
+- **API:**
+  - `GET /api/ai/chatgpt` (status, account, plan authorization, models, limits; no secrets);
+  - POST `…/connect` / `…/disconnect` / `…/resume` (CSRF middleware);
+  - `GET /auth/callback` (state-gated, 303 back to the page that started it, no-store; query redacted from the access
+    log by `RedactCallbackQuery`).
+- **UI:** `/settings/ai` (`pages/AiSettingsPage.tsx`, nav "AI settings"): official "Continue with ChatGPT" button
+  (OpenAI's white mark on black), connection, account, plan usage, models, Manage usage link, Disconnect, Resume when
+  paused, the one-time "You're using your ChatGPT plan" notice, privacy note. Demo: never connects.
+- **Docker** (needs a rebuild to deploy): Dockerfile creates `/var/lib/careerops/chatgpt` (appuser, 0700), compose adds
+  the volume and `CHATGPT_*` variables (`CHATGPT_CALLBACK_PORT` = `API_PORT`).
+- Tests: `backend/tests/test_chatgpt_subscription.py` (mocked OpenAI and pure-Python RSA keys),
+  `frontend/src/test/aiSettings.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

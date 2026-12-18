@@ -1268,10 +1268,10 @@ class ApplicationDocuments(BaseModel):
 
 class GenerationModelRead(BaseModel):
     id: str  # what a client sends to choose this model; anything else is refused
-    provider: Literal["ollama", "openrouter"]
+    provider: Literal["ollama", "openrouter", "chatgpt"]
     model: str
     local: bool
-    available: bool  # cloud models need an OpenRouter API key
+    available: bool  # OpenRouter models need an API key; ChatGPT ones a connected plan and applicant data enabled
 
 
 class GenerationBudget(BaseModel):

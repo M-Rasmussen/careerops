@@ -10,6 +10,7 @@ import { DocumentsPage } from "./pages/DocumentsPage";
 import { JobsPage } from "./pages/JobsPage";
 import { MatchingPage } from "./pages/MatchingPage";
 import { ProfilePage } from "./pages/ProfilePage";
+import { AiSettingsPage } from "./pages/AiSettingsPage";
 import type { DataAdapter } from "./types";
 
 export function App({ adapter }: { adapter: DataAdapter }) {
@@ -27,6 +28,7 @@ export function App({ adapter }: { adapter: DataAdapter }) {
             <Route path="documents" element={<DocumentsPage />} />
             <Route path="matching" element={<MatchingPage />} />
             <Route path="profile" element={<ProfilePage />} />
+            <Route path="settings/ai" element={<AiSettingsPage />} />
             <Route path="*" element={<h1>Page not found</h1>} />
           </Route>
         </Routes>

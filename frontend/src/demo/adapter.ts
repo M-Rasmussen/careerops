@@ -330,6 +330,23 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
         privacy: { data_collection: "deny", zdr_required: false, disclosure: "The demo doesn't send anything to an AI provider." },
       };
     },
+    // The demo never connects a ChatGPT account (no backend, no AI provider).
+    async getChatGPTStatus() {
+      return {
+        state: "not_connected", account: null, registered: false, plan_usage_authorized: false, paused: false,
+        paused_reason: null, last_error: null, pending_sign_in: false, sign_in_error: null, models: [], models_error: null,
+        configured_models: [], applicant_data_enabled: false, requests_today: 0, max_requests_per_day: 0,
+        deadline_seconds: 0, max_output_chars: 0, manage_usage_url: "https://chatgpt.com/settings/usage", redirect_uri: "",
+        privacy: "The demo doesn't connect to ChatGPT or send anything to an AI provider.",
+      };
+    },
+    async connectChatGPT(): Promise<{ authorization_url: string }> {
+      throw new Error("The demo can't connect a ChatGPT account.");
+    },
+    async disconnectChatGPT() {
+      return { revocation: "not_needed" as const };
+    },
+    async resumeChatGPT() {},
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {
       getApp(id);

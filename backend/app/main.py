@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from collections.abc import AsyncIterator
@@ -9,7 +10,8 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
+from app.agent.chatgpt_auth import CALLBACK_PATH
+from app.api import ai_generation, applicant_info, chatgpt, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
 from app.services.worker import MatchWorker, ResumeWorker, SyncWorker
@@ -56,7 +58,9 @@ class TrustedHostMiddleware:
         await self.app(scope, receive, send)
 
 
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}  # read-only: no GET route changes data
+# read-only, except the OAuth callback (chatgpt.callback): it acts only with the single-use state of a sign-in this API
+# started from a POST that passed the checks below
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 REQUEST_HEADER = "x-careerops-request"  # every state-changing request must send `X-CareerOps-Request: 1`
 
 
@@ -90,6 +94,20 @@ class CrossSiteRequestMiddleware:
         await self.app(scope, receive, send)
 
 
+class RedactCallbackQuery(logging.Filter):
+    """The OAuth callback's query string (authorization code, state) never reaches the access log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and \
+                args[2].split("?", 1)[0] == CALLBACK_PATH and "?" in args[2]:
+            record.args = (*args[:2], CALLBACK_PATH + "?[redacted]", *args[3:])
+        return True
+
+
+# uvicorn configures its loggers before importing the app and doesn't remove filters, so this one stays in place
+logging.getLogger("uvicorn.access").addFilter(RedactCallbackQuery())
+
 app = FastAPI(title="CareerOps API", version="0.6.0", lifespan=lifespan)
 app.add_middleware(CrossSiteRequestMiddleware)
 app.add_middleware(TrustedHostMiddleware)  # added last = runs first: Host is trusted before Origin is compared to it
@@ -99,6 +117,7 @@ app.include_router(applications.router)
 app.include_router(match_queue.router)
 app.include_router(matching.router)
 app.include_router(ai_generation.router)
+app.include_router(chatgpt.router)
 app.include_router(discovery.router)
 app.include_router(companies.router)
 app.include_router(applicant_profile.router)

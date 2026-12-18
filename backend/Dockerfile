@@ -18,7 +18,9 @@ RUN pip install --root-user-action=ignore -r requirements-dev.txt
 
 COPY . .
 
-RUN useradd --create-home --uid 1000 appuser && chmod +x entrypoint.sh
+# The ChatGPT credentials directory: a new named volume copies this owner and mode on first use
+RUN useradd --create-home --uid 1000 appuser && chmod +x entrypoint.sh \
+    && install -d -o appuser -g appuser -m 700 /var/lib/careerops/chatgpt
 USER appuser
 
 EXPOSE 8000

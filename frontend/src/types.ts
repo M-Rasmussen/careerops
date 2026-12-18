@@ -996,13 +996,37 @@ export interface GenerationStatus {
   /** Task models configured on the server (they take precedence over a chosen model). */
   writer_model?: string | null;
   assistant_model?: string | null;
-  models: { id: string; provider: "ollama" | "openrouter"; model: string; local: boolean; available: boolean }[];
+  models: { id: string; provider: "ollama" | "openrouter" | "chatgpt"; model: string; local: boolean; available: boolean }[];
   max_output_tokens: number;
   budget: {
     month: string; monthly_budget_usd: string; max_cost_per_generation_usd: string; reported_spent_usd: string;
     estimated_spent_usd: string; reserved_usd: string; remaining_usd: string;
   };
   privacy: { data_collection: "deny"; zdr_required: boolean; disclosure: string };
+}
+
+/** The connected ChatGPT account (Sign in with ChatGPT). Never carries tokens or the client id. */
+export interface ChatGPTStatus {
+  state: "connected" | "needs_reauth" | "not_connected";
+  account: { email: string | null; name: string | null } | null;
+  registered: boolean;
+  plan_usage_authorized: boolean;
+  paused: boolean;
+  paused_reason: string | null;
+  last_error: string | null;
+  pending_sign_in: boolean;
+  sign_in_error: string | null;
+  models: { slug: string; display_name: string; reasoning_levels: string[] }[];
+  models_error: string | null;
+  configured_models: { id: string; model: string; in_account: boolean }[];
+  applicant_data_enabled: boolean;
+  requests_today: number;
+  max_requests_per_day: number;
+  deadline_seconds: number;
+  max_output_chars: number;
+  manage_usage_url: string;
+  redirect_uri: string;
+  privacy: string;
 }
 
 /** The career assistant's conversation about one application (Stage 2). */
@@ -1237,6 +1261,13 @@ export interface DataAdapter {
   deleteApplicationDocument(applicationId: string, documentId: string): Promise<void>;
   /** Which generation models the server allows (none = generation is off). */
   getGenerationStatus(): Promise<GenerationStatus>;
+  getChatGPTStatus(): Promise<ChatGPTStatus>;
+  /** Starts Sign in with ChatGPT: the browser goes to the returned URL and comes back to AI settings. */
+  connectChatGPT(): Promise<{ authorization_url: string }>;
+  /** Revokes the session at OpenAI (reported when unconfirmed) and removes the stored credentials. */
+  disconnectChatGPT(forget?: boolean): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed" }>;
+  /** Resumes plan usage after a usage-limit pause. */
+  resumeChatGPT(): Promise<void>;
   getConversation(applicationId: string): Promise<Conversation>;
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */
