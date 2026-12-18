@@ -1,6 +1,6 @@
 // Shared by the Applications page and the résumé workspace: labels and starting résumé work. Configuring a cloud model
 // and its key on the server is the authorization: nothing asks again (spending and privacy limits are server-side).
-import type { DataAdapter, ResumePreparation, ResumePreparationStatus } from "../types";
+import type { DataAdapter, PreparationTask, ResumePreparation, ResumePreparationStatus } from "../types";
 
 export const PREP_LABELS: Record<ResumePreparationStatus, string> = {
   not_started: "Not started", queued: "Queued", preparing: "Preparing résumé",
@@ -40,6 +40,6 @@ export function progressText(p: ResumePreparation | null | undefined): string {
 
 /** Queues résumé work (the server refuses duplicates and enforces every limit). */
 export function startPreparation(data: DataAdapter, applicationId: string,
-  task: "prepare" | "generate" = "prepare"): Promise<ResumePreparation> {
+  task: PreparationTask = "prepare"): Promise<ResumePreparation> {
   return data.startResumePreparation(applicationId, task);
 }

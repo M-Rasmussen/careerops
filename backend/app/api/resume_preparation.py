@@ -45,8 +45,9 @@ class PreparationStart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # prepare: write it now from what is known (no questions first); generate: the same, applying every pending
-    # change (with a résumé and pending changes: the updated résumé)
-    task: Literal["prepare", "generate"] = "prepare"
+    # change (with a résumé and pending changes: the updated résumé); fresh: a new résumé from the current My Profile
+    # and job, never a revision of the current one (pending changes are applied to it)
+    task: Literal["prepare", "generate", "fresh"] = "prepare"
     model: Annotated[str, Field(min_length=1, max_length=220)] | None = None
 
 

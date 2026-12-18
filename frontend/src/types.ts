@@ -1019,6 +1019,8 @@ export interface ConversationMessage {
  *  waiting rows as ready_to_generate. */
 export type ResumePreparationStatus =
   "not_started" | "queued" | "preparing" | "ready_to_generate" | "ready" | "failed";
+/** fresh = a new résumé from the current My Profile and job (never a revision of the current one). */
+export type PreparationTask = "prepare" | "generate" | "fresh";
 export interface VerifiedChange {
   /** heading = an employment heading field (employer, title, dates, location, employment type): not supported. */
   action: "add" | "remove" | "replace" | "edit" | "heading";
@@ -1251,7 +1253,7 @@ export interface DataAdapter {
   listResumePreparations(): Promise<ResumePreparation[]>;
   /** Queues résumé work (prepare: may ask up to two questions first; generate: write it now). May cost money with a
    * cloud model: only from a deliberate user action. Already queued or running: that work is returned. */
-  startResumePreparation(applicationId: string, task: "prepare" | "generate"): Promise<ResumePreparation>;
+  startResumePreparation(applicationId: string, task: PreparationTask): Promise<ResumePreparation>;
   /** Makes an earlier ready revision the current résumé again. */
   restoreResumeRevision(applicationId: string, draftId: string): Promise<ResumePreparation>;
   /** Removes one pending change request. */

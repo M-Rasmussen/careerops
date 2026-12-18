@@ -815,6 +815,17 @@ documents kept and read-only; a second submission is 409). No résumé or AI ste
   row (no duplicate, no reset).
 - Tests: `backend/tests/test_rate_limit_retry.py`; the status in `frontend/src/test/hiringReview.test.tsx`.
 
+**Generate new résumé (no migration):** the workspace's preview toolbar has **Generate new résumé** next to Download
+PDF/DOCX (disabled while work is queued or running, or a request is in flight; no confirmation).
+- It posts `task: "fresh"`. `resume_preparation.request` queues a `generate` operation that never becomes a revision:
+  `operation.fresh` survives later clicks and chat changes while queued.
+- The result is a new v12 / render-v4 draft (no `revision_of`) from the current My Profile and job.
+- Pending changes are applied to the new résumé (consumed only on success; ones not applied stay pending).
+- The current résumé stays shown until it succeeds; a failure keeps it and the requests; earlier drafts stay in the
+  history.
+- Same budget, ceiling, rate-limit recovery and claim rules as any operation. Tests: `backend/tests/test_fresh_generation.py`,
+  the workspace tests in `frontend/src/test/assistant.test.tsx`.
+
 Later: AI-assisted cover-letter drafting.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

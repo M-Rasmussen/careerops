@@ -10,7 +10,7 @@ import { useData } from "../api/context";
 import { ExternalLink, saveBlob } from "../components/ui";
 import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
-import type { DocumentDraftSummary, DraftVerification, ResumeReviewSummary, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
+import type { DocumentDraftSummary, DraftVerification, PreparationTask, ResumeReviewSummary, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
 import { DeleteDraft } from "./DeleteDraft";
 import { MarkApplied } from "./MarkApplied";
@@ -64,7 +64,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
     setError(null);
     try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(null); }
   };
-  const start = (task: "prepare" | "generate") => run(task, async () => {
+  const start = (task: PreparationTask) => run(task, async () => {
     setPrep(await startPreparation(data, applicationId, task));
   });
   const download = (format: RenderFormat) => run(format, async () => {
@@ -88,6 +88,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
   };
   const status = prep?.status ?? "not_started";
   const canDownload = preparing && draftId !== null && data.mode !== "demo";
+  const pending = prep?.pending_requests ?? 0;
   const panel = (id: Tab, children: ReactNode) => (
     <div role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} hidden={tab !== id} className="workspace-panel">
       {children}
@@ -132,13 +133,21 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
               <ApplicationAssistant applicationId={applicationId} onPreparation={setPrep} />
             </details>
           )}
-          downloads={canDownload && (["pdf", "docx"] as const).map((f) => (
-            <button key={f} type="button" className="btn btn-small" disabled={busy !== null || dirty}
-              title={dirty ? "Save or undo your edits in Edit résumé first: downloads use the saved text." : undefined}
-              onClick={() => void download(f)}>
-              {busy === f ? "Preparing…" : `Download ${f.toUpperCase()}`}
+          downloads={canDownload && (<>
+            {(["pdf", "docx"] as const).map((f) => (
+              <button key={f} type="button" className="btn btn-small" disabled={busy !== null || dirty}
+                title={dirty ? "Save or undo your edits in Edit résumé first: downloads use the saved text." : undefined}
+                onClick={() => void download(f)}>
+                {busy === f ? "Preparing…" : `Download ${f.toUpperCase()}`}
+              </button>
+            ))}
+            <button type="button" className="btn btn-small" disabled={busy !== null || isWorking(prep)}
+              title={`Writes a new résumé from your current My Profile and the job${pending
+                ? `, including your ${pending === 1 ? "pending change" : `${pending} pending changes`}` : ""}. The current résumé stays until it's ready.`}
+              onClick={() => void start("fresh")}>
+              {busy === "fresh" ? "Starting…" : "Generate new résumé"}
             </button>
-          ))} />
+          </>)} />
       ))}
       {panel("edit", (
         <ResumeDraftSection applicationId={applicationId} preparing={preparing} currentDraftId={draftId}
@@ -153,7 +162,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
 
 function ResumePane({ applicationId, preparing, prep, draftId, current, busy, savedKey, onStart, onPages, onTab, onChat, onRemoveRequest, conversation, downloads }: {
   applicationId: string; preparing: boolean; prep: ResumePreparation | null; draftId: string | null; current: Revision | null;
-  busy: string | null; savedKey: number; onStart: (task: "prepare" | "generate") => void; onPages: (n: number | null) => void;
+  busy: string | null; savedKey: number; onStart: (task: PreparationTask) => void; onPages: (n: number | null) => void;
   onTab: (t: Tab) => void; onChat: () => void; onRemoveRequest: (id: string) => void; conversation: ReactNode; downloads: ReactNode;
 }) {
   const data = useData();

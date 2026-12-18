@@ -354,6 +354,43 @@ describe("Consultation, pending changes and the one-page check", () => {
     expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, "generate");
   });
 
+  it("offers Generate new résumé beside the downloads: one fresh request, disabled while it starts and runs", async () => {
+    let release: (p: ResumePreparation) => void = () => {};
+    const { adapter } = adapterWith(CLOUD, {
+      previewDocumentDraft: pdf(1),
+      startResumePreparation: vi.fn(() => new Promise<ResumePreparation>((r) => { release = r; })),
+    }, { preparation: { ...prep("ready", "d1"), pending_requests: 1 } });
+    const { id } = await open(adapter, "");
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    const button = await within(workspace).findByRole("button", { name: "Generate new résumé" });
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute("title", expect.stringContaining("including your pending change"));
+    expect(within(workspace).getByRole("button", { name: "Download PDF" }).parentElement).toBe(button.parentElement);
+    await userEvent.click(button);
+    expect(adapter.startResumePreparation).toHaveBeenCalledWith(id, "fresh");
+    const starting = within(workspace).getByRole("button", { name: "Starting…" });
+    expect(starting).toBeDisabled();
+    await userEvent.click(starting); // a second click while the first is in flight does nothing
+    release({ ...prep("queued", "d1"), task: "generate" });
+    const again = await within(workspace).findByRole("button", { name: "Generate new résumé" });
+    expect(again).toBeDisabled(); // queued: disabled until the work ends
+    expect(adapter.startResumePreparation).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled(); // no confirmation popup
+    expect(within(workspace).getByText("Download PDF").closest("button")).toBeEnabled(); // the current résumé stays
+  });
+
+  it("disables Generate new résumé while preparing and hides it without a résumé", async () => {
+    const { adapter } = adapterWith(CLOUD, { previewDocumentDraft: pdf(1) }, { preparation: prep("preparing", "d1") });
+    await open(adapter, "");
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    expect(await within(workspace).findByRole("button", { name: "Generate new résumé" })).toBeDisabled();
+    cleanup();
+    const { adapter: empty } = adapterWith(CLOUD, {}, { preparation: prep("not_started") });
+    await open(empty, "");
+    expect(await screen.findByRole("button", { name: "Prepare résumé" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Generate new résumé" })).not.toBeInTheDocument();
+  });
+
   it("says when the résumé doesn't fit one page", async () => {
     const { adapter } = adapterWith(CLOUD, { previewDocumentDraft: pdf(2) }, { preparation: prep("ready", "d1") });
     await open(adapter, "");

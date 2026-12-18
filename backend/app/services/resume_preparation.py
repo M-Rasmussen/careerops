@@ -96,7 +96,12 @@ def request(session: Session, settings: GenerationSettings, application_id: uuid
     order, with an id: a running revision leaves it for the next one, so it's never lost. `start=False` only records it
     (a pending change: the conversation never starts a revision by itself); the applicant starts the work (Generate,
     or telling the assistant to apply the changes now), and then every pending change is applied in one revision. A
-    revision without a résumé yet becomes a generation (which applies the waiting requests)."""
+    revision without a résumé yet becomes a generation (which applies the waiting requests). `task="fresh"`: a new
+    résumé from the current My Profile and job, never a revision of the current one (a generation that also applies the
+    waiting requests); the current résumé stays until it succeeds."""
+    fresh = task == "fresh"
+    if fresh:
+        task = "generate"
     app_status = session.scalar(select(Application.status).where(Application.id == application_id)
                                 .with_for_update(of=Application))
     if app_status is None:
@@ -128,18 +133,19 @@ def request(session: Session, settings: GenerationSettings, application_id: uuid
     if prep.status in ("queued", "preparing"):
         if prep.status == "queued" and prep.requests:
             prep.instruction = describe(prep.requests)
-            if prep.task == "generate" and prep.draft_id is not None:
+            if prep.task == "generate" and prep.draft_id is not None and not (prep.operation or {}).get("fresh"):
                 prep.task = "revise"
         session.commit()
         return prep
-    if task in ("revise", "generate") and prep.requests and prep.draft_id is not None:
+    if task in ("revise", "generate") and prep.requests and prep.draft_id is not None and not fresh:
         task = "revise"  # waiting requests apply to the current résumé
     if task == "revise" and prep.draft_id is None:
         task = "generate"
     prep.status, prep.task, prep.model_id = "queued", task, model
     prep.instruction = describe(prep.requests) if prep.requests else None
     prep.attempts, prep.error, prep.runner, prep.claimed_at = 0, None, None, None
-    prep.provider_calls, prep.operation = 0, {}  # a new operation: a new bounded allowance (never on recovery)
+    # a new operation: a new bounded allowance (never on recovery); `fresh` keeps it a generation while queued
+    prep.provider_calls, prep.operation = 0, {"fresh": True} if fresh else {}
     prep.updated_at = datetime.now(UTC)
     session.commit()
     return prep
