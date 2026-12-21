@@ -1035,6 +1035,28 @@ export interface GenerationStatus {
 }
 
 /** The connected ChatGPT account (Sign in with ChatGPT). Never carries tokens or the client id. */
+/** The read-only Gmail connection (Gmail settings). Never carries tokens, the client id or secret. */
+export interface GmailStatus {
+  state: "not_configured" | "not_connected" | "connected" | "needs_reauth" | "unreadable";
+  configured: boolean;
+  /** Why the server can't use Gmail (names .env settings, never values). */
+  problem: string | null;
+  account: { email: string } | null;
+  connected_at: string | null;
+  checked_at: string | null;
+  last_error: string | null;
+  /** Why the stored connection can't be opened (state "unreadable"). */
+  error: string | null;
+  pending_sign_in: boolean;
+  sign_in_error: string | null;
+  access: "read_only";
+  redirect_uri: string;
+  manage_access_url: string;
+  /** False until email sync exists: CareerOps reads only the account's address. */
+  sync_enabled: boolean;
+  privacy: string;
+}
+
 export interface ChatGPTStatus {
   state: "connected" | "needs_reauth" | "not_connected";
   account: { email: string | null; name: string | null } | null;
@@ -1297,6 +1319,13 @@ export interface DataAdapter {
   disconnectChatGPT(forget?: boolean): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed" }>;
   /** Resumes plan usage after a usage-limit pause. */
   resumeChatGPT(): Promise<void>;
+  getGmailStatus(): Promise<GmailStatus>;
+  /** Starts Google's sign-in for read-only Gmail access: the browser goes to the URL and comes back to Gmail settings. */
+  connectGmail(): Promise<{ authorization_url: string }>;
+  /** Verifies the connection with Gmail's profile endpoint (the address only; no email is read). */
+  checkGmail(): Promise<GmailStatus>;
+  /** Revokes the grant at Google (reported when unconfirmed) and removes the stored credentials. */
+  disconnectGmail(): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed" }>;
   getConversation(applicationId: string): Promise<Conversation>;
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */

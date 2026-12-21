@@ -18,7 +18,6 @@ import fcntl
 import http.client
 import json
 import os
-import secrets
 import threading
 import time
 import urllib.error
@@ -31,6 +30,7 @@ from app.agent import bounded_http
 from app.agent import chatgpt_auth as oauth
 from app.agent.bounded_http import Deadline, DeadlineExceeded
 from app.config import ChatGPTSettings
+from app.services import protected_files
 
 APP_NAME = "CareerOps"
 ATTEMPT_TTL = 10 * 60  # seconds a started sign-in stays valid
@@ -64,57 +64,25 @@ class ChatGPTAccount:
 
     def _dir(self) -> str:
         try:
-            os.makedirs(self.settings.state_dir, mode=0o700, exist_ok=True)
-            os.chmod(self.settings.state_dir, 0o700)
+            return protected_files.prepare(self.settings.state_dir)
         except OSError:
             raise AccountError("The ChatGPT connection storage isn't available (CHATGPT_STATE_DIR isn't writable).",
                                "unavailable") from None
-        return self.settings.state_dir
 
     def _read(self, name: str) -> dict[str, Any] | None:
-        path = os.path.join(self._dir(), name)
         try:
-            with open(path) as f:
-                data = json.load(f)
-        except FileNotFoundError:
-            return None
+            raw = protected_files.read(self._dir(), name)
+            data = None if raw is None else json.loads(raw)
         except (OSError, ValueError):
             raise AccountError("The stored ChatGPT connection can't be read. Disconnect and connect again.",
                                "unavailable") from None
         return data if isinstance(data, dict) else None
 
     def _write(self, name: str, data: dict[str, Any]) -> None:
-        directory = self._dir()
-        path = os.path.join(directory, name)
-        tmp = f"{path}.{secrets.token_hex(4)}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(data, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            raise
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        protected_files.write(self._dir(), name, json.dumps(data).encode())
 
     def _remove(self, name: str) -> None:
-        path = os.path.join(self._dir(), name)
-        try:
-            size = os.path.getsize(path)
-            with open(path, "r+b") as f:
-                f.write(secrets.token_bytes(size))
-                f.flush()
-                os.fsync(f.fileno())
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+        protected_files.remove(self._dir(), name)
 
     @contextmanager
     def _exclusive(self, deadline: Deadline | None = None) -> Iterator[None]:

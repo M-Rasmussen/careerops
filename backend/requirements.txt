@@ -9,3 +9,4 @@ openpyxl==3.1.5
 pypdf==7.2.0  # BSD-3-Clause; resume import (text-based PDFs). DOCX uses the standard library.
 reportlab==5.1.3  # BSD; renders approved resumes as PDF (Stage 2D.4C)
 python-docx==1.2.0  # MIT; renders approved resumes as DOCX (Stage 2D.4C)
+cryptography==51.0.1  # Apache-2.0 OR BSD-3-Clause; AES-GCM encryption of Gmail credentials and data at rest

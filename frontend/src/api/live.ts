@@ -166,6 +166,10 @@ export const liveAdapter: DataAdapter = {
   connectChatGPT: () => json("/api/ai/chatgpt/connect", { method: "POST" }),
   disconnectChatGPT: (forget = false) => json("/api/ai/chatgpt/disconnect", send("POST", { forget })),
   resumeChatGPT: async () => { await request("/api/ai/chatgpt/resume", { method: "POST" }); },
+  getGmailStatus: () => json("/api/gmail"),
+  connectGmail: () => json("/api/gmail/connect", { method: "POST" }),
+  checkGmail: () => json("/api/gmail/check", { method: "POST" }),
+  disconnectGmail: () => json("/api/gmail/disconnect", { method: "POST" }),
   getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
   sendConversationMessage: (id, model, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,

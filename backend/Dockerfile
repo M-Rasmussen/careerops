@@ -18,9 +18,9 @@ RUN pip install --root-user-action=ignore -r requirements-dev.txt
 
 COPY . .
 
-# The ChatGPT credentials directory: a new named volume copies this owner and mode on first use
+# The ChatGPT and Gmail credentials directories: a new named volume copies this owner and mode on first use
 RUN useradd --create-home --uid 1000 appuser && chmod +x entrypoint.sh \
-    && install -d -o appuser -g appuser -m 700 /var/lib/careerops/chatgpt
+    && install -d -o appuser -g appuser -m 700 /var/lib/careerops/chatgpt /var/lib/careerops/gmail
 USER appuser
 
 EXPOSE 8000

@@ -23,6 +23,9 @@ for _name in ("GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL", "GENERATI
     os.environ.pop(_name, None)  # the developer's .env task models never apply to tests (they configure their own)
 for _name in [n for n in os.environ if n.startswith("CHATGPT_")]:
     os.environ.pop(_name)  # the developer's ChatGPT settings never apply to tests
+for _name in [n for n in os.environ if n.startswith("GMAIL_")]:
+    os.environ.pop(_name)  # the developer's Gmail client and key never apply to tests
+os.environ["GMAIL_STATE_DIR"] = tempfile.mkdtemp(prefix="careerops-gmail-test-")  # never the real credentials
 os.environ["CHATGPT_STATE_DIR"] = tempfile.mkdtemp(prefix="careerops-chatgpt-test-")  # never the real credentials
 os.environ["MATCHING_WORKER_ENABLED"] = "false"  # tests run the matching queue inline (match_queue.run_next)
 os.environ["RESUME_WORKER_ENABLED"] = "false"  # tests run resume_preparation.run_next inline

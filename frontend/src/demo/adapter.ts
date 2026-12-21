@@ -347,6 +347,24 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return { revocation: "not_needed" as const };
     },
     async resumeChatGPT() {},
+    // The demo never connects Gmail (no backend; nothing is read).
+    async getGmailStatus() {
+      return {
+        state: "not_configured", configured: false, problem: "The demo doesn't connect to Gmail.", account: null,
+        connected_at: null, checked_at: null, last_error: null, error: null, pending_sign_in: false, sign_in_error: null,
+        access: "read_only", redirect_uri: "", manage_access_url: "https://myaccount.google.com/connections",
+        sync_enabled: false, privacy: "The demo doesn't connect to Gmail or read any email.",
+      } as const;
+    },
+    async connectGmail(): Promise<{ authorization_url: string }> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async checkGmail(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async disconnectGmail() {
+      return { revocation: "not_needed" as const };
+    },
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {
       getApp(id);

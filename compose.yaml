@@ -63,6 +63,12 @@ services:
       CHATGPT_MAX_OUTPUT_CHARS: ${CHATGPT_MAX_OUTPUT_CHARS:-60000}
       CHATGPT_WRITER_REASONING_EFFORT: ${CHATGPT_WRITER_REASONING_EFFORT:-}
       CHATGPT_ASSISTANT_REASONING_EFFORT: ${CHATGPT_ASSISTANT_REASONING_EFFORT:-}
+      # Gmail (read-only). Tokens are encrypted with GMAIL_ENCRYPTION_KEY in the gmail volume below, never in the
+      # database or its backups. Unset = Gmail unavailable; everything else works.
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_ENCRYPTION_KEY: ${GMAIL_ENCRYPTION_KEY:-}
+      GMAIL_CALLBACK_PORT: ${API_PORT:-8000}
       # Job discovery (Phase 4B). JSearch is off unless explicitly enabled with a key. Server-side only.
       DISCOVERY_HIMALAYAS_ENABLED: ${DISCOVERY_HIMALAYAS_ENABLED:-false}
       DISCOVERY_HIMALAYAS_MAX_PAGES: ${DISCOVERY_HIMALAYAS_MAX_PAGES:-1}
@@ -84,6 +90,7 @@ services:
       DOCUMENT_LIBRARY_MAX_BYTES: ${DOCUMENT_LIBRARY_MAX_BYTES:-262144000}
     volumes:
       - chatgpt:/var/lib/careerops/chatgpt
+      - gmail:/var/lib/careerops/gmail
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -140,3 +147,5 @@ volumes:
     name: careerops_ollama
   chatgpt:
     name: careerops_chatgpt  # ChatGPT sign-in credentials (mode 0700); not part of scripts/backup.sh
+  gmail:
+    name: careerops_gmail  # Gmail sign-in tokens, encrypted (mode 0700); not part of scripts/backup.sh

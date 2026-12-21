@@ -11,6 +11,7 @@ const ICONS: Record<string, string> = {
   documents: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6",
   profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4 4-6 8-6s8 2 8 6",
   settings: "M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4",
+  mail: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-4 7.5",
 };
 
 function Icon({ name }: { name: string }) {
@@ -38,6 +39,7 @@ const GROUPS: { label: string; links: { to: string; label: string; icon: string;
       { to: "/documents", label: "Documents", icon: "documents" },
       { to: "/profile", label: "My profile", icon: "profile" },
       { to: "/settings/ai", label: "AI settings", icon: "settings" },
+      { to: "/settings/gmail", label: "Gmail", icon: "mail" },
     ],
   },
 ];

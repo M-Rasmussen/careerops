@@ -270,6 +270,29 @@ def _chatgpt_effort(name: str) -> str:
 
 
 @dataclass(frozen=True)
+class GmailSettings:
+    """The Gmail connection (read-only, Google's OAuth for a Personal mode project). The client secret and the
+    encryption key never leave the server; tokens are stored encrypted in `state_dir` (a dedicated Docker volume:
+    never the database, its backups, logs or the browser)."""
+
+    client_id: str = ""
+    client_secret: str = field(default="", repr=False)
+    encryption_key: str = field(default="", repr=False)  # 32 random bytes, base64 (GMAIL_ENCRYPTION_KEY)
+    state_dir: str = "/var/lib/careerops/gmail"
+    callback_port: int = 8000  # the API's published host port: redirect http://localhost:<port>/auth/google/callback
+
+
+def get_gmail_settings() -> GmailSettings:
+    return GmailSettings(
+        client_id=os.environ.get("GMAIL_CLIENT_ID", "").strip(),
+        client_secret=os.environ.get("GMAIL_CLIENT_SECRET", "").strip(),
+        encryption_key=os.environ.get("GMAIL_ENCRYPTION_KEY", "").strip(),
+        state_dir=os.environ.get("GMAIL_STATE_DIR", "").strip() or "/var/lib/careerops/gmail",
+        callback_port=_int_env("GMAIL_CALLBACK_PORT", 8000),
+    )
+
+
+@dataclass(frozen=True)
 class DiscoverySettingsEnv:
     """Discovery provider switches and request budgets. JSearch is off unless explicitly enabled with a key."""
 

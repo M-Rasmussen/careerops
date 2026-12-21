@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.agent import google_auth
 from app.agent.chatgpt_auth import CALLBACK_PATH
-from app.api import ai_generation, applicant_info, chatgpt, applicant_profile, application_documents, applications, companies, conversations, cover_letters, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
+from app.api import ai_generation, applicant_info, chatgpt, gmail, applicant_profile, application_documents, applications, companies, conversations, cover_letters, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
 from app.services.worker import MatchWorker, ResumeWorker, SyncWorker
@@ -94,14 +95,18 @@ class CrossSiteRequestMiddleware:
         await self.app(scope, receive, send)
 
 
+CALLBACK_PATHS = (CALLBACK_PATH, google_auth.CALLBACK_PATH)  # ChatGPT's and Google's OAuth callbacks
+
+
 class RedactCallbackQuery(logging.Filter):
-    """The OAuth callback's query string (authorization code, state) never reaches the access log."""
+    """The OAuth callbacks' query strings (authorization code, state) never reach the access log."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and \
-                args[2].split("?", 1)[0] == CALLBACK_PATH and "?" in args[2]:
-            record.args = (*args[:2], CALLBACK_PATH + "?[redacted]", *args[3:])
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
+            path = args[2].split("?", 1)[0]
+            if path in CALLBACK_PATHS:
+                record.args = (*args[:2], path + "?[redacted]", *args[3:])
         return True
 
 
@@ -118,6 +123,7 @@ app.include_router(match_queue.router)
 app.include_router(matching.router)
 app.include_router(ai_generation.router)
 app.include_router(chatgpt.router)
+app.include_router(gmail.router)
 app.include_router(discovery.router)
 app.include_router(companies.router)
 app.include_router(applicant_profile.router)

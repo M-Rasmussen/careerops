@@ -106,11 +106,15 @@ def authorize_url(attempt: Attempt, *, host_id: str, client_id: str | None, app_
     return AUTHORIZE_URL + "?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
 
 
-def _request(opener: Opener, url: str, *, form: dict[str, str] | None = None, timeout: float = 30) -> tuple[int, dict]:
+def _request(opener: Opener, url: str, *, form: dict[str, str] | None = None, timeout: float = 30,
+             bearer: str | None = None, unreachable: str = "Couldn't reach OpenAI's sign-in service.") -> tuple[int, dict]:
+    """(status, JSON object body). Also used for Google (services/gmail_account.py): `bearer` = an access token."""
     data = urllib.parse.urlencode(form).encode() if form is not None else None
     headers = {"Accept": "application/json"}
     if form is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
+    if bearer is not None:
+        headers["Authorization"] = f"Bearer {bearer}"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if form is not None else "GET")
     try:
         with opener(req, timeout=timeout) as res:
@@ -122,7 +126,7 @@ def _request(opener: Opener, url: str, *, form: dict[str, str] | None = None, ti
         except OSError:
             raw = b""
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
-        raise AuthError("Couldn't reach OpenAI's sign-in service.") from None
+        raise AuthError(unreachable) from None
     try:
         body = json.loads(raw) if raw.strip() else {}
     except ValueError:

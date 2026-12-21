@@ -994,6 +994,33 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
 - Tests: `backend/tests/test_smartrecruiters_workable.py`, `test_companies_and_pipeline.py`, `test_discovery_filters.py`
   (relocation, location fit), `test_employer_discovery.py` (non-ASCII link), `frontend/src/test/discovery.test.tsx`.
 
+**Gmail integration, Phase 1 — read-only connection** (branch `feature/gmail-integration`, no migration; Phases 2-6 =
+sync with downtime recovery, classification and tracking, matching, submitted-application view, Dashboard: not started):
+- **Google setup:** a Personal mode Google Auth Platform project (the creator's account only; no verification), a Web
+  application OAuth client with redirect `http://localhost:<API_PORT>/auth/google/callback`, the Gmail API enabled, only
+  `gmail.readonly`. `.env`: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_ENCRYPTION_KEY` (32 random bytes, base64;
+  losing it = connect again). Unset = Gmail unavailable (`not_configured`, names the settings, never values).
+- **OAuth** (`agent/google_auth.py`): web-server flow with PKCE S256 + client secret, `access_type=offline`,
+  `prompt=consent`, never `include_granted_scopes`; single-use state (10 min, in memory). A token whose scope isn't
+  exactly gmail.readonly, or without a refresh token, or whose `users.getProfile` fails, is refused, revoked and nothing
+  is stored. Reuses `chatgpt_auth.Attempt` / `AuthError` / `_request` (now with `bearer` and `unreachable`) and
+  `bounded_http` (conftest's local-only transport guard covers it).
+- **Storage** (`services/gmail_account.py`): one file `connection.bin` in `GMAIL_STATE_DIR` (volume `careerops_gmail`,
+  not in `backup.sh`) sealed with AES-256-GCM (`services/encryption.py`: HKDF-SHA256 key per purpose, here
+  "careerops gmail credentials v1", bound to the file name; `cryptography` dependency): tokens, expiry, address,
+  connected/checked times, needs_reauth, last error code. File helpers shared with the ChatGPT store
+  (`services/protected_files.py`: 0700/0600, atomic, overwrite on removal, flock). Wrong key or damaged file =
+  `unreadable` (Disconnect removes it without revoking). Refresh serialized; `invalid_grant` clears the tokens =
+  `needs_reauth` (never automatic); transient failures keep them.
+- **API:** `GET /api/gmail` (status, no secrets), POST `/api/gmail/connect` / `check` (users.getProfile; a rejected
+  access token is renewed once) / `disconnect` (revokes at Google, one retry on network/5xx; 400 invalid_token =
+  already revoked), `GET /auth/google/callback` (state-gated, 303 to `/settings/gmail?gmail=connected|failed`,
+  no-store; query redacted from the access log: `main.CALLBACK_PATHS`). No email is read: getProfile only.
+- **UI:** `/settings/gmail` (`pages/GmailSettingsPage.tsx`, nav "Gmail"): status, account, read-only access, connected /
+  last checked, "Email sync: not enabled yet", Connect / Check connection / Disconnect, Manage access link, privacy.
+  Demo: never connects.
+- Tests: `backend/tests/test_gmail_connection.py`, `frontend/src/test/gmailSettings.test.tsx`.
+
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 
 ## Workflow with Claude Code / Ponytail / Graphify
