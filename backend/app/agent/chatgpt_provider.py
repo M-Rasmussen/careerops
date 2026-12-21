@@ -3,10 +3,15 @@
 `store: false` (both required). Note: `store: false` is not documented as zero retention.
 
 The route accepts none of max_output_tokens, temperature, metadata, truncation, user or previous_response_id, and no
-system-role items, so system messages become `instructions` and the answer is bounded here instead: a total wall-clock
-deadline (checked after every read; a silent connection is also cut by the per-read socket timeout) and a cap on the
-streamed answer. Only `response.completed` is success; incomplete, failed, refused, interrupted or oversized streams
-raise ProviderError, and partial text is never returned. No retries (urllib, no SDK)."""
+system-role items, so system messages become `instructions` and the answer is bounded here instead: one wall-clock
+deadline from the start of `complete()` covering the token refresh (and waiting for another one), connecting, the TLS
+handshake, sending, the response headers and every streamed read (`bounded_http`: a trickle can't extend it; a silent
+connection fails after IDLE_SECONDS), and a cap on the streamed answer. Only `response.completed` is success;
+incomplete, failed, refused, interrupted or oversized streams raise ProviderError, and partial text is never returned.
+
+When CareerOps stops early (deadline, silence, size cap) it closes the connection: a local cancellation only. This
+route has no cancel call for unstored streamed responses, so whether OpenAI stopped generating is never known; the
+diagnostics say `cancelled: local`, `provider_cancellation: unconfirmed`. No retries (no SDK)."""
 import http.client
 import json
 import time
@@ -15,6 +20,8 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from app.agent import bounded_http
+from app.agent.bounded_http import Deadline, DeadlineExceeded
 from app.agent.provider import ModelReply, ProviderError, retry_after_seconds
 
 RESPONSES_URL = "https://api.openai.com/v1/responses"
@@ -22,7 +29,7 @@ ALLOWED_EXTRA = frozenset({"reasoning"})  # the only server-chosen field this ro
 MAX_STREAM_BYTES = 8_000_000  # all events together (reasoning and metadata events included)
 MAX_ERROR_BYTES = 65_536
 READ_CHUNK = 65_536
-MAX_READ_TIMEOUT = 30  # seconds one socket read may block
+LOCAL_CANCEL = {"cancelled": "local", "provider_cancellation": "unconfirmed"}  # we closed it; OpenAI never confirmed
 
 Opener = Callable[..., Any]
 
@@ -119,12 +126,13 @@ def _meta(response: dict[str, Any]) -> dict[str, Any]:
 
 class ChatGPTSubscriptionProvider:
     """One model of the connected account. `token()` returns a valid access token (refreshing it, serialized) or raises;
-    `reasoning_levels` are the model's advertised levels: a reasoning effort outside them is never sent."""
+    `reasoning_levels` are the model's advertised levels: a reasoning effort outside them is never sent. `token(timeout)`
+    gets the time left; `opener(req, timeout=...)` must end the whole request by then (bounded_http.urlopen does)."""
 
     name = "chatgpt"
 
-    def __init__(self, model: str, token: Callable[[], str], *, deadline_seconds: int, max_output_chars: int,
-                 reasoning_levels: Sequence[str] = (), opener: Opener = urllib.request.urlopen,
+    def __init__(self, model: str, token: Callable[[float], str], *, deadline_seconds: float, max_output_chars: int,
+                 reasoning_levels: Sequence[str] = (), opener: Opener = bounded_http.urlopen,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.model = model
         self._token, self._open, self._clock = token, opener, clock
@@ -140,12 +148,19 @@ class ChatGPTSubscriptionProvider:
         if "reasoning" in extra and (effort not in self._levels or set(extra["reasoning"]) != {"effort"}):
             extra.pop("reasoning")  # not advertised for this model: the model's default reasoning
         body = request_body(self.model, messages, response_format, extra)
-        start = self._clock()
-        req = urllib.request.Request(RESPONSES_URL, data=json.dumps(body).encode(), method="POST", headers={
-            "Authorization": f"Bearer {self._token()}", "Content-Type": "application/json",
-            "Accept": "text/event-stream"})
+        deadline = Deadline(self._deadline, self._clock)
         try:
-            res = self._open(req, timeout=min(MAX_READ_TIMEOUT, self._deadline))
+            token = self._token(deadline.remaining())
+        except Exception:  # the account's errors are safe, but only the reason is kept here
+            if deadline.expired:
+                raise self._late(0, "before the request was sent") from None
+            raise _fail("chatgpt_session", "The ChatGPT session couldn't be renewed") from None
+        req = urllib.request.Request(RESPONSES_URL, data=json.dumps(body).encode(), method="POST", headers={
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"})
+        try:
+            res = self._open(req, timeout=deadline.remaining())
+        except DeadlineExceeded:
+            raise self._late(0, "before the response started") from None
         except urllib.error.HTTPError as exc:
             try:
                 raw = exc.read(MAX_ERROR_BYTES) if exc.fp is not None else b""
@@ -153,23 +168,32 @@ class ChatGPTSubscriptionProvider:
                 raw = b""
             raise http_error(exc.code, raw, exc.headers.get("Retry-After") if exc.headers else None) from None
         except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException):
+            if deadline.expired:
+                raise self._late(0, "before the response started") from None
             raise _fail("interrupted", "Couldn't reach ChatGPT") from None
-        with res:
-            return self._read(res, start)
+        with res:  # leaving it closes the connection (on success or any failure)
+            return self._read(res, deadline)
 
-    def _read(self, res: Any, start: float) -> ModelReply:
+    def _late(self, chars: int, when: str) -> ProviderError:
+        return _fail("deadline", f"ChatGPT didn't finish within {self._deadline:g}s ({when}); CareerOps closed the "
+                     "connection", diagnostics={"answer_chars": chars} | LOCAL_CANCEL)
+
+    def _read(self, res: Any, deadline: Deadline) -> ModelReply:
         buf, data_lines, deltas = b"", [], []
         size = chars = 0
         refused = False
         terminal: tuple[str, dict[str, Any]] | None = None
         while terminal is None:
-            if self._clock() - start > self._deadline:
-                raise _fail("deadline", f"ChatGPT didn't finish within {self._deadline}s",
-                            diagnostics={"answer_chars": chars})
             try:
+                deadline.remaining()
                 chunk = res.read1(READ_CHUNK) if hasattr(res, "read1") else res.read(READ_CHUNK)
+            except DeadlineExceeded:
+                raise self._late(chars, "while streaming") from None
             except TimeoutError:
-                raise _fail("interrupted", "The ChatGPT stream stalled", diagnostics={"answer_chars": chars}) from None
+                if deadline.expired:
+                    raise self._late(chars, "while streaming") from None
+                raise _fail("stalled", "ChatGPT stopped sending data; CareerOps closed the connection",
+                            diagnostics={"answer_chars": chars} | LOCAL_CANCEL) from None
             except (OSError, http.client.HTTPException, ValueError):
                 raise _fail("interrupted", "The ChatGPT stream was interrupted", diagnostics={"answer_chars": chars}) from None
             if not chunk:
@@ -177,7 +201,8 @@ class ChatGPTSubscriptionProvider:
                             diagnostics={"answer_chars": chars})
             size += len(chunk)
             if size > MAX_STREAM_BYTES:
-                raise _fail("output_limit", "The ChatGPT stream exceeded the size limit", diagnostics={"answer_chars": chars})
+                raise _fail("output_limit", "The ChatGPT stream exceeded the size limit",
+                            diagnostics={"answer_chars": chars} | LOCAL_CANCEL)
             buf += chunk
             *lines, buf = buf.split(b"\n")
             for line in lines:
@@ -200,7 +225,7 @@ class ChatGPTSubscriptionProvider:
                     chars += len(event["delta"])
                     if chars > self._cap:
                         raise _fail("output_limit", f"ChatGPT's answer passed the {self._cap}-character limit",
-                                    diagnostics={"answer_chars": chars})
+                                    diagnostics={"answer_chars": chars} | LOCAL_CANCEL)
                 elif kind == "response.refusal.delta":
                     refused = True
                 elif kind in ("response.completed", "response.incomplete", "response.failed", "error"):

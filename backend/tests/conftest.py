@@ -8,6 +8,7 @@ transaction that is rolled back, so no data persists between tests.
 import os
 import tempfile
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from alembic import command
@@ -37,6 +38,19 @@ from app.services.career_discovery import SiteFetcher, run_tasks  # noqa: E402
 def drain_runs(factory, client, env) -> None:  # type: ignore[no-untyped-def]
     """Processes a queued run inline, exactly as the background worker would (same task code)."""
     run_tasks(factory, client, SiteFetcher(), max_tasks=10_000, kinds=("sync", "feeds"), run_only=True, env=env)
+
+@pytest.fixture(autouse=True)
+def _no_real_openai(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ChatGPT transport may only reach local test servers: a test can never send a request to OpenAI."""
+    from app.agent import bounded_http
+    real = bounded_http._connect
+
+    def local_only(host: str, port: int, deadline: bounded_http.Deadline) -> Any:
+        if host not in ("127.0.0.1", "localhost"):
+            raise AssertionError(f"A test tried to reach {host}")
+        return real(host, port, deadline)
+    monkeypatch.setattr(bounded_http, "_connect", local_only)
+
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST_DB_NAME = os.environ.get("TEST_POSTGRES_DB", "careerops_test")

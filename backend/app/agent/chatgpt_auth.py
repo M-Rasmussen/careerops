@@ -7,6 +7,7 @@ errors and recovery)."""
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import secrets
 import time
@@ -105,7 +106,7 @@ def authorize_url(attempt: Attempt, *, host_id: str, client_id: str | None, app_
     return AUTHORIZE_URL + "?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
 
 
-def _request(opener: Opener, url: str, *, form: dict[str, str] | None = None, timeout: int = 30) -> tuple[int, dict]:
+def _request(opener: Opener, url: str, *, form: dict[str, str] | None = None, timeout: float = 30) -> tuple[int, dict]:
     data = urllib.parse.urlencode(form).encode() if form is not None else None
     headers = {"Accept": "application/json"}
     if form is not None:
@@ -120,7 +121,7 @@ def _request(opener: Opener, url: str, *, form: dict[str, str] | None = None, ti
             raw = exc.read(MAX_BODY) if exc.fp is not None else b""
         except OSError:
             raw = b""
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
         raise AuthError("Couldn't reach OpenAI's sign-in service.") from None
     try:
         body = json.loads(raw) if raw.strip() else {}
@@ -153,10 +154,12 @@ def exchange_code(opener: Opener, *, client_id: str, code: str, attempt: Attempt
     return body
 
 
-def refresh(opener: Opener, *, client_id: str, refresh_token: str) -> dict:
-    """`scope` omitted: the grant is retained. The response carries a replacement (rotating) refresh token."""
+def refresh(opener: Opener, *, client_id: str, refresh_token: str, timeout: float = 30) -> dict:
+    """`scope` omitted: the grant is retained. The response carries a replacement (rotating) refresh token. `timeout`:
+    the whole request (the opener enforces it)."""
     status, body = _request(opener, TOKEN_URL, form={
-        "grant_type": "refresh_token", "client_id": client_id, "refresh_token": refresh_token, "resource": RESOURCE})
+        "grant_type": "refresh_token", "client_id": client_id, "refresh_token": refresh_token, "resource": RESOURCE},
+        timeout=timeout)
     if status != 200 or not isinstance(body.get("access_token"), str):
         raise AuthError("The ChatGPT session couldn't be renewed.", code=_code(body), status=status)
     return body

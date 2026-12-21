@@ -138,6 +138,15 @@ class ChatGPTSettings:
     deadline_seconds: int = 240  # total wall-clock time of one request, stream included
     max_output_chars: int = 60_000  # streamed answer cap (the route accepts no max_output_tokens)
     max_requests_per_day: int = 40  # CareerOps' own ceiling per UTC day (the plan's allowance is shared and unreported)
+    # Reasoning effort per task for ChatGPT models ("" = GENERATION_REASONING_EFFORT); sent only when the model
+    # advertises that level, else the model's default is used.
+    writer_reasoning_effort: str = ""  # résumé generation, revision and correction
+    assistant_reasoning_effort: str = ""  # the Career assistant
+
+    def effort_for(self, kind: str, fallback: str) -> str:
+        """The reasoning effort for a metered call of `kind` (assistant_chat = the assistant; anything else is résumé
+        writing)."""
+        return (self.assistant_reasoning_effort if kind == "assistant_chat" else self.writer_reasoning_effort) or fallback
 
 
 @dataclass(frozen=True)
@@ -248,7 +257,16 @@ def get_chatgpt_settings() -> ChatGPTSettings:
         deadline_seconds=_int_env("CHATGPT_DEADLINE_SECONDS", 240),
         max_output_chars=_int_env("CHATGPT_MAX_OUTPUT_CHARS", 60_000, minimum=1_000),
         max_requests_per_day=_int_env("CHATGPT_MAX_REQUESTS_PER_DAY", 40, minimum=0),
+        writer_reasoning_effort=_chatgpt_effort("CHATGPT_WRITER_REASONING_EFFORT"),
+        assistant_reasoning_effort=_chatgpt_effort("CHATGPT_ASSISTANT_REASONING_EFFORT"),
     )
+
+
+def _chatgpt_effort(name: str) -> str:
+    value = os.environ.get(name, "").strip().lower()
+    if value and not re.fullmatch(r"[a-z]{1,20}", value):
+        raise RuntimeError(f"{name} must be a reasoning level such as low, medium or high (or empty)")
+    return value
 
 
 @dataclass(frozen=True)

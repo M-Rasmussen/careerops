@@ -8,6 +8,7 @@ import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
 import { progressText, startPreparation } from "./resumePreparation";
+import { modelLabel, providerLabel, taskModel } from "./aiModel";
 import type { Conversation, ConversationMessage, GroupBody, LearnedItem, ResumePreparation } from "../types";
 
 const POLL_MS = 4000;
@@ -48,9 +49,9 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const status = generation.data;
   const available = status?.models.filter((m) => m.available) ?? [];
-  // A configured assistant model (the conversation) is the one used; otherwise the applicant picks.
-  const fixed = status?.assistant_model ? available.find((m) => m.id === status.assistant_model) ?? null : null;
-  const chosen = fixed ?? available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
+  // A configured assistant model (the conversation) is the one used, available or not; otherwise the applicant picks.
+  const fixed = !!status?.assistant_model;
+  const chosen = taskModel(status, "assistant", model);
   const multiDay = new Set(messages.map((m) => localDay(m.created_at))).size > 1; // date separators only when needed
   const unanswered = messages.length > 0 && messages[messages.length - 1].role === "user";
 
@@ -120,7 +121,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
     body = <p className="notice notice-warn">Couldn't check whether an AI model is set up: {generation.error}</p>;
   } else if (!status || loaded.loading) {
     body = <p className="muted">Loading…</p>;
-  } else if (available.length === 0) {
+  } else if (!chosen) {
     body = (
       <p className="notice" role="note">
         The assistant needs a generation model configured on the server (<code>GENERATION_MODELS</code>). Nothing is
@@ -202,7 +203,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
               <label>
                 <span>Model</span>
                 <select value={chosen?.id ?? ""} onChange={(e) => setModel(e.target.value)}>
-                  {available.map((m) => <option key={m.id} value={m.id}>{m.model} ({m.local ? "local" : "cloud, paid"})</option>)}
+                  {available.map((m) => <option key={m.id} value={m.id}>{m.model} ({providerLabel(m.provider)})</option>)}
                 </select>
               </label>
             )}
@@ -212,8 +213,11 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
           </div>
         </form>
         <p className="muted small">
-          {chosen?.local ? `Replies come from ${chosen.model}, running locally.` :
-            `Replies come from ${chosen?.model} through OpenRouter.`}{" "}
+          {!chosen.available ? <span className="warn-text">The assistant uses {modelLabel(chosen.id)}, which isn't available
+            right now (see <Link to="/settings/ai">AI settings</Link>); no other provider is used instead.</span> :
+            chosen.provider === "chatgpt" ? `Replies come from ${chosen.model} through your ChatGPT plan.` :
+            chosen.local ? `Replies come from ${chosen.model}, running locally.` :
+            `Replies come from ${chosen.model} through OpenRouter (metered).`}{" "}
           The assistant sees this job, your original resume and <Link to="/profile">My Profile</Link> (no contact
           details). Experience you describe is saved to My Profile for every application (shown under your message,
           with Undo), and so is a correction that clearly names what is no longer true; anything unclear waits for you

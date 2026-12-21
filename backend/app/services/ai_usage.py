@@ -86,7 +86,13 @@ PROVIDER_MESSAGES = {
     "refused": "The model declined to answer.",
     "incomplete": "The model's response was incomplete.",
     "interrupted": "The connection to ChatGPT was interrupted before the response completed.",
-    "deadline": "ChatGPT didn't finish in time.",
+    "chatgpt_session": "The ChatGPT session couldn't be renewed. Try again later; if it keeps failing, check the "
+                       "connection in AI settings.",
+    # Local cancellations: CareerOps closed the connection; that doesn't confirm ChatGPT stopped working on it.
+    "deadline": "ChatGPT didn't finish in time, so CareerOps stopped waiting and closed the connection. ChatGPT may "
+                "still have finished the response on its side, and it may count toward your plan's usage.",
+    "stalled": "ChatGPT stopped sending data, so CareerOps closed the connection. ChatGPT may still have finished the "
+               "response on its side.",
     "output_limit": "The model's answer was longer than CareerOps allows.",
 }
 
@@ -347,8 +353,9 @@ def metered_completion(
     if model.subscription:
         checked = subscription_provider(settings, model)  # refused before any reservation or call, always
         client = provider or checked
-        if settings.reasoning_effort:
-            extra = {"reasoning": {"effort": settings.reasoning_effort}}  # sent only if the model advertises it
+        effort = settings.chatgpt.effort_for(kind, settings.reasoning_effort)
+        if effort:
+            extra = {"reasoning": {"effort": effort}}  # sent only if the model advertises it
     elif not model.local:
         if not settings.cloud_configured:
             raise CloudNotConfiguredError("Cloud generation isn't configured (no OpenRouter API key).")

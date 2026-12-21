@@ -156,6 +156,9 @@ USAGE_ERRORS: dict[type[Exception], str] = {
     ai_usage.ModelNotAllowedError: "model_not_allowed", ai_usage.CloudNotConfiguredError: "cloud_not_configured",
     ai_usage.StructuredOutputUnsupportedError: "structured_output_unsupported",
     pricing.PricingUnavailableError: "pricing_unavailable", GenerationInputError: "insufficient_evidence",
+    # ChatGPT plan refusals (before any request): not enabled, not connected/paused/not in the account, daily ceiling
+    ai_usage.SubscriptionDisabledError: "chatgpt_disabled", ai_usage.SubscriptionUnavailableError: "chatgpt_unavailable",
+    ai_usage.SubscriptionLimitError: "chatgpt_daily_limit",
 }
 
 

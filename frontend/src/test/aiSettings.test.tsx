@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { liveAdapter } from "../api/live";
-import type { ChatGPTStatus } from "../types";
+import type { ChatGPTStatus, GenerationStatus } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 
 const BASE: ChatGPTStatus = {
@@ -18,6 +18,22 @@ const CONNECTED: ChatGPTStatus = {
   models: [{ slug: "gpt-6.2-sol", display_name: "GPT-6.2 Sol", reasoning_levels: ["low", "medium"] },
            { slug: "gpt-6-luna", display_name: "GPT-6 Luna", reasoning_levels: [] }],
   configured_models: [{ id: "chatgpt:gpt-6.2-sol", model: "gpt-6.2-sol", in_account: true }],
+};
+
+const GENERATION: GenerationStatus = {
+  cloud_configured: true, default_model: "openrouter:anthropic/claude-haiku-5.5",
+  writer_model: "chatgpt:gpt-6.2-sol", assistant_model: "chatgpt:gpt-6-luna",
+  models: [
+    { id: "openrouter:anthropic/claude-haiku-5.5", provider: "openrouter", model: "anthropic/claude-haiku-5.5", local: false, available: true },
+    { id: "chatgpt:gpt-6.2-sol", provider: "chatgpt", model: "gpt-6.2-sol", local: false, available: true },
+    { id: "chatgpt:gpt-6-luna", provider: "chatgpt", model: "gpt-6-luna", local: false, available: true }],
+  tasks: {
+    writer: { model: "chatgpt:gpt-6.2-sol", provider: "chatgpt", reasoning_effort: "medium", fixed: true },
+    assistant: { model: "chatgpt:gpt-6-luna", provider: "chatgpt", reasoning_effort: "low", fixed: true } },
+  max_output_tokens: 12000,
+  budget: { month: "2026-12", monthly_budget_usd: "25.00", max_cost_per_generation_usd: "0.25", reported_spent_usd: "1.25",
+    estimated_spent_usd: "0.10", reserved_usd: "0", remaining_usd: "23.65" },
+  privacy: { data_collection: "deny", zdr_required: true, disclosure: "Fictional disclosure." },
 };
 
 describe("AI settings", () => {
@@ -44,6 +60,19 @@ describe("AI settings", () => {
     await userEvent.click(button);
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://auth.openai.com/api/accounts/authorize?x=1"));
     expect(adapter.connectChatGPT).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows each task's model, provider and reasoning, and plan requests apart from metered spending", async () => {
+    renderAt("/settings/ai", spiedAdapter({ getChatGPTStatus: async () => CONNECTED, getGenerationStatus: async () => GENERATION }));
+    const card = await screen.findByRole("region", { name: "Models in use" });
+    expect(within(card).getByText(/^Résumé writing$/).nextElementSibling).toHaveTextContent(
+      "gpt-6.2-sol (ChatGPT plan) · medium reasoning");
+    // GPT-6 Luna advertises no reasoning levels here: "low" isn't sent and the page says so
+    expect(within(card).getByText(/^Career assistant$/).nextElementSibling).toHaveTextContent(
+      "gpt-6-luna (ChatGPT plan) · the model's default reasoning (low isn't offered by this model)");
+    expect(within(card).getByText("ChatGPT plan").nextElementSibling).toHaveTextContent("3 of 40 requests today · no metered cost");
+    expect(within(card).getByText("Metered API (OpenRouter)").nextElementSibling).toHaveTextContent(
+      "$1.35 of $25.00 this month (2026-12) · CareerOps' estimates; ChatGPT plan requests aren't included");
   });
 
   it("shows the connected account, plan authorization, models and disconnects", async () => {

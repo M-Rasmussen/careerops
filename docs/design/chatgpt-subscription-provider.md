@@ -1,7 +1,9 @@
 # ChatGPT subscription provider (Sign in with ChatGPT)
 
-Status: account connection, provider adapter and safeguards implemented. Plan usage with applicant data is **off**
-(`CHATGPT_APPLICANT_DATA_ENABLED=false`), and no existing provider default changed.
+Status: account connection, provider adapter and safeguards implemented, and enabled for résumé writing and the Career
+assistant on the applicant's own installation (they authorized sending ordinary professional experience, project
+information and job descriptions through their ChatGPT plan, with the limits below, once). The committed default stays
+**off** (`CHATGPT_APPLICANT_DATA_ENABLED=false` in `.env.example` and compose).
 
 Reference: OpenAI's Sign in with ChatGPT documentation for open-source / locally hosted apps (sign-in, accounts and
 sessions, token reference, errors and recovery, UI guidelines), and the Phase 0 proof of concept (December 2026:
@@ -107,12 +109,14 @@ Every other outcome raises a `ProviderError` that never carries partial text:
 
 | Outcome | reason |
 |---|---|
-| Stream ended without a terminal event, connection error or stall | `interrupted` |
+| Stream ended without a terminal event, or a connection error | `interrupted` |
+| No data for `IDLE_SECONDS` (30 s) before the deadline: CareerOps closed the connection | `stalled` |
 | `response.incomplete` (max_output_tokens) | `truncated` |
 | `response.incomplete` (content_filter), refusal content | `refused` |
 | Other incomplete, or a completed event whose status isn't completed | `incomplete` |
 | `response.failed`, `error` event | `chatgpt_error` (`usage_limit` for the usage-limit code) |
-| Total deadline passed | `deadline` |
+| The request's deadline passed (token refresh, connection, headers or stream): CareerOps closed the connection | `deadline` |
+| The token refresh failed for another reason (the account records needs-reauth when terminal) | `chatgpt_session` |
 | Answer over the cap, or stream over 8 MB | `output_limit` |
 
 **HTTP errors** (only codes, statuses and the parameter name are kept):
@@ -151,30 +155,59 @@ Every other outcome raises a `ProviderError` that never carries partial text:
 
 ## Worst-case request time
 
-The deadline is measured from the start of the Responses request, including obtaining the access token. It is checked
-before every read of the stream. Each blocking socket operation (connect, each TLS handshake step, send, each read) can
-wait up to `MAX_READ_TIMEOUT` = 30 s, or the deadline if shorter.
+One deadline (`CHATGPT_DEADLINE_SECONDS`, 240) starts when `complete()` begins and covers everything after:
 
-- **Once response headers have arrived:** the request ends within max(time to headers, deadline) + 30 s. That is
-  **240 + 30 = 270 s** with the defaults: the last check can pass just before the deadline, and the read after it can
-  wait 30 s more.
-- **Before the response headers** (an access-token refresh when one is due, then connect, TLS, send and the header
-  read): the limit is 30 s per socket operation, not a total. A stalled server is cut after 30 s per operation, so each
-  of the two HTTP exchanges takes at most a few times 30 s. A server that keeps trickling bytes could hold this phase
-  longer. If it finishes past the deadline, the first check fails the request before any answer is read.
-- **The model list** is checked before the request is reserved, and refreshed at most every 10 minutes. It has the same
-  30 s per-operation limit, and the refresh token call it may need does too.
+- **the token refresh**, when one is due: waiting for another thread or process that is refreshing (thread lock with a
+  timeout, then a non-blocking file lock polled every 50 ms) and the refresh request itself;
+- **connecting** to each address in turn, **the TLS handshake**, **sending** the request, **the response headers** and
+  **every read of the stream**.
 
-So for a responsive or silent OpenAI the bound is **270 s** for the request. A hard wall-clock cut of the connection
-phase would need a watchdog that closes the socket; that isn't implemented.
+`agent/bounded_http.py` sets the socket's timeout to the time left (at most `IDLE_SECONDS`, 30 s) before every one of
+those operations: the connect, the handshake, each `send` (`sendall` loops over it) and each `recv_into` (http.client's
+header and body reads go through it). CPython's TLS handshake, read and write treat a timeout as the limit for the whole
+call, not per wait, so a server that trickles bytes can't extend any operation, and the next operation gets only what is
+left. The provider also checks the deadline before each read and parses at most one 64 KB chunk between checks. No
+thread, timer or background worker is involved; the request runs on the caller's thread and nothing is left running.
+
+So a request ends by the deadline plus scheduling time, however the server paces its bytes. The tests drive a local TLS
+server that stalls or trickles at each phase (connect with a full accept queue, a silent or trickling handshake, silent
+or endlessly growing headers, a silent stream, keep-alive comments forever, small deltas forever) and a trickling token
+endpoint, and require each to fail within the deadline plus 0.6 s.
+
+Limits that remain:
+
+- **Name resolution** (`getaddrinfo`) can't be interrupted. It is bounded by the system resolver's own timeouts
+  (Docker's embedded DNS; glibc defaults 5 s × 2 attempts), and the deadline is checked as soon as it returns. It only
+  matters if resolution stalls when almost no time is left.
+- **The model list** is read before the request is reserved (cached 10 minutes) and has its own 30 s deadline.
+
+## Local and provider-side cancellation
+
+When CareerOps stops early (the deadline, `stalled`, the answer or stream size caps), it closes the connection. That
+is a **local** cancellation only. The plan-usage route requires `store: false`, and OpenAI's cancel call applies to
+stored background responses, so there is no way to ask OpenAI to stop or to confirm that it stopped. The run's
+diagnostics record `cancelled: local` and `provider_cancellation: unconfirmed`, and the messages say ChatGPT may still
+have finished the response and that it may count toward the plan's usage. CareerOps never claims a closed connection
+stopped remote generation. The request still counts toward CareerOps' daily ceiling, like every attempt.
+
+## Configuration in use (this installation)
+
+- `GENERATION_MODELS` keeps the OpenRouter models and adds `chatgpt:gpt-6.2-sol` and `chatgpt:gpt-6-luna`.
+- `GENERATION_WRITER_MODEL=chatgpt:gpt-6.2-sol`: generation, revisions and the one automatic correction (and the
+  optional review, off by default).
+- `GENERATION_ASSISTANT_MODEL=chatgpt:gpt-6-luna`: the Career assistant.
+- `CHATGPT_WRITER_REASONING_EFFORT=medium`, `CHATGPT_ASSISTANT_REASONING_EFFORT=low`. Both models advertise these
+  levels. An unadvertised level is never sent (the model's default applies), and AI settings says so.
+- `GENERATION_DEFAULT_MODEL` and `GENERATION_REASONING_EFFORT` are unchanged and still apply to OpenRouter. Discovery
+  and matching settings are untouched.
+- OpenRouter and Ollama stay available as explicit alternatives (change the task models). CareerOps never switches
+  provider by itself: an unavailable, paused or exhausted plan fails the step with its reason, keeps the previous
+  résumé and pending changes, and is never retried elsewhere.
 
 ## Remaining work
 
-- **Decide privacy:** confirm retention and training with OpenAI before enabling applicant data.
-- **Choose which tasks may use plan usage** (assistant chat first?) and expose a model choice in the UI. Today plan
-  usage only works through `GENERATION_MODELS` / task model settings with the gate on.
-- **Show** "Using ChatGPT plan" near the composer and model selector when plan usage is active (UI guidelines).
-- **Untested against the real service:** error paths (usage limit, refresh failure, interrupted streams) and long
-  revision prompts.
-- **Not implemented:** a Settings control for "forget account", and showing the plan type. The ID token has no plan
-  claim.
+- **Privacy is still undocumented by OpenAI** (see above): the applicant accepted it for ordinary professional data.
+- **Untested against the real service:** error paths (usage limit, refresh failure, interrupted streams), long
+  revision prompts, and how long the writer takes at medium reasoning (a 240 s deadline that is too short would fail
+  as `deadline`, never retried).
+- **Not implemented:** showing the plan type (the ID token has no plan claim).

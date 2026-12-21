@@ -23,6 +23,21 @@ def _chatgpt_ready(settings: GenerationSettings) -> bool:
     return status["plan_usage_authorized"] and not status["paused"]
 
 
+def _task(settings: GenerationSettings, task: str) -> dict | None:
+    """The model a task uses (its configured model, else the default a client would get) and the reasoning effort
+    CareerOps requests for it (a ChatGPT model gets it only when it advertises that level)."""
+    model = settings.find(settings.model_for(task) or "")
+    if model is None:
+        return None
+    if model.subscription:
+        effort = settings.chatgpt.effort_for("assistant_chat" if task == "assistant" else "resume_generation",
+                                             settings.reasoning_effort)
+    else:
+        effort = "" if model.local else settings.reasoning_effort
+    return {"model": model.id, "provider": model.provider, "reasoning_effort": effort or None,
+            "fixed": bool(settings.writer_model if task == "writer" else settings.assistant_model)}
+
+
 @router.get("/generation", response_model=GenerationStatus)
 def generation_status(session: Session = Depends(get_db),
                       settings: GenerationSettings = Depends(get_generation_settings)) -> GenerationStatus:
@@ -34,6 +49,7 @@ def generation_status(session: Session = Depends(get_db),
         "models": [{"id": m.id, "provider": m.provider, "model": m.model, "local": m.local,
                     "available": _chatgpt_ready(settings) if m.subscription else m.local or settings.cloud_configured}
                    for m in settings.models],
+        "tasks": {"writer": _task(settings, "writer"), "assistant": _task(settings, "assistant")},
         "max_output_tokens": settings.max_output_tokens,
         "budget": ai_usage.usage_summary(session, settings),
         "privacy": {"data_collection": "deny", "zdr_required": settings.require_zdr,

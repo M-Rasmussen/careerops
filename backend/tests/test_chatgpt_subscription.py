@@ -188,6 +188,7 @@ class FakeOpenAI:
         self.stream: list[bytes] = sse(*deltas(ANSWER), completed(ANSWER))
         self.stream_fail: BaseException | None = None
         self.responses_error: urllib.error.HTTPError | None = None
+        self.script: list[Any] = []  # per request: a stream (list of bytes), (stream, exception) or an exception
         self.requests: list[dict[str, Any]] = []
         self.lock = threading.Lock()
 
@@ -239,6 +240,12 @@ class FakeOpenAI:
             return self._json({"models": self.models})
         if url == RESPONSES_URL:
             self.requests.append({"body": json.loads(req.data), "headers": dict(req.header_items())})
+            if self.script:
+                step = self.script.pop(0)
+                if isinstance(step, BaseException):
+                    raise step
+                chunks, fail = step if isinstance(step, tuple) else (step, None)  # (chunks, then this exception)
+                return FakeResponse(200, list(chunks), fail)
             if self.responses_error:
                 raise self.responses_error
             return FakeResponse(200, list(self.stream), self.stream_fail)
@@ -548,7 +555,7 @@ def test_unconfirmed_revocation_still_removes_local_credentials(connected: ChatG
 def provider(fake: FakeOpenAI, clock: Callable[[], float] = time.monotonic, **kw: Any) -> ChatGPTSubscriptionProvider:
     kw.setdefault("deadline_seconds", 240)
     kw.setdefault("max_output_chars", 10_000)
-    return ChatGPTSubscriptionProvider("gpt-6.2-sol", lambda: "at-test", opener=fake.opener, clock=clock, **kw)
+    return ChatGPTSubscriptionProvider("gpt-6.2-sol", lambda timeout: "at-test", opener=fake.opener, clock=clock, **kw)
 
 
 def test_structured_streaming_request_and_completed_reply(fake: FakeOpenAI) -> None:
@@ -596,7 +603,7 @@ def test_unsupported_requests_are_refused_before_any_call(fake: FakeOpenAI, bad:
 @pytest.mark.parametrize("events, fail, reason", [
     (deltas(ANSWER), None, "interrupted"),  # the stream ends without a terminal event
     (deltas(ANSWER), ConnectionResetError(), "interrupted"),
-    (deltas(ANSWER), TimeoutError(), "interrupted"),
+    (deltas(ANSWER), TimeoutError(), "stalled"),  # no data within the idle limit: closed locally
     (deltas(ANSWER) + [{"type": "response.incomplete", "response": {
         "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}}], None, "truncated"),
     (deltas(ANSWER) + [{"type": "response.incomplete", "response": {

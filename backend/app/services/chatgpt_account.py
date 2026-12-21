@@ -9,10 +9,13 @@ Storage: one directory (CHATGPT_STATE_DIR, a dedicated Docker volume), mode 0700
 Removed files are overwritten before unlinking.
 
 Refresh tokens rotate, so refreshes are serialized (a thread lock plus an exclusive file lock) and the access token,
-expiry, scopes and replacement refresh token are stored together. A terminal refresh error clears the unusable tokens
+expiry, scopes and replacement refresh token are stored together. A refresh, including the wait for another one, ends
+by the caller's deadline (the plan-usage request's remaining time, else REFRESH_TIMEOUT); every request goes through
+bounded_http, so each one has a whole-request deadline. A terminal refresh error clears the unusable tokens
 and asks for a new sign-in with the saved client id (never automatically); a transient one keeps them. Disconnecting
 revokes the refresh token remotely (reported when unconfirmed) and keeps the registration and host id."""
 import fcntl
+import http.client
 import json
 import os
 import secrets
@@ -24,7 +27,9 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+from app.agent import bounded_http
 from app.agent import chatgpt_auth as oauth
+from app.agent.bounded_http import Deadline, DeadlineExceeded
 from app.config import ChatGPTSettings
 
 APP_NAME = "CareerOps"
@@ -32,6 +37,8 @@ ATTEMPT_TTL = 10 * 60  # seconds a started sign-in stays valid
 MAX_ATTEMPTS = 3  # pending sign-ins kept at once (newest win)
 REFRESH_MARGIN = 120  # refresh this many seconds before the access token expires
 MODELS_TTL = 10 * 60
+REFRESH_TIMEOUT = 30.0  # seconds a refresh may take in all when the caller gives no deadline
+LOCK_POLL = 0.05  # seconds between attempts at the file lock while a deadline runs
 MODELS_URL = oauth.RESOURCE + "/models"
 
 
@@ -45,7 +52,7 @@ class AccountError(Exception):
 
 
 class ChatGPTAccount:
-    def __init__(self, settings: ChatGPTSettings, opener: oauth.Opener = urllib.request.urlopen,
+    def __init__(self, settings: ChatGPTSettings, opener: oauth.Opener = bounded_http.urlopen,
                  clock: Any = time.time) -> None:
         self.settings, self.opener, self._clock = settings, opener, clock
         self._lock = threading.RLock()
@@ -110,16 +117,26 @@ class ChatGPTAccount:
             pass
 
     @contextmanager
-    def _exclusive(self) -> Iterator[None]:
-        """Serializes credential changes across threads and processes (rotating refresh tokens must never race)."""
-        with self._lock:
+    def _exclusive(self, deadline: Deadline | None = None) -> Iterator[None]:
+        """Serializes credential changes across threads and processes (rotating refresh tokens must never race).
+        With a deadline, waiting for the locks ends by it (DeadlineExceeded)."""
+        if not self._lock.acquire(timeout=deadline.remaining() if deadline else -1):
+            raise DeadlineExceeded("Waited too long for another ChatGPT session refresh")
+        try:
             fd = os.open(os.path.join(self._dir(), ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if deadline else 0))
+                        break
+                    except BlockingIOError:  # another process is refreshing
+                        time.sleep(min(LOCK_POLL, deadline.remaining()))  # type: ignore[union-attr]
                 yield
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
                 os.close(fd)
+        finally:
+            self._lock.release()
 
     def host_id(self) -> str:
         with self._exclusive():
@@ -230,12 +247,20 @@ class ChatGPTAccount:
 
     # --- use ---
 
-    def access_token(self) -> str:
-        """A valid access token, refreshed when it is about to expire (serialized). Raises AccountError."""
+    def access_token(self, timeout: float | None = None) -> str:
+        """A valid access token, refreshed when it is about to expire (serialized). The refresh, waiting for another
+        one included, takes at most `timeout` seconds (else REFRESH_TIMEOUT). Raises AccountError."""
         creds = self._usable_credentials()
         if not self._expiring(creds):
             return creds["access_token"]
-        with self._exclusive():
+        deadline = Deadline(REFRESH_TIMEOUT if timeout is None else timeout)
+        try:
+            return self._refresh(deadline)
+        except DeadlineExceeded:
+            raise AccountError("The ChatGPT session couldn't be renewed in time. Try again later.", "unavailable") from None
+
+    def _refresh(self, deadline: Deadline) -> str:
+        with self._exclusive(deadline):
             creds = self._usable_credentials()  # another thread or process may have refreshed meanwhile
             if not self._expiring(creds):
                 return creds["access_token"]
@@ -243,7 +268,8 @@ class ChatGPTAccount:
             if not creds.get("refresh_token") or not reg.get("client_id"):
                 self._terminal("missing_refresh_token", creds)
             try:
-                tokens = oauth.refresh(self.opener, client_id=reg["client_id"], refresh_token=creds["refresh_token"])
+                tokens = oauth.refresh(self.opener, client_id=reg["client_id"], refresh_token=creds["refresh_token"],
+                                       timeout=deadline.remaining())
             except oauth.AuthError as exc:
                 if exc.terminal:
                     self._terminal(exc.code or "refresh_failed", creds)
@@ -320,7 +346,7 @@ class ChatGPTAccount:
                 body = json.loads(res.read(4_000_000))
         except urllib.error.HTTPError as exc:
             raise AccountError(f"ChatGPT models couldn't be listed (HTTP {exc.code}).", "unavailable") from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException):
             raise AccountError("ChatGPT models couldn't be listed.", "unavailable") from None
         items = body.get("models") if isinstance(body, dict) else None
         listed = [{"slug": m["slug"], "display_name": m.get("display_name") or m["slug"],

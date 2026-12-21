@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
 import { ErrorBox, Loading } from "../components/ui";
 import chatgptLogo from "../assets/chatgpt-logo-white.svg";
-import type { ChatGPTStatus } from "../types";
+import type { ChatGPTStatus, GenerationStatus } from "../types";
+import { modelLabel } from "./aiModel";
 
 const WELCOME_SEEN = "careerops-chatgpt-welcome-seen";
 
@@ -24,11 +25,62 @@ function stateLabel(s: ChatGPTStatus): string {
   return s.paused ? "Connected · paused (usage limit)" : "Connected";
 }
 
+const TASKS = [
+  ["writer", "Résumé writing", "generation, revisions and the automatic correction"],
+  ["assistant", "Career assistant", "the conversation on each application"],
+] as const;
+
+function money(value: string): string {
+  return `$${Number(value).toFixed(2)}`;
+}
+
+/** Which model each task uses (configured on the server), and plan requests apart from metered API spending. */
+function ModelsInUse({ generation, chatgpt }: { generation: GenerationStatus; chatgpt: ChatGPTStatus | null }) {
+  const b = generation.budget;
+  const spent = (Number(b.reported_spent_usd) + Number(b.estimated_spent_usd)).toFixed(2);
+  return (
+    <section className="card" aria-labelledby="ai-in-use">
+      <h2 id="ai-in-use">Models in use</h2>
+      <dl className="facts">
+        {TASKS.map(([task, label, what]) => {
+          const t = generation.tasks?.[task];
+          const model = t ? generation.models.find((m) => m.id === t.model) : undefined;
+          const levels = t?.provider === "chatgpt" ? chatgpt?.models.find((m) => `chatgpt:${m.slug}` === t.model)?.reasoning_levels : undefined;
+          const unsupported = !!t?.reasoning_effort && !!levels && !levels.includes(t.reasoning_effort);
+          return (
+            <Fragment key={task}>
+              <dt>{label}</dt>
+              <dd>
+                {t ? <>{modelLabel(t.model)}{t.reasoning_effort && !unsupported && <> · {t.reasoning_effort} reasoning</>}
+                  {unsupported && <> · the model's default reasoning ({t.reasoning_effort} isn't offered by this model)</>}
+                  {!t.fixed && <span className="muted"> (default; a different model can be chosen)</span>}
+                  {model && !model.available && <span className="warn-text"> · not available right now</span>}</> : "None configured"}
+                <br /><span className="muted small">{what}</span>
+              </dd>
+            </Fragment>
+          );
+        })}
+      </dl>
+      <h3>Usage</h3>
+      <dl className="facts">
+        <dt>ChatGPT plan</dt>
+        <dd>{chatgpt ? `${chatgpt.requests_today} of ${chatgpt.max_requests_per_day} requests today` : "—"}
+          <span className="muted"> · no metered cost; your plan's own limits apply (CareerOps' daily limit counts every attempt)</span></dd>
+        <dt>Metered API (OpenRouter)</dt>
+        <dd>{money(spent)} of {money(b.monthly_budget_usd)} this month ({b.month})
+          {Number(b.reserved_usd) > 0 && <> · {money(b.reserved_usd)} in progress</>}
+          <span className="muted"> · CareerOps' estimates; ChatGPT plan requests aren't included</span></dd>
+      </dl>
+    </section>
+  );
+}
+
 /** AI settings: the ChatGPT account connection. Tokens never reach the browser; the page only shows their effect. */
 export function AiSettingsPage() {
   const data = useData();
   const [params, setParams] = useSearchParams();
   const { data: status, error, loading, reload } = useAsync(() => data.getChatGPTStatus(), [data]);
+  const generation = useAsync(() => data.getGenerationStatus(), [data]);
   const [busy, setBusy] = useState<"connect" | "disconnect" | "forget" | "resume" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -78,7 +130,7 @@ export function AiSettingsPage() {
       <div className="page-head">
         <div>
           <h1>AI settings</h1>
-          <p className="page-sub">Connect your ChatGPT account. Your sign-in stays on this computer's CareerOps server and is never shown in the browser.</p>
+          <p className="page-sub">The models CareerOps uses, and your ChatGPT connection. Your sign-in stays on this computer's CareerOps server and is never shown in the browser.</p>
         </div>
       </div>
 
@@ -93,6 +145,7 @@ export function AiSettingsPage() {
       {message && <p className="notice" role="status">{message}</p>}
       {actionError && <ErrorBox message={actionError} />}
 
+      {generation.data && <ModelsInUse generation={generation.data} chatgpt={status} />}
       {loading && !status && <Loading what="the ChatGPT connection" />}
       {error && <ErrorBox message={error} onRetry={reload} />}
       {status && (
@@ -109,8 +162,6 @@ export function AiSettingsPage() {
               <dd>{status.account ? (status.account.email ?? status.account.name ?? "Connected account") : "—"}</dd>
               <dt>ChatGPT plan usage</dt>
               <dd>{status.plan_usage_authorized ? "Authorized" : status.state === "connected" ? "Not authorized: connect again and allow plan usage" : "—"}</dd>
-              <dt>Requests today</dt>
-              <dd>{status.requests_today} of {status.max_requests_per_day} (CareerOps' own daily limit)</dd>
             </dl>
 
             <p className="muted">

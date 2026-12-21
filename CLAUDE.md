@@ -828,10 +828,10 @@ PDF/DOCX (disabled while work is queued or running, or a request is in flight; n
 
 **Sign in with ChatGPT — account connection and subscription provider** (branch `feature/chatgpt-subscription-provider`,
 no migration; design, privacy questions and limits: `docs/design/chatgpt-subscription-provider.md`):
-- **Off for applicant data:** `CHATGPT_APPLICANT_DATA_ENABLED` (default false). Until it is set,
+- **Applicant-data gate:** `CHATGPT_APPLICANT_DATA_ENABLED` (committed default false). Until it is set,
   `ai_usage.metered_completion` refuses every `chatgpt:` call before reserving or sending, even with an injected
-  provider. OpenAI doesn't document plan-usage retention or training; `store: false` is not zero retention. No provider
-  default changed.
+  provider. OpenAI doesn't document plan-usage retention or training; `store: false` is not zero retention. The
+  applicant enabled it on their installation (one-time authorization; no prompts).
 - **OAuth** (`agent/chatgpt_auth.py`):
   - PKCE S256, single-use state/nonce (10 min);
   - `dynamic_agent_client` registration, then the issued `oaiapp_…` id;
@@ -842,7 +842,7 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   - credentials only in `CHATGPT_STATE_DIR` (volume `careerops_chatgpt`; 0700/0600, atomic writes, overwritten on
     delete): never the database, backups, logs or frontend;
   - refresh serialized (thread lock + `flock`, re-read after locking; rotated refresh token stored with the access
-    token);
+    token); `access_token(timeout)`: the refresh and the wait for the locks end by the caller's deadline (else 30 s);
   - terminal refresh errors or a 401 → `needs_reauth` (never automatic); disconnect revokes remotely (one retry) and
     keeps the registration;
   - usage-limit pause / resume.
@@ -851,14 +851,24 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
     reasoning levels only;
   - only `response.completed` succeeds; interrupted / incomplete / refused / failed / deadline / output cap raise
     without partial text;
-  - documented error codes classified (`usage_limit`, `chatgpt_auth`, `not_eligible`, …); no SDK, no retries.
+  - documented error codes classified (`usage_limit`, `chatgpt_auth`, `not_eligible`, …); no SDK, no retries;
+  - **one deadline** from the start of `complete()`: token refresh, connect, TLS, send, headers and stream
+    (`agent/bounded_http.py`: before every socket operation the timeout becomes the time left, max `IDLE_SECONDS`
+    30 s, so trickling can't extend it; no threads; https only, verified, no redirects or proxies). DNS is bounded by
+    the resolver only. The account's own requests (refresh, models, sign-in, revoke) use the same transport;
+  - stopping early (`deadline`, `stalled`, size caps) is a **local** cancellation: diagnostics `cancelled: local`,
+    `provider_cancellation: unconfirmed`; messages never claim ChatGPT stopped (no cancel call exists for unstored
+    streams).
 - **Metering** (`ai_usage`):
   - `chatgpt:<slug>` allowlisted in `GENERATION_MODELS` and listed in the account's own catalog; never an implicit
     default;
   - `CHATGPT_MAX_REQUESTS_PER_DAY` (40 per UTC day, every attempt) counted atomically under `SUBSCRIPTION_LOCK`;
-  - `CHATGPT_DEADLINE_SECONDS` (240; checked before every read and each socket operation may wait 30 s, so 270 s
-    worst case once headers arrived; the connection phase is limited per operation: see the design doc),
-    `CHATGPT_MAX_OUTPUT_CHARS` (60k);
+  - `CHATGPT_DEADLINE_SECONDS` (240, the whole request), `CHATGPT_MAX_OUTPUT_CHARS` (60k);
+  - reasoning per task: `CHATGPT_WRITER_REASONING_EFFORT` (every résumé call) / `CHATGPT_ASSISTANT_REASONING_EFFORT`
+    (`assistant_chat`), empty = `GENERATION_REASONING_EFFORT` (`ChatGPTSettings.effort_for`); OpenRouter keeps the
+    global setting;
+  - ChatGPT refusals before a request (`SubscriptionDisabled/Unavailable/LimitError`) fail a draft as
+    `chatgpt_disabled` / `chatgpt_unavailable` / `chatgpt_daily_limit` (`document_drafts.USAGE_ERRORS`);
   - a usage limit pauses plan usage; never a fallback to OpenRouter or a paid OpenAI API; whether ChatGPT itself
     uses purchased credits is the ChatGPT account's setting (Manage usage), not CareerOps';
   - `cost_status: none`; OpenRouter spending controls unchanged.
@@ -867,13 +877,23 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   - POST `…/connect` / `…/disconnect` / `…/resume` (CSRF middleware);
   - `GET /auth/callback` (state-gated, 303 back to the page that started it, no-store; query redacted from the access
     log by `RedactCallbackQuery`).
-- **UI:** `/settings/ai` (`pages/AiSettingsPage.tsx`, nav "AI settings"): official "Continue with ChatGPT" button
-  (OpenAI's white mark on black), connection, account, plan usage, models, Manage usage link, Disconnect, Resume when
-  paused, the one-time "You're using your ChatGPT plan" notice, privacy note. Demo: never connects.
+- **UI:** `/settings/ai` (`pages/AiSettingsPage.tsx`, nav "AI settings"): **Models in use** (each task's model,
+  provider and reasoning, flagged when the model doesn't offer that level; Usage: ChatGPT plan requests today vs the
+  metered OpenRouter month, which excludes plan calls), official "Continue with ChatGPT" button (OpenAI's white mark
+  on black), connection, account, plan usage, models, Manage usage link, Disconnect, Resume when paused, the one-time
+  "You're using your ChatGPT plan" notice, privacy note. `GET /api/ai/generation` adds `tasks` (writer/assistant:
+  model, provider, reasoning_effort, fixed). The workspace shows "Résumé writer: … · Career assistant: …" and the model
+  of the current revision; the assistant names its configured model (`pages/aiModel.ts` `taskModel`: a configured
+  model is shown even when unavailable, never another one). Demo: never connects.
 - **Docker** (needs a rebuild to deploy): Dockerfile creates `/var/lib/careerops/chatgpt` (appuser, 0700), compose adds
   the volume and `CHATGPT_*` variables (`CHATGPT_CALLBACK_PORT` = `API_PORT`).
+- **In use here:** writer `chatgpt:gpt-6.2-sol` (medium), assistant `chatgpt:gpt-6-luna` (low); OpenRouter models stay
+  allowlisted as explicit alternatives; `GENERATION_DEFAULT_MODEL` unchanged.
 - Tests: `backend/tests/test_chatgpt_subscription.py` (mocked OpenAI and pure-Python RSA keys),
-  `frontend/src/test/aiSettings.test.tsx`.
+  `test_chatgpt_deadline.py` (real sockets: a local TLS server with an openssl-made certificate stalls or trickles at
+  each phase), `test_chatgpt_workflows.py` (generation, revision, correction, assistant, exhaustion, deadline,
+  ceiling through the real provider and a mocked OpenAI), `frontend/src/test/aiSettings.test.tsx`. conftest's
+  `_no_real_openai` refuses any transport connection to a non-local host.
 
 Later: AI-assisted cover-letter drafting.
 

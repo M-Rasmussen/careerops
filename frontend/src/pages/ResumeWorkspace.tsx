@@ -5,17 +5,18 @@
 // work starts only from an explicit Prepare / Generate / Retry click (or a chat message the applicant sends).
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { PdfPages } from "../components/PdfPages";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { ExternalLink, saveBlob } from "../components/ui";
 import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
-import type { DocumentDraftSummary, DraftVerification, PreparationTask, ResumeReviewSummary, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
+import type { DocumentDraftSummary, DraftVerification, GenerationStatus, PreparationTask, ResumeReviewSummary, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
 import { DeleteDraft } from "./DeleteDraft";
 import { MarkApplied } from "./MarkApplied";
 import { ResumeDraftSection } from "./ResumeDraftSection";
 import { isWorking, progressText, startPreparation, stateLabel } from "./resumePreparation";
+import { modelLabel, taskModel } from "./aiModel";
 
 const TABS = [
   { id: "resume", label: "Résumé" },
@@ -86,6 +87,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
     setTab(TABS[next].id);
     tabRefs.current[TABS[next].id]?.focus();
   };
+  const generation = useAsync(() => data.getGenerationStatus(), [data]);
   const status = prep?.status ?? "not_started";
   const canDownload = preparing && draftId !== null && data.mode !== "demo";
   const pending = prep?.pending_requests ?? 0;
@@ -108,6 +110,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
         {preparing && <span className="workspace-bar-end"><DeleteDraft applicationId={applicationId} title={title} onDeleted={onDeleted} /></span>}
       </div>
       {employer?.note && <p className="muted small">{employer.note}</p>}
+      {preparing && data.mode !== "demo" && generation.data && <AiModels status={generation.data} />}
       {dirty && <p className="muted small" role="status">You have unsaved edits in Edit résumé. Downloads use the last saved version.</p>}
       {error && <p className="error small" role="alert">{error}</p>}
 
@@ -234,7 +237,7 @@ function ResumePane({ applicationId, preparing, prep, draftId, current, busy, sa
           <div className="preview-head">
             {current && (
               <p className="revision-current">
-                Current: <strong>Revision {current.number}</strong> <span className="muted">· {current.what} {formatDateTime(current.draft.created_at)}
+                Current: <strong>Revision {current.number}</strong> <span className="muted">· {current.what} with {modelLabel(current.draft.model_id)} {formatDateTime(current.draft.created_at)}
                 {current.edited && <> · edited manually {formatDateTime(current.draft.updated_at)}</>}
                 {current.restored && prep?.updated_at && <> · restored {formatDateTime(prep.updated_at)}</>}</span>
               </p>
@@ -329,6 +332,20 @@ function PendingChanges({ prep, busy, hasResume, onRemove, onGenerate }: {
         </button>
       )}
     </div>
+  );
+}
+
+/** Which model writes and discusses résumés here (configured on the server); a missing one is never replaced. */
+function AiModels({ status }: { status: GenerationStatus }) {
+  const roles = [["Résumé writer", taskModel(status, "writer")], ["Career assistant", taskModel(status, "assistant")]] as const;
+  return (
+    <p className="muted small workspace-ai">
+      {roles.map(([role, m], i) => (
+        <span key={role}>{i > 0 && " · "}{role}: {m ? modelLabel(m.id) : "none configured"}
+          {m && !m.available && <span className="warn-text"> (not available right now)</span>}</span>
+      ))}
+      {" · "}<Link to="/settings/ai">AI settings</Link>
+    </p>
   );
 }
 

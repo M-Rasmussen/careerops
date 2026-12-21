@@ -997,6 +997,10 @@ export interface GenerationStatus {
   writer_model?: string | null;
   assistant_model?: string | null;
   models: { id: string; provider: "ollama" | "openrouter" | "chatgpt"; model: string; local: boolean; available: boolean }[];
+  /** What each task uses: its configured model (`fixed`) or the default, and the reasoning effort CareerOps requests. */
+  tasks?: Record<"writer" | "assistant", {
+    model: string; provider: "ollama" | "openrouter" | "chatgpt"; reasoning_effort: string | null; fixed: boolean;
+  } | null>;
   max_output_tokens: number;
   budget: {
     month: string; monthly_budget_usd: string; max_cost_per_generation_usd: string; reported_spent_usd: string;

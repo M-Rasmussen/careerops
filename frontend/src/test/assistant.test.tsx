@@ -15,6 +15,11 @@ const OFF: GenerationStatus = {
 const CLOUD: GenerationStatus = { ...OFF, cloud_configured: true, default_model: "openrouter:anthropic/claude-haiku-5.5",
   models: [{ id: "openrouter:anthropic/claude-haiku-5.5", provider: "openrouter", model: "anthropic/claude-haiku-5.5", local: false, available: true }] };
 
+const PLAN: GenerationStatus = { ...CLOUD, writer_model: "chatgpt:gpt-6.2-sol", assistant_model: "chatgpt:gpt-6-luna",
+  models: [...CLOUD.models,
+    { id: "chatgpt:gpt-6.2-sol", provider: "chatgpt", model: "gpt-6.2-sol", local: false, available: true },
+    { id: "chatgpt:gpt-6-luna", provider: "chatgpt", model: "gpt-6-luna", local: false, available: true }] };
+
 const msg = (id: string, role: "user" | "assistant", content: string) =>
   ({ id, role, content, model_id: role === "assistant" ? CLOUD.default_model : null, created_at: "2026-12-10T10:00:00Z" });
 
@@ -86,6 +91,33 @@ describe("Career assistant", () => {
     await userEvent.click(within(section).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(adapter.sendConversationMessage).toHaveBeenCalledTimes(2));
     expect(confirm).not.toHaveBeenCalled(); // configuring the model on the server is the authorization
+  });
+
+  it("names its configured ChatGPT model and sends to it, never another provider", async () => {
+    const { adapter } = adapterWith(PLAN);
+    const { id, section } = await open(adapter);
+    expect(await within(section).findByText(/Replies come from gpt-6-luna through your ChatGPT plan\./)).toBeInTheDocument();
+    expect(within(section).queryByText(/OpenRouter/)).not.toBeInTheDocument();
+    expect(within(section).queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument(); // fixed on the server
+    await userEvent.type(within(section).getByRole("textbox", { name: "Message" }), "Shorter summary?{Enter}");
+    await waitFor(() => expect(adapter.sendConversationMessage).toHaveBeenCalledWith(id, "chatgpt:gpt-6-luna", "Shorter summary?"));
+  });
+
+  it("says when its configured model isn't available instead of naming another one", async () => {
+    const paused = { ...PLAN, models: PLAN.models.map((m) => m.provider === "chatgpt" ? { ...m, available: false } : m) };
+    const { adapter } = adapterWith(paused);
+    const { section } = await open(adapter);
+    expect(await within(section).findByText(/uses gpt-6-luna \(ChatGPT plan\), which isn't available/)).toBeInTheDocument();
+    expect(within(section).getByText(/no other provider is used instead/)).toBeInTheDocument();
+    expect(within(section).queryByText(/through OpenRouter/)).not.toBeInTheDocument();
+  });
+
+  it("the workspace names the résumé writer and the assistant it uses", async () => {
+    const { adapter } = adapterWith(PLAN);
+    await open(adapter, "");
+    const workspace = screen.getByRole("region", { name: "Résumé workspace" });
+    expect((await within(workspace).findByText(/Résumé writer: gpt-6\.2-sol \(ChatGPT plan\)/)).closest("p")).toHaveTextContent(
+      "Résumé writer: gpt-6.2-sol (ChatGPT plan) · Career assistant: gpt-6-luna (ChatGPT plan) · AI settings");
   });
 
   it("keeps a message whose reply failed and retries it", async () => {
@@ -223,7 +255,7 @@ describe("Résumé assistant", () => {
 
   it("shows the current résumé with downloads, and its revision history in its own tab", async () => {
     const drafts = [
-      { id: "d2", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T11:00:00Z",
+      { id: "d2", application_id: "x", kind: "resume", status: "ready" as const, model_id: "chatgpt:gpt-6.2-sol", created_at: "2026-12-10T11:00:00Z",
         updated_at: "2026-12-10T11:00:00Z", error_type: null, error: null, blocking_issues: 0, warnings: 0,
         revision_of: "d1", instruction: "Shorten the summary" },
       { id: "d1", application_id: "x", kind: "resume", status: "ready" as const, model_id: "m", created_at: "2026-12-10T10:00:00Z",
@@ -244,7 +276,8 @@ describe("Résumé assistant", () => {
     expect(within(workspace).getByRole("button", { name: "Download PDF" })).toBeInTheDocument();
     expect(within(workspace).getByText("✓ Fits on one page.")).toBeInTheDocument();
     expect(adapter.previewDocumentDraft).toHaveBeenCalledWith(id, "d2");
-    expect(within(workspace).getByText(/^Current:/)).toHaveTextContent(`Revision 2 · revised ${formatDateTime("2026-12-10T11:00:00Z")}`);
+    expect(within(workspace).getByText(/^Current:/)).toHaveTextContent(
+      `Revision 2 · revised with gpt-6.2-sol (ChatGPT plan) ${formatDateTime("2026-12-10T11:00:00Z")}`);
     await userEvent.click(within(workspace).getByRole("tab", { name: /Revision history/ }));
     expect(within(workspace).getByText("“Shorten the summary”")).toBeInTheDocument();
     expect(within(workspace).getByText(/Conversational revision/)).toBeInTheDocument();
