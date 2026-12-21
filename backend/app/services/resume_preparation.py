@@ -74,7 +74,8 @@ def get(session: Session, application_id: uuid.UUID) -> ResumePreparation | None
 def list_all(session: Session) -> list[dict[str, Any]]:
     """Every application with résumé work, including ones with a ready draft from direct generation (no row)."""
     rows = {p.application_id: read(p, p.application_id) for p in session.scalars(select(ResumePreparation))}
-    for application_id in session.scalars(select(DocumentDraft.application_id).where(DocumentDraft.status == "ready")
+    for application_id in session.scalars(select(DocumentDraft.application_id).where(DocumentDraft.status == "ready",
+                                                                                     DocumentDraft.kind == "resume")
                                           .distinct()):
         if application_id not in rows:
             rows[application_id] = view(session, application_id)
@@ -204,7 +205,7 @@ def restore(session: Session, application_id: uuid.UUID, draft_id: uuid.UUID) ->
     """Makes an earlier ready draft of this application the current résumé again (nothing is deleted)."""
     prep = session.get(ResumePreparation, application_id, with_for_update=True)
     draft = session.get(DocumentDraft, draft_id)
-    if draft is None or draft.application_id != application_id or draft.status != "ready":
+    if draft is None or draft.application_id != application_id or draft.status != "ready" or draft.kind != "resume":
         raise PreparationError("That résumé revision isn't available.", 404)
     if prep is not None and prep.status in ("queued", "preparing"):
         raise PreparationError("The résumé is being updated. Try again when it's done.")
@@ -226,7 +227,7 @@ def current_draft(session: Session, application_id: uuid.UUID,
         if draft is not None and draft.status == "ready":
             return draft
     return session.scalar(select(DocumentDraft).where(DocumentDraft.application_id == application_id,
-                                                      DocumentDraft.status == "ready")
+                                                      DocumentDraft.kind == "resume", DocumentDraft.status == "ready")
                           .order_by(DocumentDraft.created_at.desc()).limit(1))
 
 

@@ -895,7 +895,57 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   ceiling through the real provider and a mocked OpenAI), `frontend/src/test/aiSettings.test.tsx`. conftest's
   `_no_real_openai` refuses any transport connection to a non-local host.
 
-Later: AI-assisted cover-letter drafting.
+**Cover letters** (migration 0038; same branch, uncommitted):
+- **Storage reuses résumé drafts:** `document_drafts.kind` now allows `cover_letter`, and the one-generating-draft index
+  is per (application, kind). Start, the background run, finish, idempotency keys, failed drafts, `expire_interrupted`
+  and `metered_completion` (kind `cover_letter`, `operation_id` = draft id) are shared. `document_drafts.execute`
+  holds the run's error handling, and `finish(after=)` lets a caller act inside the success transaction.
+- **`cover_letters` table** (one row per application, CASCADE): `draft_id` = the current letter (set on success, moved
+  by Restore; SET NULL), `requests` = pending changes from the conversation (`{id, verbatim, instruction, message_id,
+  at}`), removed only by the success that included them.
+- **Résumé isolation:** `document_drafts._draft/_editable/get/list_drafts` default to kind `resume`; résumé preparation
+  (`current_draft`, `list_all`, `restore`) reads résumé drafts only. A cover letter id is 404 on every résumé route,
+  and nothing about a letter changes the résumé, its preparation or My Profile.
+- **Writer** (`agent/cover_letter.py`, `cover-letter-v1` / `cover-letter-revise-v1`): the résumé writer's model
+  (`settings.model_for("writer")`) and its reasoning (`effort_for` treats every kind but `assistant_chat` as writer),
+  one request per click, no automatic retry, no review. Context: the posting (untrusted, ≤30k chars), company and
+  title, My Profile evidence (`current_evidence`, plus this-résumé-only facts) with
+  `professional_experience_years_at_least`, the current résumé when there is one (`conversations.current_resume`;
+  never required), `withdrawn_statements`, and for revisions the current letter and the pending requests. No contact
+  details are sent. The output is body paragraphs `{text, facts}` (1-8; strict schema).
+- **Checks** (advisory, re-run on read): unknown facts, digit numbers not in the cited facts, technologies the
+  evidence doesn't show (warning), and withdrawn statements (`resume_draft_v5.withdrawn_issues`, shared with v5). A
+  paragraph the applicant edited isn't checked as a claim.
+- **Rendering** (`services/cover_letter_render.py`, `cover-letter-render-v1`, PDF only): render-v4's fonts, glyph
+  refusal, name and contact line. Order: date, "Hiring Team" + company, "Re: <position>", "Dear Hiring Manager,",
+  body, "Sincerely," + name. Deterministic; nothing truncated.
+- **Download:** `cover_letters.approve` freezes the revision (the letter in `document_draft_approvals.resume` and My
+  Profile's contact details), then `resume_documents.create_from_approval` stores a `cover_letter` document owned by
+  the application (`renderer_for` maps the cover letter versions; provenance as for résumés; never selected or
+  master). `documents.download_name` gives `First_Last_Company_Cover_Letter.pdf`. The preview of a downloaded revision
+  renders its approval, so it is byte-identical to the file. The date is the browser's day when it is within a day of
+  the server's UTC date (`letter_day`).
+- **API** `/api/applications/{id}/cover-letter`: GET (current, restored, generating, failed, history, requests,
+  preparing); POST `{task: generate|revise, idempotency_key}` (202; 200 on the same key; 409 while one is written, or
+  revise with no letter or no requests; submitted applications 409); `PATCH /drafts/{d}` `{version, text}`
+  (paragraphs separated by blank lines; stale 409); `POST /restore {draft_id}`; `DELETE /requests/{id}` (409 while a
+  letter is written); `GET /drafts/{d}/preview?date=` (`X-Pages`); `POST /drafts/{d}/download {version, date}`.
+- **Chat `assistant-chat-v8`:** the context adds `current_cover_letter`, `cover_letter` (none / being_written / ready)
+  and `pending_cover_letter_changes`; the output adds `cover_letter_change {instruction}`. `assistant_chat.route`
+  (deterministic) drops a `resume_change` / `write_resume_now` when the message names only the letter, and a
+  `cover_letter_change` when it names only the résumé. A letter change is recorded in Pending changes and never
+  starts writing; the reply gets the app's own status line. The guard's claim patterns cover "letter".
+- **UI:** the workspace's **Cover letter** tab (`pages/CoverLetterTab.tsx`, `?tab=cover-letter`, last):
+  - Generate cover letter when there's none; once written: Edit (a textarea of paragraphs), Generate new cover letter
+    and Download PDF (disabled while editing or while a letter is written), and Open PDF.
+  - The pdf.js preview, a one-page check, advisory checks (collapsed), and pending changes with Remove and Update
+    cover letter.
+  - History with Restore; a failure says the current letter and the requests are kept.
+  - The conversation is one `ApplicationAssistant` rendered through a portal into whichever of the Résumé / Cover
+    letter tabs is shown; `onMessages` reloads the letter when the conversation changes. `revisionHistory` moved to
+    `pages/resumePreparation.ts`. Demo: no cover letters.
+- Tests: `backend/tests/test_cover_letters.py`, the plan cover-letter tests in `test_chatgpt_workflows.py`,
+  `frontend/src/test/coverLetter.test.tsx`.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 

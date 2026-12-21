@@ -76,7 +76,7 @@ def said(output: dict) -> list[bytes]:
 
 def chat(text: str, resume_change: dict | None = None) -> list[bytes]:
     return said({"reply": text, "remember": [], "withdraw": [], "projects": [], "resume_change": resume_change,
-                 "write_resume_now": False})
+                 "cover_letter_change": None, "write_resume_now": False})
 
 
 def work(factory: Callable[[], Session], settings: GenerationSettings) -> bool:  # noqa: F811
@@ -266,3 +266,54 @@ def test_openrouter_keeps_its_own_reasoning_setting(factory: Callable[[], Sessio
     ai_usage.metered_completion(factory, plan, CHEAP.id, [{"role": "user", "content": "x"}], kind="resume_generation",
                                 provider=Recorder(), catalog=Catalog())  # type: ignore[arg-type]
     assert Recorder.extra["reasoning"] == {"effort": "low"}
+
+
+# --- Cover letters through the plan (the résumé writer's model and reasoning) ---
+
+LETTER = {"paragraphs": [{"text": "The analyst role at Example Health matches my automation work at Example Consulting.",
+                          "facts": []},
+                         {"text": "I would welcome a conversation about the role.", "facts": []}]}
+
+
+def write_letter(client: TestClient, app_id: str) -> Any:
+    return client.post(f"/api/applications/{app_id}/cover-letter", json={"task": "generate",
+                                                                         "idempotency_key": str(uuid.uuid4())})
+
+
+def test_a_cover_letter_is_written_by_the_plan_writer_with_its_reasoning(
+        client: TestClient, factory: Callable[[], Session], fake: FakeOpenAI, plan: GenerationSettings) -> None:  # noqa: F811
+    profile(client)
+    app_id = new_draft(client, "Example Health")
+    fake.script = [said(LETTER)]
+    ok(write_letter(client, app_id), 202)  # the background step runs the real plan provider against the mock
+
+    state = ok(client.get(f"/api/applications/{app_id}/cover-letter"))
+    assert state["current"]["model_id"] == WRITER.id and len(state["current"]["paragraphs"]) == 2
+    [sent] = fake.requests
+    body = sent["body"]
+    assert body["model"] == "gpt-6.2-sol" and body["reasoning"] == {"effort": "medium"} and body["store"] is False
+    assert body["text"]["format"]["name"] == "cover_letter" and body["text"]["format"]["strict"] is True
+    assert "Sam" not in json.dumps(body)  # the header is added when rendering
+    [run] = runs(factory)
+    assert (run.provider, run.kind, run.cost_status) == ("chatgpt", "cover_letter", "none")
+    assert ok(client.get("/api/ai/chatgpt"))["requests_today"] == 1
+    assert ok(client.get(prep_url(app_id)))["status"] == "not_started"  # no résumé work came with it
+
+
+def test_an_exhausted_plan_keeps_the_previous_cover_letter_without_retry_or_paid_fallback(
+        client: TestClient, factory: Callable[[], Session], fake: FakeOpenAI, plan: GenerationSettings) -> None:  # noqa: F811
+    profile(client)
+    app_id = new_draft(client, "Example Health")
+    fake.script = [said(LETTER), http_error(RESPONSES_URL, 429, USAGE_LIMIT)]
+    ok(write_letter(client, app_id), 202)
+    before = ok(client.get(f"/api/applications/{app_id}/cover-letter"))["current"]["id"]
+
+    ok(write_letter(client, app_id), 202)  # Generate new cover letter: the plan's usage limit is reached
+    state = ok(client.get(f"/api/applications/{app_id}/cover-letter"))
+    assert state["current"]["id"] == before and state["failed"]["error_type"] == "usage_limit"
+    assert len(fake.requests) == 2 and ok(client.get("/api/ai/chatgpt"))["paused"] is True
+
+    ok(write_letter(client, app_id), 202)  # paused: refused before any request
+    state = ok(client.get(f"/api/applications/{app_id}/cover-letter"))
+    assert state["current"]["id"] == before and state["failed"]["error_type"] == "chatgpt_unavailable"
+    assert len(fake.requests) == 2 and [r.provider for r in runs(factory)] == ["chatgpt", "chatgpt"]

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from pypdf import PdfReader
 
+from app.agent import cover_letter
 from app.agent.resume_draft_v5 import BASELINE_VERSIONS, FAMILY as V5_FAMILY, RENDER_V4_VERSIONS  # v5-v7 share the structured layout
 from app.agent.resume_facts import evidence_from_json
 from app.agent.resume_versions import assemble, parse
@@ -29,7 +30,7 @@ from app.services import document_drafts, document_storage as storage
 from app.services.application_documents import _lock_preparing
 from app.services.document_validation import MEDIA_TYPES, validate
 from app.services.documents import get_document
-from app.services import resume_render, resume_render_v2, resume_render_v3, resume_render_v4
+from app.services import cover_letter_render, resume_render, resume_render_v2, resume_render_v3, resume_render_v4
 from app.services.resume_render import FORMATS, RenderError
 
 FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
@@ -38,7 +39,10 @@ FORMAT_NAMES = {"pdf": "PDF", "docx": "DOCX"}
 def renderer_for(prompt_version: str) -> Any:
     """resume-draft-v10 / resume-revise-v4 drafts render with resume-render-v4 (the PDF template); v7-v9 and their
     revisions with resume-render-v3 (compact); v5/v6 (groups, categorized skills, project links) with resume-render-v2;
-    every earlier one keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one."""
+    every earlier one keeps resume-render-v1, so its documents stay exactly as they were. Provenance records which one.
+    Cover letter drafts render with cover-letter-render-v1 (PDF only)."""
+    if prompt_version in cover_letter.VERSIONS:
+        return cover_letter_render
     if prompt_version in RENDER_V4_VERSIONS:
         return resume_render_v4
     if prompt_version in BASELINE_VERSIONS:  # v7 and its revisions
@@ -178,7 +182,7 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
     validated = validate(data)  # the same checks as an upload, in an isolated process
     if validated.media_type != MEDIA_TYPES[fmt]:
         raise RenderError("The rendered file didn't validate as the requested format.")
-    draft_version, approval_ref = approval.draft_version, (approval.id, approval.draft_id)
+    draft_version, approval_ref, approval_prompt = approval.draft_version, (approval.id, approval.draft_id), approval.prompt_version
     # Copied now from the frozen approval, so a kept document still says what it was rendered from after the approval
     # has gone with its draft.
     frozen = {"approval_sha256": approval_fingerprint(approval.resume, approval.contact),
@@ -193,8 +197,10 @@ def create_from_approval(session: Session, application_id: uuid.UUID, draft_id: 
             session.commit()
             return Created(get_document(session, found[1]), found[0], created=False, renderer_version=version_name)
         stored = storage.store_within_quota(session, data, validated.media_type, library_limit)
-        document = Document(id=uuid.uuid4(), kind="resume", application_id=application_id, is_master=False,
-                            title=f"Generated resume, draft revision {draft_version} ({FORMAT_NAMES[fmt]})")
+        letter = approval_prompt in cover_letter.VERSIONS  # a cover letter's approval renders a cover letter document
+        document = Document(id=uuid.uuid4(), kind="cover_letter" if letter else "resume", application_id=application_id,
+                            is_master=False, title=f"Generated {'cover letter' if letter else 'resume'}, draft revision "
+                                                   f"{draft_version} ({FORMAT_NAMES[fmt]})")
         session.add(document)
         session.flush()
         version = DocumentVersion(id=uuid.uuid4(), document_id=document.id, version_no=1, file_sha256=stored.sha256,

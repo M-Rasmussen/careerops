@@ -899,6 +899,25 @@ export type AnyDraftContent = ResumeDraftContent | ResumeDraftV5Content;
 export interface SkillOption { name: string; category: SkillCategory | null; key: string }
 export interface PageEstimate { pages: number; renderer_version: string; draft_version: number }
 export interface DraftIssue { severity: "blocking" | "warning"; code: string; location: string; message: string }
+/** The current cover letter: its body paragraphs (the header, date, greeting and closing are added when rendering). */
+export interface CoverLetterDraft extends DocumentDraftSummary {
+  version: number;
+  editable: boolean;
+  prompt_version: string;
+  paragraphs: string[];
+  edited: boolean[]; // per paragraph: changed by the applicant
+  report: { issues: DraftIssue[] }; // advisory checks
+}
+export interface CoverLetterRequest { id: string; verbatim: string; instruction: string; message_id?: string | null; at?: string | null }
+export interface CoverLetterState {
+  current: CoverLetterDraft | null;
+  restored: boolean; // the current letter is an earlier revision made current again
+  generating: DocumentDraftSummary | null;
+  failed: DocumentDraftSummary | null; // the latest attempt failed (the current letter is unchanged)
+  history: DocumentDraftSummary[]; // every written letter, newest first
+  requests: CoverLetterRequest[]; // changes from the conversation, waiting for Update cover letter
+  preparing: boolean;
+}
 /** `group`: employment accomplishments under a client/context heading carry that heading's fact id. */
 export interface EvidenceFact { id: string; kind: "accomplishment" | "context"; text: string; group?: string }
 export interface EvidenceRecord {
@@ -1294,6 +1313,18 @@ export interface DataAdapter {
   /** Removes one pending change request. */
   removeResumeRequest(applicationId: string, requestId: string): Promise<ResumePreparation>;
   listDocumentDrafts(applicationId: string): Promise<DocumentDraftSummary[]>; // newest first
+  getCoverLetter(applicationId: string): Promise<CoverLetterState>;
+  /** Writes a cover letter (generate: a new one; revise: the current one with the pending changes) with the résumé
+   * writer's model. Only from a deliberate click; one key per click (a repeat returns the same letter). */
+  writeCoverLetter(applicationId: string, task: "generate" | "revise", idempotencyKey: string): Promise<CoverLetterState>;
+  /** Saves the body as edited (paragraphs separated by blank lines); a stale `version` is refused (409). */
+  editCoverLetter(applicationId: string, draftId: string, version: number, text: string): Promise<CoverLetterState>;
+  restoreCoverLetter(applicationId: string, draftId: string): Promise<CoverLetterState>;
+  removeCoverLetterRequest(applicationId: string, requestId: string): Promise<CoverLetterState>;
+  /** The saved revision as its PDF (the downloaded file itself once downloaded), dated `date` (YYYY-MM-DD). */
+  previewCoverLetter(applicationId: string, draftId: string, date: string): Promise<{ blob: Blob; pages: number }>;
+  /** Kept as this application's own cover letter document (First_Last_Company_Cover_Letter.pdf); never selected. */
+  downloadCoverLetter(applicationId: string, draftId: string, version: number, date: string): Promise<{ blob: Blob; filename: string }>;
   getDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */
   createDocumentDraft(applicationId: string, model: string, idempotencyKey: string): Promise<DocumentDraft>;

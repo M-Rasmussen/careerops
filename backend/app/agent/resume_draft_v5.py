@@ -1246,12 +1246,17 @@ def _check_withdrawn(evidence: ResumeEvidence, output: ResumeDraftOutputV5, add:
       paraphrase of a still-true accomplishment isn't a retraction of it);
     - it partly resembles one (≥50%) and repeats a removed number or at least two removed words that its citations
       don't state (current evidence combined with an obsolete detail)."""
+    withdrawn_issues(evidence, [(f"summary[{i}]", s.text, s.facts) for i, s in enumerate(output.summary)] + [
+        (f"{part}[{i}].bullets[{j}]", b.text, b.facts) for part in ("experience", "projects")
+        for i, s in enumerate(getattr(output, part)) for j, b in enumerate(s.bullets)], add)
+
+
+def withdrawn_issues(evidence: ResumeEvidence, items: list[tuple[str, str, list[str]]], add: Any) -> None:
+    """_check_withdrawn for any cited texts: (location, text, cited fact ids). Also used for cover letters."""
     withdrawn = [w for w in evidence.withdrawn if len(_words(w)) >= 4]
     if not withdrawn:
         return
-    items = [(f"summary[{i}]", s.text, s.facts) for i, s in enumerate(output.summary)] + [
-        (f"{part}[{i}].bullets[{j}]", b.text, b.facts) for part in ("experience", "projects")
-        for i, s in enumerate(getattr(output, part)) for j, b in enumerate(s.bullets)]
+
     def sig(t: str) -> set[str]:  # words and numbers: "50+" and "40+" differ
         return {w for w in v4.WORD.findall(t.lower()) if w not in v4.STOPWORDS and (len(w) > 2 or w.isdigit())}
 

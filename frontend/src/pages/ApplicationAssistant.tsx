@@ -13,8 +13,9 @@ import type { Conversation, ConversationMessage, GroupBody, LearnedItem, ResumeP
 
 const POLL_MS = 4000;
 
-export function ApplicationAssistant({ applicationId, onPreparation }: {
+export function ApplicationAssistant({ applicationId, onPreparation, onMessages }: {
   applicationId: string; onPreparation?: (p: ResumePreparation) => void;
+  onMessages?: (count: number) => void; // the conversation changed (a reply may have recorded a cover letter change)
 }) {
   const data = useData();
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
@@ -37,6 +38,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
     setProjects(c.projects ?? []);
     setJobs(c.jobs ?? []);
     onPreparation?.(c.preparation);
+    onMessages?.(c.messages.length);
   };
   useEffect(() => { if (loaded.data) show(loaded.data); }, [loaded.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = preparation?.status === "queued" || preparation?.status === "preparing";

@@ -1,9 +1,11 @@
-// The résumé workspace: one place to prepare, discuss, edit and download an application's résumé. The action bar holds
-// what's needed to apply (employer link, Mark as applied); three tabs hold the résumé (the conversation, collapsible,
-// above the preview and its downloads), the manual editor and the revision history. Every tab stays mounted (hidden when not selected), so a
+// The résumé workspace: one place to prepare, discuss, edit and download an application's résumé and cover letter. The
+// action bar holds what's needed to apply (employer link, Mark as applied); tabs hold the résumé (the conversation,
+// collapsible, above the preview and its downloads), the manual editor, the revision history and the cover letter (the
+// same conversation moves there). Every tab stays mounted (hidden when not selected), so a
 // conversation, its polling and unsaved edits survive switching tabs; nothing here calls a model by itself: résumé
 // work starts only from an explicit Prepare / Generate / Retry click (or a chat message the applicant sends).
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { PdfPages } from "../components/PdfPages";
 import { Link, useSearchParams } from "react-router";
 import { useData } from "../api/context";
@@ -12,16 +14,20 @@ import { formatDateTime } from "../dates";
 import { useAsync } from "../hooks/useAsync";
 import type { DocumentDraftSummary, DraftVerification, GenerationStatus, PreparationTask, ResumeReviewSummary, RenderFormat, ResumePreparation, VerifiedChange } from "../types";
 import { ApplicationAssistant } from "./ApplicationAssistant";
+import { CoverLetterTab } from "./CoverLetterTab";
 import { DeleteDraft } from "./DeleteDraft";
 import { MarkApplied } from "./MarkApplied";
 import { ResumeDraftSection } from "./ResumeDraftSection";
-import { isWorking, progressText, startPreparation, stateLabel } from "./resumePreparation";
+import { isWorking, progressText, revisionHistory, startPreparation, stateLabel, type Revision } from "./resumePreparation";
+
+export { revisionHistory, type Revision } from "./resumePreparation";
 import { modelLabel, taskModel } from "./aiModel";
 
 const TABS = [
   { id: "resume", label: "Résumé" },
   { id: "edit", label: "Edit résumé" },
   { id: "history", label: "Revision history" },
+  { id: "cover-letter", label: "Cover letter" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 
@@ -38,7 +44,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
   const chatRef = useRef<HTMLDetailsElement>(null);
   const openChat = () => {
     setChatOpen(true);
-    if (tab !== "resume") setTab("resume");
+    if (tab !== "resume" && tab !== "cover-letter") setTab("resume");
     setTimeout(() => chatRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }), 0);
   };
   const setTab = (t: Tab) => {
@@ -47,6 +53,12 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
     setParams(next, { replace: true });
   };
   const [prep, setPrep] = useState<ResumePreparation | null>(null);
+  const [messages, setMessages] = useState(0); // the conversation's length: the cover letter reloads when it changes
+  // One conversation for both tabs: rendered once into `chatHost`, which moves into the visible tab's slot.
+  const [chatHost] = useState(() => document.createElement("div"));
+  const chatSlot = (k: "resume" | "cover-letter") => (el: HTMLDivElement | null) => { // called when a slot mounts
+    if (el && k === (tab === "cover-letter" ? "cover-letter" : "resume") && chatHost.parentElement !== el) el.appendChild(chatHost);
+  };
   const [saved, setSaved] = useState(0); // a saved manual edit: the preview, page count and history follow it
   const [dirty, setDirty] = useState(false); // unsaved edits in the editor: downloads use the saved text, so wait
   const revisions = useAsync(() => data.listDocumentDrafts(applicationId), [data, applicationId, prep?.draft_id, prep?.status, saved]);
@@ -129,13 +141,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
         <ResumePane applicationId={applicationId} preparing={preparing} prep={prep} draftId={draftId} current={current}
           busy={busy} savedKey={saved} onStart={start} onPages={setPages} onTab={setTab} onChat={openChat}
           onRemoveRequest={(id) => void run(`remove-${id}`, async () => setPrep(await data.removeResumeRequest(applicationId, id)))}
-          conversation={(
-            <details ref={chatRef} className="card conversation" open={chatOpen}
-              onToggle={(e) => setChatOpen((e.currentTarget as HTMLDetailsElement).open)}>
-              <summary>Career assistant</summary>
-              <ApplicationAssistant applicationId={applicationId} onPreparation={setPrep} />
-            </details>
-          )}
+          conversation={<div ref={chatSlot("resume")} />}
           downloads={canDownload && (<>
             {(["pdf", "docx"] as const).map((f) => (
               <button key={f} type="button" className="btn btn-small" disabled={busy !== null || dirty}
@@ -159,6 +165,17 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
       {panel("history", (
         <RevisionHistory history={history} draftId={draftId} prep={prep} preparing={preparing} busy={busy} onRestore={(d) => void restore(d)} />
       ))}
+      {panel("cover-letter", (
+        <CoverLetterTab applicationId={applicationId} preparing={preparing} active={tab === "cover-letter"}
+          refreshKey={messages} onChat={openChat}
+          conversation={<div ref={chatSlot("cover-letter")} />} />
+      ))}
+      {createPortal(
+        <details ref={chatRef} className="card conversation" open={chatOpen}
+          onToggle={(e) => setChatOpen((e.currentTarget as HTMLDetailsElement).open)}>
+          <summary>Career assistant</summary>
+          <ApplicationAssistant applicationId={applicationId} onPreparation={setPrep} onMessages={setMessages} />
+        </details>, chatHost)}
     </section>
   );
 }
@@ -347,28 +364,6 @@ function AiModels({ status }: { status: GenerationStatus }) {
       {" · "}<Link to="/settings/ai">AI settings</Link>
     </p>
   );
-}
-
-export interface Revision {
-  draft: DocumentDraftSummary;
-  number: number; // 1 = the oldest ready draft
-  label: string; // how it was made
-  what: string; // "generated" / "revised", for the current line
-  edited: boolean; // changed by hand after it was written
-  restored: boolean; // the current résumé, but not the newest revision: made current again with Restore
-}
-
-/** Ready drafts as numbered revisions, newest first (from stored timestamps and revision metadata only). */
-export function revisionHistory(drafts: DocumentDraftSummary[], currentId: string | null): Revision[] {
-  const ready = drafts.filter((d) => d.status === "ready").sort((a, b) => a.created_at.localeCompare(b.created_at));
-  const newest = ready[ready.length - 1]?.id;
-  return ready.map((d, i) => ({
-    draft: d, number: i + 1,
-    label: d.revision_of ? "Conversational revision" : i === 0 ? "Initial generation" : "Generated again",
-    what: d.revision_of ? "revised" : "generated",
-    edited: (d.version ?? 1) > 1,
-    restored: d.id === currentId && d.id !== newest,
-  })).reverse();
 }
 
 const CORRECTION: Record<ResumeReviewSummary["correction"], string> = {

@@ -1099,7 +1099,7 @@ class ApplicationDocumentSelection(Base):
     )
 
 
-DRAFT_KINDS = ("resume",)  # cover letters later
+DRAFT_KINDS = ("resume", "cover_letter")
 DRAFT_STATUSES = ("generating", "ready", "failed", "discarded")
 
 
@@ -1108,7 +1108,9 @@ class DocumentDraft(Base):
     written once and never changed; `content` is the user's editable copy; `report` the checks of `content`.
     `evidence` is exactly what the draft was generated and is checked against (no contact details). Model, tokens and
     cost live on the agent_runs row (`run_id`). Identity, evidence and `generated` are immutable (trigger); nothing
-    returns to generating, failed can only become discarded, discarded is final. One generating draft per application."""
+    returns to generating, failed can only become discarded, discarded is final. One generating draft per application
+    and kind. Every résumé query filters kind = 'resume' (a cover letter is never a résumé revision or the current
+    résumé); cover letters are `services/cover_letters`."""
 
     __tablename__ = "document_drafts"
 
@@ -1139,7 +1141,7 @@ class DocumentDraft(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
-        CheckConstraint("kind IN ('resume')", name="ck_document_drafts_kind"),  # DRAFT_KINDS
+        CheckConstraint("kind IN ('resume', 'cover_letter')", name="ck_document_drafts_kind"),  # DRAFT_KINDS
         CheckConstraint(f"status IN {DRAFT_STATUSES}", name="ck_document_drafts_status"),
         CheckConstraint("version >= 1", name="ck_document_drafts_version"),
         CheckConstraint("status <> 'generating' OR generated IS NULL", name="ck_document_drafts_generating"),
@@ -1148,7 +1150,7 @@ class DocumentDraft(Base):
         CheckConstraint("status <> 'failed' OR error_type IS NOT NULL", name="ck_document_drafts_failed"),
         UniqueConstraint("idempotency_key", name="uq_document_drafts_idempotency_key"),
         Index("ix_document_drafts_application", "application_id"),
-        Index("uq_document_drafts_one_generating", "application_id", unique=True,
+        Index("uq_document_drafts_one_generating", "application_id", "kind", unique=True,
               postgresql_where=text("status = 'generating'")),
     )
 
@@ -1157,7 +1159,8 @@ class DocumentDraftApproval(Base):
     """An explicit approval of one exact draft revision (Stage 2D.4B): a frozen, self-contained copy of what was
     approved, so a later rendering never depends on the editable draft, My Profile, the application's (still editable)
     applicant information or a model call. `content` is the approved draft content, `evidence` the facts it was checked
-    against, `resume` the content placed under those records' employers/titles/dates/schools, `contact` the résumé
+    against, `resume` the content placed under those records' employers/titles/dates/schools (for a cover letter draft:
+    the letter as rendered, `cover_letter.assemble`: date, company, position, paragraphs), `contact` the résumé
     header fields from the application's applicant information at approval, `report` the checks re-run at approval.
     Insert-only: any UPDATE is refused (trigger). One approval per draft revision (unique), so a repeated request returns
     the same approval. Rows go only with their application/draft (CASCADE), i.e. when a Preparing draft is deleted."""
@@ -1272,6 +1275,21 @@ class ConversationMessage(Base):
                         name="ck_conversation_messages_assistant"),
         Index("ix_conversation_messages_conversation", "conversation_id", "created_at"),
     )
+
+
+class CoverLetter(Base):
+    """An application's cover letter work (no row = none yet). `draft_id` = the current cover letter (a ready
+    document_drafts row of kind cover_letter; Restore points it at an earlier revision). `requests` = cover letter
+    changes from the conversation, oldest first, waiting for the applicant's Update cover letter: removed only when a
+    letter including them is written. Writing happens only on the applicant's explicit action (never with a résumé)."""
+
+    __tablename__ = "cover_letters"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
+    requests: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready_to_generate", "ready", "failed")

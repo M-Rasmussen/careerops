@@ -365,6 +365,16 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return [];
     },
     async getDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async getCoverLetter(id) {
+      getApp(id);
+      return { current: null, restored: false, generating: null, failed: null, history: [], requests: [], preparing: true };
+    },
+    async writeCoverLetter() { throw new ApiError(422, "The demo doesn't write cover letters: no AI provider is contacted."); },
+    async editCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
+    async restoreCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
+    async removeCoverLetterRequest() { throw new ApiError(404, "Cover letter or application not found"); },
+    async previewCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
+    async downloadCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
     async createDocumentDraft() { throw new ApiError(422, "The demo doesn't generate resumes."); },
     async updateDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async estimateDraftPages() { throw new ApiError(404, "Draft or application not found"); },

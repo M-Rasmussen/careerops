@@ -187,6 +187,27 @@ export const liveAdapter: DataAdapter = {
     json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/requests/${encodeURIComponent(requestId)}`,
       { method: "DELETE" }),
   listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
+  getCoverLetter: (id) => json(`/api/applications/${encodeURIComponent(id)}/cover-letter`),
+  writeCoverLetter: (id, task, idempotencyKey) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter`, send("POST", { task, idempotency_key: idempotencyKey })),
+  editCoverLetter: (id, draftId, version, text) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter/drafts/${encodeURIComponent(draftId)}`,
+      send("PATCH", { version, text })),
+  restoreCoverLetter: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter/restore`, send("POST", { draft_id: draftId })),
+  removeCoverLetterRequest: (id, requestId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter/requests/${encodeURIComponent(requestId)}`,
+      { method: "DELETE" }),
+  previewCoverLetter: async (id, draftId, date) => {
+    const res = await request(`/api/applications/${encodeURIComponent(id)}/cover-letter/drafts/${encodeURIComponent(draftId)}/preview?date=${encodeURIComponent(date)}`);
+    return { blob: await res.blob(), pages: Number(res.headers.get("X-Pages") ?? 0) };
+  },
+  downloadCoverLetter: async (id, draftId, version, date) => {
+    const made = await json<RenderedDocument>(
+      `/api/applications/${encodeURIComponent(id)}/cover-letter/drafts/${encodeURIComponent(draftId)}/download`,
+      send("POST", { version, date }));
+    return download(`/api/documents/versions/${encodeURIComponent(made.version_id)}/content`, "cover-letter.pdf");
+  },
   getDocumentDraft: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),
   createDocumentDraft: (id, model, idempotencyKey) =>

@@ -16,7 +16,8 @@ from app.api.document_drafts import get_generation_provider, get_price_catalog
 from app.config import GenerationSettings, get_generation_settings
 from app.db import get_db, get_session_factory
 from app.api.resume_preparation import PreparationRead
-from app.services import ai_usage, conversation_memory, resume_preparation
+from app.services import ai_usage, conversation_memory, cover_letters, resume_preparation
+from app.services.document_drafts import DraftConflictError, DraftNotFoundError
 from app.services import conversations as service
 from app.services.worker import RESUME_WAKE
 from app.models import (
@@ -234,6 +235,12 @@ def _queue(session: Session, settings: GenerationSettings, application_id: uuid.
         shown = resume_preparation.heading_status(session, application_id, list(replied.headings))
         status = f"{status}\n\n" + (shown or f"{resume_preparation.UNSUPPORTED}. " + (
             "That part isn't in the request." if replied.resume_change else "This wasn't added to Pending changes."))
+    if replied.cover_letter_change:  # recorded only: the cover letter is written from its own tab
+        try:
+            cover_letters.record_request(session, application_id, replied.cover_letter_change)
+            status = f"{status}\n\n{cover_letters.chat_status(session, application_id)}"
+        except (DraftConflictError, DraftNotFoundError) as exc:
+            status = f"{status}\n\nThis cover letter request wasn't recorded: {exc or 'application not found'}"
     service.add_status(session, replied.reply_id, status.strip())
 
 

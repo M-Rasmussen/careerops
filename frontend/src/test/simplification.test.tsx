@@ -64,11 +64,11 @@ describe("résumé workspace", () => {
     return app.id;
   }
 
-  it("has three tabs with arrow-key navigation, the conversation in the Résumé tab, and switching tabs never starts AI work", async () => {
+  it("has four tabs with arrow-key navigation, the conversation in the Résumé tab, and switching tabs never starts AI work", async () => {
     const adapter = spiedAdapter();
     await openWorkspace(adapter);
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs).toEqual(["Résumé", "Edit résumé", "Revision history"]);
+    expect(tabs).toEqual(["Résumé", "Edit résumé", "Revision history", "Cover letter"]);
     const first = screen.getByRole("tab", { name: "Résumé" });
     expect(first).toHaveAttribute("aria-selected", "true");
     expect(within(screen.getByRole("tabpanel", { name: "Résumé" })).getByRole("region", { name: "Career assistant" })).toBeVisible();
@@ -82,7 +82,10 @@ describe("résumé workspace", () => {
     expect(window.location.search).toBe("?tab=edit");
     await userEvent.click(screen.getByRole("tab", { name: /Revision history/ }));
     expect(screen.getByRole("tabpanel", { name: /Revision history/ })).toBeVisible();
-    for (const call of [adapter.createDocumentDraft, adapter.startResumePreparation, adapter.sendConversationMessage]) {
+    await userEvent.click(screen.getByRole("tab", { name: "Cover letter" }));
+    expect(screen.getByRole("tabpanel", { name: "Cover letter" })).toBeVisible();
+    for (const call of [adapter.createDocumentDraft, adapter.startResumePreparation, adapter.sendConversationMessage,
+      adapter.writeCoverLetter]) {
       expect(call).not.toHaveBeenCalled();
     }
   });

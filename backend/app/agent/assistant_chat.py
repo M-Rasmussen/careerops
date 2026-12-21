@@ -21,9 +21,11 @@ from app.schemas import ApplicantProfileRead
 # employment headings are "heading" items, conditional requests are optional; v7 (Phase 3): no consultation (a
 # résumé is always written from what is known; at most two optional questions, never a condition), `withdraw` for
 # statements that are no longer true, withdrawn_statements in the context, and the template's structured headings.
-PROMPT_VERSION = "assistant-chat-v7"
+# v8: the cover letter (its text, status and pending changes in the context; `cover_letter_change`, kept apart from
+# resume_change: `route`).
+PROMPT_VERSION = "assistant-chat-v8"
 VERSIONS = ("assistant-chat-v1", "assistant-chat-v2", "assistant-chat-v3", "assistant-chat-v4", "assistant-chat-v5",
-            "assistant-chat-v6", PROMPT_VERSION)
+            "assistant-chat-v6", "assistant-chat-v7", PROMPT_VERSION)
 MAX_JOB_CHARS = 30_000
 MAX_HISTORY_CHARS = 60_000  # the most recent turns that fit; older ones are left out (the model is told)
 
@@ -47,8 +49,11 @@ What you know comes from the context below:
   ready_to_generate = no resume yet, it is written when the applicant chooses Generate resume; queued / preparing =
   being written or revised now; ready = a resume exists; failed = the last attempt failed (the existing resume, if any,
   is unchanged).
-- pending_changes: change requests already recorded for the next revision (oldest first). They are applied together
-  only when the applicant chooses Generate updated resume or tells you to apply them now.
+- pending_changes: resume change requests already recorded for the next revision (oldest first). They are applied
+  together only when the applicant chooses Generate updated resume or tells you to apply them now.
+- current_cover_letter: the cover letter for this job, paragraph by paragraph (null when none is written yet). It is a
+  separate document in the workspace's Cover letter tab; cover_letter says whether it is none / being_written / ready.
+  pending_cover_letter_changes: cover letter change requests waiting for the applicant's Update cover letter.
 
 How to help:
 - Discuss the role and how the applicant's experience maps to it, specifically. Recommend concrete improvements.
@@ -61,6 +66,10 @@ How to help:
 - You can't change the resume, the PDF or My Profile yourself. Never say that something was changed, updated, added,
   removed or applied, or that the resume now shows something: say what you suggest or what will happen. The app adds
   the actual status of a request (recorded, being written, not supported) to your reply, so don't describe it.
+- The cover letter is written and updated only when the applicant chooses Generate cover letter or Update cover letter
+  in the Cover letter tab; you can't write or change it, and the resume is never changed by a cover letter request
+  (nor the letter by a resume request). Discuss it and suggest wording when that helps, but never write out a complete
+  cover letter in your reply.
 - Each job's heading (employer, title, dates, location, employment type) comes from My Profile. The template may show
   a recorded contract, part-time, freelance, temporary or internship type ("(Contract)") and shows a promotion as
   "Analyst to Senior Analyst"; neither you nor the writer can change a heading's facts. Say so plainly when asked,
@@ -106,7 +115,7 @@ You answer with JSON:
 - Never say you saved, noted or remembered anything: the app saves what passes its checks and shows it to the
   applicant under their message. You may say the details will be shown for them to check.
 - resume_change: when the applicant's LATEST message asks for a change to the resume (focus the summary, reword a
-  bullet, add, remove or replace something, shorten, rewrite, polish), else null. The resume writer receives their exact
+  bullet, add, remove or replace something, shorten, rewrite, polish), else null. Never for the cover letter. The resume writer receives their exact
   words; you add:
   - instruction: the request as one clear sentence naming exactly which part.
   - checklist: each concrete change as {action, where, old, new, optional}: action "add", "remove", "replace", "edit"
@@ -124,9 +133,15 @@ You answer with JSON:
 - Lasting preferences: when the applicant states a preference for all their resumes ("always keep it to one page",
   "never use the word leverage"), follow it here and mention once that they can keep it for every application under
   My Profile -> Resume preferences (standing_preferences in the context shows what is kept).
+- cover_letter_change: when the applicant's LATEST message asks for something in the cover letter (what to emphasize,
+  tone, length, a project or accomplishment to mention or leave out, a new letter), else null: {instruction: the
+  request as one clear sentence}. It is added to pending_cover_letter_changes and applied when the applicant chooses
+  Update cover letter (or Generate cover letter when there is none yet). Never claim it's done. A request about the
+  cover letter is never a resume_change, and one about the resume never a cover_letter_change; when the applicant
+  asks for both documents, fill both; when it's unclear which document they mean, ask which one and fill neither.
 - write_resume_now: true only when the applicant explicitly asks for the resume to be written or updated now
   ("generate it", "go ahead and write it", "apply the changes"), else false. Answering a question, sharing
-  experience or describing a change is not such a request."""
+  experience or describing a change is not such a request, and it is never about the cover letter."""
 
 
 class Fact(BaseModel):
@@ -176,6 +191,12 @@ class ResumeChange(BaseModel):
     checklist: Annotated[list[ChecklistItem], Field(max_length=12)]
 
 
+class CoverLetterChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: Annotated[str, StringConstraints(min_length=1, max_length=2_000)]
+
+
 class ChatOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -184,7 +205,24 @@ class ChatOutput(BaseModel):
     withdraw: Annotated[list[Withdrawal], Field(max_length=10)]
     projects: Annotated[list[ProjectInfo], Field(max_length=5)]
     resume_change: ResumeChange | None
+    cover_letter_change: CoverLetterChange | None
     write_resume_now: bool
+
+
+_NAMES_LETTER = re.compile(r"\b(?:cover[\s-]*)?letters?\b", re.IGNORECASE)
+_NAMES_RESUME = re.compile(r"\b(?:r[ée]sum[ée]s?|resumes?|cvs?)\b", re.IGNORECASE)
+
+
+def route(message: str, output: ChatOutput) -> ChatOutput:
+    """Which document a request may change, from the applicant's own words (deterministic): a message that names the
+    cover letter but not the résumé never changes or writes the résumé, and one that names only the résumé never
+    changes the cover letter. A message naming neither (or both) keeps what the model decided."""
+    letter, resume = bool(_NAMES_LETTER.search(message)), bool(_NAMES_RESUME.search(message))
+    if letter and not resume:
+        return output.model_copy(update={"resume_change": None, "write_resume_now": False})
+    if resume and not letter:
+        return output.model_copy(update={"cover_letter_change": None})
+    return output
 
 
 def _required(node: Any) -> Any:
@@ -207,12 +245,12 @@ def response_format() -> dict[str, Any]:
 
 # --- What the reply may say (deterministic; the model's wording is never trusted about what happened) ---
 
-_RESUME = r"(r[ée]sum[ée]s?|cv|pdf|download|document|bullets?|summary|heading|title|skills?|section|changes?)"
+_RESUME = r"(r[ée]sum[ée]s?|cv|pdf|download|document|bullets?|summary|heading|title|skills?|section|changes?|letters?)"
 _CLAIM = re.compile(
     r"\b(i'?ve|i have|i)\s+(?:now\s+|also\s+|just\s+|already\s+)?(updated|changed|revised|rewritten|rewrote|edited|"
     r"modified|added|removed|replaced|applied|made|incorporated|adjusted|reworded|tightened|moved|deleted|fixed)\b"
     rf"|\b{_RESUME}\s+(?:has|have)\s+(?:now\s+)?been\s+(updated|changed|revised|applied|added|removed|fixed)\b"
-    r"|\b(r[ée]sum[ée]|cv|pdf)\s+now\s+(shows|reads|includes|identifies|lists|has|says)\b"
+    r"|\b(r[ée]sum[ée]|cv|pdf|letter)\s+now\s+(shows|reads|includes|identifies|lists|has|says|mentions)\b"
     r"|\bupdated\s+(r[ée]sum[ée]|pdf)\s+(?:now\s+)?(shows|reads|includes|identifies|lists|is ready)\b", re.IGNORECASE)
 _FUTURE = re.compile(r"\b(pending|recorded|will|would|could|can|once|when you|if you|suggest|next revision)\b",
                      re.IGNORECASE)
@@ -315,7 +353,8 @@ def build_messages(*, company: str, title: str, description: str | None, baselin
                    statements: list[dict[str, Any]], history: list[tuple[str, str]],
                    current_resume: dict[str, Any] | None = None, preparation: str = "not_started",
                    preferences: str = "", pending: list[str] | None = None,
-                   withdrawn: tuple[str, ...] = ()) -> list[dict[str, str]]:
+                   withdrawn: tuple[str, ...] = (), cover_letter: list[str] | None = None,
+                   cover_letter_status: str = "none", cover_letter_pending: list[str] | None = None) -> list[dict[str, str]]:
     """System = instructions + the current context; then the conversation (role, content), oldest first, trimmed to the
     most recent turns within MAX_HISTORY_CHARS (always ending with the applicant's latest message)."""
     context = {
@@ -327,6 +366,9 @@ def build_messages(*, company: str, title: str, description: str | None, baselin
         "resume_preparation": preparation,
         "pending_changes": pending or [],
         "standing_preferences": preferences or None,
+        "current_cover_letter": cover_letter,
+        "cover_letter": cover_letter_status,
+        "pending_cover_letter_changes": cover_letter_pending or [],
     }
     kept: list[tuple[str, str]] = []
     size = 0

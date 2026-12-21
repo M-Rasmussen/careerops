@@ -11,7 +11,7 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.agent.chatgpt_auth import CALLBACK_PATH
-from app.api import ai_generation, applicant_info, chatgpt, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
+from app.api import ai_generation, applicant_info, chatgpt, applicant_profile, application_documents, applications, companies, conversations, cover_letters, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
 from app.services.worker import MatchWorker, ResumeWorker, SyncWorker
@@ -124,6 +124,7 @@ app.include_router(applicant_profile.router)
 app.include_router(applicant_info.router)
 app.include_router(application_documents.router)
 app.include_router(document_drafts.router)
+app.include_router(cover_letters.router)
 app.include_router(conversations.router)
 app.include_router(conversations.pending_router)
 app.include_router(resume_preparation.router)

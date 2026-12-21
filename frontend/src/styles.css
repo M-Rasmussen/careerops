@@ -477,6 +477,9 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .preview-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; margin-bottom: 0.5rem; }
 .preview-head p { margin: 0; }
 .preview-tools { margin-left: auto; display: flex; gap: 0.35rem; }
+.cover-letter-edit { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.5rem 0 1rem; }
+.cover-letter-edit textarea { width: 100%; font: inherit; line-height: 1.5; padding: 0.6rem 0.75rem; resize: vertical; }
+.cover-letter-edit .actions { display: flex; gap: 0.35rem; }
 .revisions li { align-items: flex-start; }
 .job-info > summary, .documents-disclosure > summary { cursor: pointer; }
 .job-info > summary h2 { display: inline; font-size: 1.05rem; }
