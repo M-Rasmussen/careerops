@@ -5,11 +5,11 @@ import { useAsync } from "../hooks/useAsync";
 import { ApplicationDocumentsSection } from "./ApplicationDocumentsSection";
 import { ErrorBox, Loading, StatusBadge, safeExternalUrl } from "../components/ui";
 import { formatTimestamp } from "../dates";
-import type { ApplicationPreparation } from "../types";
+import { PROVIDERS, type ApplicationPreparation } from "../types";
 import { WORKPLACE_LABELS, salaryText } from "./DiscoveryPage";
 import { ResumeWorkspace } from "./ResumeWorkspace";
 
-const ATS = ["greenhouse", "lever", "lever_eu", "ashby"];
+const ATS: readonly string[] = PROVIDERS; // employer ATS boards (not aggregators)
 
 /** Where "apply" should go: the ATS's own apply form, else the employer's posting, else any posting link we have. */
 export function employerLink(prep: ApplicationPreparation): { label: string; url: string; note?: string } | null {

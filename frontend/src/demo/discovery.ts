@@ -29,6 +29,7 @@ const nowIso = () => new Date().toISOString();
 const ATS: string[] = ["greenhouse", "lever", "lever_eu", "ashby"];
 const BOARD_URLS: Record<Provider, string> = {
   greenhouse: "https://job-boards.greenhouse.io/", lever: "https://jobs.lever.co/", lever_eu: "https://jobs.eu.lever.co/", ashby: "https://jobs.ashbyhq.com/",
+  smartrecruiters: "https://careers.smartrecruiters.com/", workable: "https://apply.workable.com/",
 };
 // Same exact-host rule as the backend: anything else is "not a supported ATS link".
 const ATS_HOSTS: Record<string, Provider> = {
@@ -93,7 +94,7 @@ function toLead(p: Posting, companyId: string | null, sourceId: string | null, a
     filter_result: p.filter_result as DiscoveredJob["filter_result"], filter_reasons: p.filter_reasons,
     review_status: p.review_status as DiscoveredJob["review_status"], saved_job_id: null, unsaved_at: null, duplicate_of_id: null,
     technologies: p.technologies, experience_required: p.experience_required, posting_link: null, experience_match: { status: "not_evaluated", match_id: null, overall_match: null, evaluated_at: null, recommendation: null },
-    review_history: [], requirements: null,
+    review_history: [], requirements: null, location_fit: p.location_fit as DiscoveredJob["location_fit"],
   };
 }
 
@@ -276,7 +277,7 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
       const provider = ATS_HOSTS[parsed.hostname];
       const token = parsed.pathname.split("/").filter(Boolean)[0];
       if (!provider || !["http:", "https:"].includes(parsed.protocol) || parsed.username || !token || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(token)) {
-        throw new Error("Not a supported ATS link. Paste a Greenhouse, Lever, or Ashby job or board URL. Company career sites aren't crawled.");
+        throw new Error("Not a supported ATS link. Paste a Greenhouse, Lever, Ashby, SmartRecruiters or Workable job or board URL. Company career sites aren't crawled.");
       }
       if (get().sources.some((b) => b.provider === provider && b.board_token.toLowerCase() === token.toLowerCase() && b.company_id !== id)) {
         throw new Error("That board is already linked to another company");
@@ -297,7 +298,7 @@ export function discoveryMethods(get: () => Context, set: (patch: Partial<Contex
         ...c, discovery_checked_at: nowIso(), updated_at: nowIso(),
         discovery_status: verified ? "verified" : c.domain ? "not_found" : "needs_review",
         discovery_error: verified ? null : c.domain
-          ? "Simulated: no Greenhouse, Lever, or Ashby link found. Paste the board URL to add it."
+          ? "Simulated: no Greenhouse, Lever, Ashby, SmartRecruiters or Workable link found. Paste the board URL to add it."
           : "No verified official website. Add the company's domain or careers URL; websites are never guessed from the name.",
         discovery_evidence: [...c.discovery_evidence, { step: "website", detail: "Simulated in the demo; no website was contacted", url: null, at: nowIso() }],
       };

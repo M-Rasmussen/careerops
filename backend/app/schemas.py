@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, computed_field, create_model, model_validator
 
 from app.models import ApplicationStatus
-from app.services.discovery_filters import GEOGRAPHIES, ROLE_FAMILY_KEYS, SENIORITY_LEVELS
+from app.services.discovery_filters import DEFAULT_GEOGRAPHIES, GEOGRAPHIES, ROLE_FAMILY_KEYS, SENIORITY_LEVELS
 from app.services.job_sources import BOARD_TOKEN_PATTERN, PROVIDERS, board_page_url
 
 RequiredStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -308,9 +308,9 @@ class AIStatus(BaseModel):
 
 # --- Job discovery (Phase 4B) ---
 
-Provider = Literal["greenhouse", "lever", "lever_eu", "ashby"]
-BoardProvider = Literal["greenhouse", "lever", "lever_eu", "ashby", "workday"]  # workday: recorded, not imported
-JobProvider = Literal["greenhouse", "lever", "lever_eu", "ashby", "himalayas", "jsearch"]
+Provider = Literal["greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable"]
+BoardProvider = Literal["greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable", "workday"]  # workday: recorded, not imported
+JobProvider = Literal["greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable", "himalayas", "jsearch"]
 BoardToken = Annotated[str, StringConstraints(strip_whitespace=True, pattern=BOARD_TOKEN_PATTERN)]
 Keyword = Annotated[RequiredStr, Field(max_length=100)]
 Keywords = Annotated[list[Keyword], Field(max_length=50)]
@@ -392,9 +392,9 @@ class DiscoveryFilters(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Defaults cover every role family and geography so discovery works before any setup.
+    # Defaults cover every role family and the local + remote geographies so discovery works before any setup.
     role_families: list[Literal[ROLE_FAMILY_KEYS]] = Field(default_factory=lambda: list(ROLE_FAMILY_KEYS))  # type: ignore[valid-type]
-    geographies: list[Literal[GEOGRAPHIES]] = Field(default_factory=lambda: list(GEOGRAPHIES))  # type: ignore[valid-type]
+    geographies: list[Literal[GEOGRAPHIES]] = Field(default_factory=lambda: list(DEFAULT_GEOGRAPHIES))  # type: ignore[valid-type]
     title_keywords: Keywords = Field(default_factory=list, description="Extra title words that count as a match")
     excluded_keywords: Keywords = Field(default_factory=list, description="Reject if the title contains any")
     locations: Keywords = Field(default_factory=list, description="Location must contain one (remote jobs exempt if remote is accepted)")
@@ -471,6 +471,7 @@ class DiscoveredJobRead(BaseModel):
     filter_reasons: list[str]
     department: str | None = None
     # Career-role eligibility (Stage 1), separate from preference fit; None = not classified yet.
+    location_fit: Literal["local", "remote", "relocation"] | None = None  # discovery_filters.location_fit, on read
     role_eligibility: Literal["eligible", "excluded", "unclear"] | None = None
     role_family: str | None = None
     role_reasons: list[str] = Field(default_factory=list)

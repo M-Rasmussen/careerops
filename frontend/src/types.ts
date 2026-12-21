@@ -192,21 +192,24 @@ export interface AIStatus {
 
 // --- Job discovery (Phase 4B) ---
 
-export const PROVIDERS = ["greenhouse", "lever", "lever_eu", "ashby"] as const;
+export const PROVIDERS = ["greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 export const JOB_PROVIDERS = [...PROVIDERS, "himalayas", "jsearch"] as const;
 export type JobProvider = (typeof JOB_PROVIDERS)[number];
 /** Boards can also be Workday: ownership is recorded, but jobs can't be imported yet. */
 export type BoardProvider = Provider | "workday";
 export const PROVIDER_LABELS: Record<JobProvider | "workday", string> = {
-  greenhouse: "Greenhouse", lever: "Lever", lever_eu: "Lever (EU)", ashby: "Ashby", himalayas: "Himalayas", jsearch: "JSearch", workday: "Workday",
+  greenhouse: "Greenhouse", lever: "Lever", lever_eu: "Lever (EU)", ashby: "Ashby", smartrecruiters: "SmartRecruiters",
+  workable: "Workable", himalayas: "Himalayas", jsearch: "JSearch", workday: "Workday",
 };
 export const ROLE_FAMILIES = {
   backend: "Backend", software: "Software engineering / SWE II", fullstack: "Full-stack", platform: "Platform",
   devops: "DevOps / infrastructure", support: "Production / application support", sdet: "SDET / QA automation",
 } as const;
 export type RoleFamily = keyof typeof ROLE_FAMILIES;
-export const GEOGRAPHIES = { nj: "New Jersey", nyc: "New York City area", remote_us: "US-eligible remote" } as const;
+export const GEOGRAPHIES = {
+  nj: "New Jersey", nyc: "New York City area", remote_us: "US-eligible remote", us_relocation: "Anywhere in the US (relocation)",
+} as const;
 export type Geography = keyof typeof GEOGRAPHIES;
 
 export type FilterResult = "match" | "unknown" | "rejected";
@@ -357,6 +360,9 @@ export interface DiscoveredJob {
   posting_link: PostingLink | null;
   experience_match: ExperienceMatch;
   /** Career-role eligibility (no AI): eligible / unclear / excluded; null = not classified yet. */
+  /** Local (NJ/NYC), remote, or another US place (relocation), from what the posting states. Never means the
+   *  employer offers relocation help. */
+  location_fit?: "local" | "remote" | "relocation" | null;
   role_eligibility?: "eligible" | "excluded" | "unclear" | null;
   role_family?: string | null;
   role_reasons?: string[];
@@ -1197,7 +1203,7 @@ export interface DataAdapter {
   getCompany(id: string): Promise<Company>;
   createCompany(payload: CompanyCreate): Promise<Company>;
   updateCompany(id: string, payload: CompanyUpdate): Promise<Company>;
-  /** Verifies a pasted Greenhouse/Lever/Ashby URL through the provider's API (one read-only request in live mode). */
+  /** Verifies a pasted Greenhouse/Lever/Ashby/SmartRecruiters/Workable URL through the provider's API (one read-only request in live mode). */
   verifyCompanyBoard(id: string, url: string): Promise<JobSource>;
   /** Re-runs career-source discovery for one company (bounded) and imports jobs from verified boards. */
   discoverCompany(id: string, deep?: boolean): Promise<Company>;

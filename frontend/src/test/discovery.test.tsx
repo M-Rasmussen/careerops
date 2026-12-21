@@ -235,6 +235,16 @@ describe("Discovery review actions and Saved Jobs", () => {
     expect(await screen.findByRole("heading", { name: "Backend Developer (Python)", level: 3 })).toBeInTheDocument();
   });
 
+  it("labels local, remote and relocation jobs, and offers relocation as a geography", async () => {
+    renderAt("/discovery?filter_result=all", spiedAdapter());
+    await screen.findByRole("heading", { name: "Data Engineer II", level: 3 });
+    expect(within(card("Data Engineer II")).getByText("Relocation")).toBeInTheDocument();
+    expect(within(card("Backend Developer (Python)")).getByText("Local (NJ/NYC)")).toBeInTheDocument();
+    expect(within(card("Full Stack Engineer")).getByText("Remote", { selector: ".badge" })).toBeInTheDocument();
+    const form = screen.getByRole("form", { name: "Search preferences" });
+    expect(within(form).getByRole("checkbox", { name: "Anywhere in the US (relocation)" })).not.toBeChecked();
+  });
+
   it("saves role families and geographies", async () => {
     const adapter = spiedAdapter();
     renderAt("/discovery", adapter);

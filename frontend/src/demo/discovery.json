@@ -181,7 +181,8 @@
       ],
       "experience_required": [
         "5+ years building platform or infrastructure tooling"
-      ]
+      ],
+      "location_fit": "remote"
     },
     {
       "company": "kestrel",
@@ -219,7 +220,8 @@
       "experience_required": [
         "3+ years of Python backend development"
       ],
-      "application_url": "https://example.com/discovery/kestrel/backend-python/apply"
+      "application_url": "https://example.com/discovery/kestrel/backend-python/apply",
+      "location_fit": "local"
     },
     {
       "company": "kestrel",
@@ -249,7 +251,8 @@
       "technologies": [
         "SQL"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     },
     {
       "company": "lumen",
@@ -283,7 +286,8 @@
       ],
       "experience_required": [
         "2+ years of SQL experience"
-      ]
+      ],
+      "location_fit": "relocation"
     },
     {
       "company": "kestrel",
@@ -318,7 +322,8 @@
       ],
       "experience_required": [
         "2+ years of test automation with Python"
-      ]
+      ],
+      "location_fit": "local"
     },
     {
       "company": "lumen",
@@ -350,7 +355,8 @@
         "Prometheus",
         "Linux"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     },
     {
       "company": "quill",
@@ -385,7 +391,8 @@
         "Node.js",
         "PostgreSQL"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     },
     {
       "company": "saltmarsh",
@@ -414,7 +421,8 @@
         "Linux",
         "SQL"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     },
     {
       "company": "lumen",
@@ -447,7 +455,8 @@
         "Terraform",
         "AWS"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     },
     {
       "company": "lumen",
@@ -478,7 +487,8 @@
         "FastAPI",
         "PostgreSQL"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     },
     {
       "company": "kestrel",
@@ -515,7 +525,8 @@
       ],
       "experience_required": [
         "3+ years of Java"
-      ]
+      ],
+      "location_fit": "local"
     },
     {
       "company": "fernwood",
@@ -549,7 +560,8 @@
         "Terraform",
         "AWS"
       ],
-      "experience_required": []
+      "experience_required": [],
+      "location_fit": "remote"
     }
   ],
   "discovered_on_run": {

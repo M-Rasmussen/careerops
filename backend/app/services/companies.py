@@ -69,14 +69,18 @@ MANUAL_OWNERSHIP = ("Confirmed by the user", "Confirmed manually by the user", "
 
 def seed_companies(session: Session) -> dict[str, int]:
     """Idempotent: inserts curated employers whose domain isn't registered yet. Existing curated or manual rows
-    are never changed, so user edits survive re-imports. A row that discovery created for the same domain is
+    are never changed, so user edits survive re-imports; an entry whose curated or manual company now has another
+    domain (an approved domain change) is not inserted again. A row that discovery created for the same domain is
     marked as a curated suggestion (its notes are kept if set)."""
+    kept = set(session.scalars(select(func.lower(Company.name)).where(Company.origin.in_(("curated_seed", "manual")))))
     rows = [
         {"id": uuid.uuid4(), "name": name, "domain": domain, "origin": "curated_seed", "watchlist": False,
          "verification_status": "verified", "website": f"https://{domain}",
          "notes": "Curated suggestion. Not evidence of current hiring or ATS verification."}
-        for name, domain in SEED
+        for name, domain in SEED if name.lower() not in kept
     ]
+    if not rows:
+        return {"seed_entries": len(SEED), "inserted": 0, "promoted": 0, "already_present": len(SEED)}
     stmt = pg_insert(Company).values(rows)
     result = session.execute(
         stmt.on_conflict_do_update(
@@ -87,8 +91,8 @@ def seed_companies(session: Session) -> dict[str, int]:
     ).all()
     session.commit()
     inserted = sum(1 for (new,) in result if new)
-    return {"seed_entries": len(rows), "inserted": inserted, "promoted": len(result) - inserted,
-            "already_present": len(rows) - len(result)}
+    return {"seed_entries": len(SEED), "inserted": inserted, "promoted": len(result) - inserted,
+            "already_present": len(SEED) - len(result)}
 
 
 # --- Registry CRUD ------------------------------------------------------------------------------
@@ -385,7 +389,7 @@ def verify_url(session: Session, client: HttpClient, company_id: uuid.UUID, url:
     ref = parse_ats_url(url)
     if ref is None:
         raise VerificationError(
-            "Not a supported ATS link. Paste a Greenhouse, Lever, or Ashby job or board URL "
+            "Not a supported ATS link. Paste a Greenhouse, Lever, Ashby, SmartRecruiters or Workable job or board URL "
             "(e.g. https://jobs.lever.co/acme). Company career sites aren't crawled."
         )
     existing = known_board(session, ref)

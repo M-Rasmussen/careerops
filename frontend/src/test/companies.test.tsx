@@ -74,7 +74,7 @@ describe("Company directory", () => {
     await userEvent.click(within(companyRow("Brightpath Logistics")).getByRole("button", { name: /^Details/ }));
     const details = screen.getByRole("region", { name: "Details for Brightpath Logistics" });
     expect(within(details).getByText("No verified board yet.")).toBeInTheDocument();
-    const url = within(details).getByLabelText("Greenhouse, Lever, or Ashby URL");
+    const url = within(details).getByLabelText("Greenhouse, Lever, Ashby, SmartRecruiters or Workable URL");
     await userEvent.type(url, "https://brightpath.example/careers");
     await userEvent.click(within(details).getByRole("button", { name: "Verify board" }));
     expect(await within(details).findByRole("alert")).toHaveTextContent("Not a supported ATS link");

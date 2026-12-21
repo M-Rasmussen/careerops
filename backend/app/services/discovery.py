@@ -45,7 +45,7 @@ from app.schemas import (
 from app.services import matching, role_eligibility
 from app.services.aggregators import BudgetExceeded, fetch_himalayas, fetch_jsearch, jsearch_queries, query_key
 from app.services.companies import ConflictError, NotFoundError, Resolver, known_board, needs_verification, record_verification, touch_companies
-from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate
+from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate, location_fit
 from app.services.job_insights import (
     experience_requirements,
     non_vacancy_reason,
@@ -466,7 +466,7 @@ def list_runs(session: Session, limit: int, offset: int) -> list[DiscoveryRunRea
 
 # --- Discovered jobs ----------------------------------------------------------------------------
 
-ATS_PROVIDERS = ("greenhouse", "lever", "lever_eu", "ashby")
+ATS_PROVIDERS = ("greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable")
 
 
 @dataclass(frozen=True)
@@ -698,6 +698,7 @@ def _enrich(session: Session, jobs: list[DiscoveredJob], read: type[DiscoveredJo
             "experience_requirements": experience_requirements(j.description),
             "posting_link": link,
             "experience_match": experience.get(j.id, ExperienceMatch(status="not_evaluated")),
+            "location_fit": location_fit(j),
         })
         if j.company_ref is not None:
             c = j.company_ref

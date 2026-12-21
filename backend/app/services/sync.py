@@ -43,8 +43,9 @@ from app.services.discovery import (
     mark_synced,
     persist_jobs,
 )
-from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS
-from app.services.job_sources import PROVIDERS, HttpClient, SourceError, fetch_jobs
+from app.services import role_eligibility
+from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, evaluate
+from app.services.job_sources import DETAIL_FIELDS, PROVIDERS, HttpClient, NormalizedJob, SourceError, fetch_jobs
 
 log = logging.getLogger(__name__)
 
@@ -153,8 +154,14 @@ def sync_board(factory: Callable[[], Session], client: HttpClient, source_id: uu
         name = company.name if company else board.company_name
         criteria = get_filters(session).model_dump()
         generation = active_generation(session)
+        known: dict[str, Any] = {}
+        if provider == "smartrecruiters":  # details stored earlier are reused (one request per posting otherwise)
+            d = DiscoveredJob
+            known = {r.source_posting_id: r for r in session.execute(
+                select(d.source_posting_id, d.posted_at, *(getattr(d, f) for f in DETAIL_FIELDS))
+                .where(d.source_id == source_id, d.provider == provider))}
     try:
-        jobs = fetch_jobs(client, provider, token, name)
+        jobs = fetch_jobs(client, provider, token, name, known=known, wanted=lambda job: _wanted(job, criteria))
         return _apply(factory, jobs, criteria, source_id, company_id, provider, name, generation, interval)
     except Exception as exc:  # any failure (provider or our own) backs off, so the scheduler never re-queues it in a loop
         error = str(exc) if isinstance(exc, SourceError) else f"Unexpected error ({type(exc).__name__})"
@@ -167,6 +174,12 @@ def sync_board(factory: Callable[[], Session], client: HttpClient, source_id: uu
                 board.next_sync_at = datetime.now(timezone.utc) + _backoff(board.sync_failures, interval, error)
                 session.commit()
         raise
+
+
+def _wanted(job: NormalizedJob, criteria: dict[str, Any]) -> bool:
+    """Postings whose details are read first: within the preferences (or unknown) and not an excluded occupation."""
+    return evaluate(job, criteria)[0] != "rejected" and \
+        role_eligibility.classify(job.title, job.department, None, criteria).eligibility != "excluded"
 
 
 def _apply(factory: Callable[[], Session], jobs: list[Any], criteria: dict[str, Any], source_id: uuid.UUID, company_id: uuid.UUID,

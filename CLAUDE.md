@@ -947,6 +947,53 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
 - Tests: `backend/tests/test_cover_letters.py`, the plan cover-letter tests in `test_chatgpt_workflows.py`,
   `frontend/src/test/coverLetter.test.tsx`.
 
+**Discovery expansion — SmartRecruiters and Workable boards, larger employer catalog** (branch
+`feature/discovery-expansion`, migration 0039):
+- **Providers** `smartrecruiters` and `workable` (job_sources, schemas, `discovery.ATS_PROVIDERS`, frontend `PROVIDERS`;
+  migration 0039 widens `ck_job_sources_provider` / `ck_discovered_jobs_provider`). Same rules as the other boards:
+  imported only after ownership is verified through the official site (or the user), synced by Run discovery / the
+  worker, closed after missing syncs, deduplicated, Save/Ignore unchanged.
+  - SmartRecruiters Posting API (anonymous, published postings): list `api.smartrecruiters.com/v1/companies/{id}/postings`
+    (offset paging, 100 per page, at most 50 pages); the description, links and pay come only from the per-posting
+    endpoint, so at most `SMARTRECRUITERS_MAX_DETAILS` (150) detail requests per sync, only for postings `sync._wanted`
+    selects (within preferences or unknown, not an excluded occupation; the rest stay listed in All jobs without a
+    description or link until a preference change makes them wanted); stored details are reused while
+    `releasedDate` is unchanged (`fetch_jobs(..., known=, wanted=)`); an inactive posting is dropped; a 404 skips one
+    posting, any other detail failure stops detail requests for that sync (the postings stay, without new details).
+    Verification needs a listed posting whose `company.identifier` matches (the API answers any identifier with an
+    empty list); identifiers are case-insensitive. Seniority from `experienceLevel` (mid_senior_level = unknown).
+  - Workable: the documented `www.workable.com/api/accounts/{sub}?details=true` redirects to
+    `apply.workable.com/api/v1/widget/accounts/{sub}?details=true`, requested directly (redirects are never followed);
+    one response with descriptions; no pay; posting date is a calendar date (midnight UTC); hidden locations skipped.
+  - URL detection: `jobs|careers.smartrecruiters.com/{Company}[/{id}-slug]`, `apply.workable.com/{account}[/j/{code}]`,
+    `{account}.workable.com/...`, and their API URLs in site scripts; no longer recorded as unsupported platforms.
+- **Catalog:** `seed/companies.py` gained 193 candidate employers (fintech, enterprise software, AI/developer tooling,
+  security/infrastructure, healthcare technology, established companies); names and official domains only, boards
+  found and verified by career discovery. Seed tests follow `len(SEED)`. `seed_companies` skips a seed entry whose
+  name matches an existing curated/manual company, so re-seeding never re-creates one whose domain the user changed.
+- **First live run (2026-12-21):** 231 employers looked up (193 new + 38 never checked): 95 boards verified (Ashby 48,
+  Greenhouse 41, Lever 4, SmartRecruiters 1, Workable 1), 73 not found, 31 needs review (robots.txt, 403, JS-only
+  pages, other domains), 23 unsupported (mostly Workday), 12 temporary failures. Functioning sources 16 → 111, unique
+  active jobs 3,287 → 9,951, default view 331 → 962. Big employers mostly use Workday / Oracle / Eightfold / Phenom.
+- Cleanup: the careers fetcher percent-encodes a link's path and query before the request (non-ASCII such as
+  "/careers/“jobs”" raised UnicodeEncodeError; existing escapes kept). DriveWealth moved to Ashby (verified through its
+  site); its 404 Greenhouse board is disabled and that board's unreviewed open postings were marked closed. The
+  re-seeded duplicate Notion row (notion.so, no dependents) was deleted; the notion.com record is kept.
+- **Relocation geography** `us_relocation` ("Anywhere in the US (relocation)", `discovery_filters.GEOGRAPHIES`; opt-in:
+  `DEFAULT_GEOGRAPHIES` stays NJ/NYC/US-remote): an on-site or hybrid job at another US place passes ("US location
+  outside NJ/NYC (…): would mean relocating"), and so does a remote job limited to a US place ("Remote, limited to …:
+  may mean relocating"); foreign places stay outside. US place = `in_us`: United States/USA/US, a state name, ", ST"
+  code (not IN: boards write India as "Bengaluru, IN"), or a listed US city (names shared abroad, e.g. Cambridge,
+  Dublin, need a state). Several listed places: any US one counts. No aggregator searches added (JSearch skips it).
+  Nothing is inferred about relocation assistance.
+- **Location fit** (`discovery_filters.location_fit`, computed on read, `DiscoveredJobRead.location_fit`): local
+  (NJ/NYC) / remote (stated remote, or "Remote …" with no workplace type) / relocation (another US place) / null, from
+  the posting only (not the preferences). Job cards show it as a badge (Local (NJ/NYC) / Remote / Relocation, with a
+  hint that relocation never means assistance); the workplace type (remote / hybrid / on-site) is shown separately as
+  before. No filter by location fit (would need a stored column).
+- Tests: `backend/tests/test_smartrecruiters_workable.py`, `test_companies_and_pipeline.py`, `test_discovery_filters.py`
+  (relocation, location fit), `test_employer_discovery.py` (non-ASCII link), `frontend/src/test/discovery.test.tsx`.
+
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 
 ## Workflow with Claude Code / Ponytail / Graphify

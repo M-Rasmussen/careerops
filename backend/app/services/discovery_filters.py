@@ -47,14 +47,41 @@ SENIORITY_WORDS = {
 }
 SENIORITY_LEVELS = tuple(SENIORITY_WORDS)
 
-GEOGRAPHIES = ("nj", "nyc", "remote_us")
-GEOGRAPHY_LABELS = {"nj": "New Jersey", "nyc": "New York City area", "remote_us": "US-eligible remote"}
+GEOGRAPHIES = ("nj", "nyc", "remote_us", "us_relocation")
+# Relocation is opt-in: the default (no setup) stays local + remote.
+DEFAULT_GEOGRAPHIES = ("nj", "nyc", "remote_us")
+GEOGRAPHY_LABELS = {"nj": "New Jersey", "nyc": "New York City area", "remote_us": "US-eligible remote",
+                    "us_relocation": "Anywhere in the US (relocation)"}
 NJ_WORDS = ("new jersey", "nj", "jersey city", "newark", "hoboken", "princeton", "parsippany", "edison",
             "morristown", "iselin", "piscataway", "basking ridge", "warren", "red bank", "holmdel", "berkeley heights")
 # No bare "ny": "Albany, NY" is New York State, not the NYC area.
 NYC_WORDS = ("new york", "nyc", "manhattan", "brooklyn", "queens", "bronx", "staten island",
              "long island city", "white plains", "stamford")
 US_WORDS = ("united states", "usa", "us", "u.s.", "america", "worldwide", "anywhere", "global")
+# A place in the US, for on-site/hybrid jobs elsewhere (relocation). No "america" / "worldwide": not a US place.
+US_PLACE_WORDS = ("united states", "usa", "u.s.a.", "us", "u.s.")
+US_STATES = (
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida", "georgia",
+    "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine", "maryland",
+    "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada", "new hampshire",
+    "new mexico", "new york", "north carolina", "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania",
+    "rhode island", "south carolina", "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington",
+    "west virginia", "wisconsin", "wyoming", "district of columbia", "d.c.",
+)
+# "City, ST". IN is left out: boards write India as "Bengaluru, IN" (Indiana needs its name or a city below).
+US_STATE_CODE = re.compile(
+    r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|"
+    r"PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)(?![A-Za-z])")
+# Cities boards name without a state ("San Francisco", "Seattle Office"). Names shared with other countries
+# (Cambridge, Dublin, Birmingham, London) need their state.
+US_CITIES = (
+    "san francisco", "sf", "bay area", "silicon valley", "palo alto", "mountain view", "menlo park", "sunnyvale",
+    "san jose", "santa clara", "san mateo", "foster city", "redwood city", "oakland", "los angeles", "santa monica",
+    "san diego", "irvine", "seattle", "bellevue", "redmond", "kirkland", "portland", "austin", "dallas", "houston",
+    "san antonio", "boston", "chicago", "denver", "boulder", "atlanta", "miami", "salt lake city", "lehi", "raleigh",
+    "durham", "pittsburgh", "philadelphia", "phoenix", "minneapolis", "detroit", "nashville", "indianapolis",
+    "st. louis", "kansas city", "baltimore", "reston", "mclean", "charlotte", "orlando", "tampa", "las vegas",
+)
 
 
 def _has_word(text: str, phrase: str) -> bool:
@@ -66,11 +93,35 @@ def seniority_levels(title: str) -> set[str]:
     return {level for level, words in SENIORITY_WORDS.items() if any(_has_word(title, w) for w in words)}
 
 
+def in_us(location: str) -> bool:
+    """True when the stated location names a place in the US (any of several listed places counts)."""
+    return (US_STATE_CODE.search(location) is not None
+            or any(_has_word(location, w) for w in (*US_PLACE_WORDS, *US_STATES, *US_CITIES)))
+
+
+def _local(location: str) -> bool:
+    return any(_has_word(location, w) for w in (*NJ_WORDS, *NYC_WORDS))
+
+
+def location_fit(job: Any) -> str | None:
+    """local (NJ/NYC), remote, or relocation (another US place), from what the posting states; None = can't tell or
+    outside the US. Facts about the posting, not the preferences; never implies relocation assistance."""
+    loc = job.location or ""
+    if job.workplace_type == "remote":
+        return "remote"
+    if _local(loc):
+        return "local"
+    if job.workplace_type is None and _has_word(loc, "remote"):
+        return "remote"  # "Remote - US" without a stated workplace type: possibly remote
+    return "relocation" if loc and in_us(loc) else None
+
+
 def _geography(job: Any, wanted: list[str]) -> tuple[str, str]:
     """Returns (outcome, reason) for the location preference: pass, unknown, or reject."""
     loc = job.location or ""
     in_nj = any(_has_word(loc, w) for w in NJ_WORDS)
     in_nyc = any(_has_word(loc, w) for w in NYC_WORDS)
+    relocate = "us_relocation" in wanted
     if job.workplace_type == "remote":
         if "remote_us" not in wanted:
             return "reject", "Remote, and remote isn't in your geographies"
@@ -78,6 +129,8 @@ def _geography(job: Any, wanted: list[str]) -> tuple[str, str]:
             return "unknown", "Remote, but eligible countries aren't stated"
         if any(_has_word(loc, w) for w in US_WORDS) or in_nj or in_nyc:
             return "pass", f"Remote, open to the US ({loc})"
+        if relocate and in_us(loc):
+            return "pass", f"Remote, limited to {loc}: may mean relocating"
         return "reject", f"Remote, limited to {loc}"
     if not loc:
         return "unknown", "Location not stated"
@@ -86,6 +139,8 @@ def _geography(job: Any, wanted: list[str]) -> tuple[str, str]:
             return "pass", f"Location in {GEOGRAPHY_LABELS[geo]} ({loc})"
     if "remote_us" in wanted and job.workplace_type is None and _has_word(loc, "remote"):
         return "unknown", f"Possibly remote ({loc}); workplace type not stated"
+    if relocate and in_us(loc):
+        return "pass", f"US location outside NJ/NYC ({loc}): would mean relocating"
     return "reject", f"Location {loc} is outside your geographies"
 
 

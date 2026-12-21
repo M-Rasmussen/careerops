@@ -5,7 +5,8 @@ import { useAsync } from "../hooks/useAsync";
 import { Empty, ErrorBox, ExternalLink, Loading, safeExternalUrl } from "../components/ui";
 import { formatTimestamp } from "../dates";
 import {
-  DISCOVERY_SORTS, EMPLOYMENT_TYPES, GEOGRAPHIES, JOB_PROVIDERS, PROVIDER_LABELS, ROLE_FAMILIES, SENIORITY_LEVELS, WORKPLACE_TYPES,
+  DISCOVERY_SORTS, EMPLOYMENT_TYPES, GEOGRAPHIES, JOB_PROVIDERS, PROVIDER_LABELS, PROVIDERS, ROLE_FAMILIES, SENIORITY_LEVELS,
+  WORKPLACE_TYPES,
 } from "../types";
 import type {
   DiscoveredJob, DiscoveredJobQuery, DiscoveryFilters, DiscoveryRun, DiscoverySort, EmploymentTypeFilter, FilterResult, JobProvider,
@@ -20,7 +21,7 @@ const OCCUPATION_LABELS: Record<Occupations, string> = { relevant: "Technical ro
 const ROLE_TEXT: Record<string, string> = { eligible: "Technical role", unclear: "Unclear", excluded: "Excluded occupation" };
 export const WORKPLACE_LABELS: Record<string, string> = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
 const providerLabel = (p: string) => PROVIDER_LABELS[p as JobProvider] ?? p;
-const ATS_PROVIDERS: string[] = ["greenhouse", "lever", "lever_eu", "ashby"];
+const ATS_PROVIDERS: readonly string[] = PROVIDERS;
 const RUN_POLL_MS = 2000;
 const RESULTS: FilterResult[] = ["match", "unknown", "rejected"];
 /** The default view: jobs that match your explicit search preferences, plus those the preferences can't decide. */
@@ -395,6 +396,13 @@ export function DiscoveryPage() {
 
 type Act = (id: string, fn: () => Promise<unknown>, done?: string) => void;
 
+const LOCATION_FIT_LABELS = { local: "Local (NJ/NYC)", remote: "Remote", relocation: "Relocation" } as const;
+const LOCATION_FIT_HINTS = {
+  local: "In New Jersey or the New York City area",
+  remote: "Remote, as the posting states it (check its eligible locations)",
+  relocation: "A US location outside NJ/NYC: you would move. It doesn't mean the employer offers relocation help.",
+} as const;
+
 function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act: Act }) {
   const data = useData();
   const [open, setOpen] = useState(false);
@@ -430,6 +438,7 @@ function JobCard({ job: j, busy, act }: { job: DiscoveredJob; busy: boolean; act
           {facts.length > 0 && <p className="job-facts small">{facts.join(" · ")}</p>}
         </div>
         <div className="job-badges">
+          {j.location_fit && <span className="badge badge-review" title={LOCATION_FIT_HINTS[j.location_fit]}>{LOCATION_FIT_LABELS[j.location_fit]}</span>}
           {j.filter_result === "match" && <span className="badge badge-offer">{RESULT_LABELS.match}</span>}
           {j.filter_result === "rejected" && <span className="badge badge-review">{RESULT_LABELS.rejected}</span>}
           {reviewTag && <span className="badge badge-review">{reviewTag}</span>}

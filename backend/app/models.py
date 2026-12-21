@@ -245,12 +245,14 @@ EMPLOYMENT_TYPE_CHECK = (
     "employment_type IS NULL OR employment_type IN "
     "('Full-time', 'Part-time', 'Contract', 'Contract-to-hire', 'Temporary', 'Internship')"
 )
-BOARD_PROVIDER_CHECK = "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'workday')"  # workday: ownership only, no import yet
+BOARD_PROVIDER_CHECK = "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'smartrecruiters', 'workable', 'workday')"  # workday: ownership only, no import yet
 WORKDAY_SITE_CHECK = (
     "provider <> 'workday' OR (ats_host ~ '^[a-z0-9-]+\\.wd[0-9]+\\.myworkdayjobs\\.com$' AND career_site ~ '^[A-Za-z0-9_-]{1,100}$')"
 )
 DISCOVERY_STATUSES = "('not_checked', 'discovering', 'verified', 'needs_review', 'unsupported_ats', 'not_found', 'failed')"
-JOB_PROVIDER_CHECK = "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'himalayas', 'jsearch')"
+JOB_PROVIDER_CHECK = (
+    "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'smartrecruiters', 'workable', 'himalayas', 'jsearch')"
+)
 
 
 class Company(Base):

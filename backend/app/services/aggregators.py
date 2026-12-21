@@ -155,6 +155,8 @@ def jsearch_queries(phrases: list[str], geographies: list[str]) -> list[dict[str
     out = []
     for phrase in phrases:
         for geo in geographies:
+            if geo not in JSEARCH_GEOGRAPHY:
+                continue  # relocation adds no searches: employer boards already list every US location
             suffix, extra = JSEARCH_GEOGRAPHY[geo]
             out.append({"query": f"{phrase} {suffix}".strip(), "page": "1", "num_pages": "1",
                         "country": "us", "date_posted": "week", **extra})

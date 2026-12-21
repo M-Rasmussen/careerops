@@ -531,6 +531,37 @@ def test_pinned_connection_uses_the_checked_ip_and_keeps_tls_hostname(monkeypatc
     assert seen == {"addr": (PUBLIC_IP, 443), "sni": "examplelabs.com"}
 
 
+def test_non_ascii_link_is_percent_encoded_before_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    class Response:
+        status = 200
+
+        def read(self, n: int) -> bytes:
+            return b"ok"
+
+        def getheaders(self) -> list[tuple[str, str]]:
+            return []
+
+    class Conn:
+        def __init__(self, host: str, ip: str, **kw: Any) -> None:
+            pass
+
+        def request(self, method: str, path: str, headers: dict[str, str]) -> None:
+            seen["path"] = path.encode("ascii").decode()  # http.client sends the request line as ASCII
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(cd, "_PinnedHTTPS", Conn)
+    status, _, _ = cd._open("https://examplelabs.com/careers/\u201cjobs\u201d?team=ingenier\u00eda&q=a%20b", "examplelabs.com", PUBLIC_IP)
+    assert status == 200
+    assert seen["path"] == "/careers/%E2%80%9Cjobs%E2%80%9D?team=ingenier%C3%ADa&q=a%20b"  # existing escapes kept
+
+
 def test_rate_limited_sync_backs_off_and_failed_boards_are_not_synced(client: TestClient, db_session: Session, factory: Any) -> None:
     c = company(db_session)
     board = JobSource(provider="greenhouse", board_token="examplelabs", company_name=c.name, company_id=c.id, enabled=True,

@@ -125,7 +125,10 @@ def _open(url: str, host: str, ip: str) -> tuple[int, dict[str, str], bytes]:
     conn_cls = _PinnedHTTPS if parts.scheme == "https" else _PinnedHTTP
     conn = conn_cls(host, ip, port=parts.port, timeout=SITE_TIMEOUT)
     try:
-        path = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
+        # Links copied from pages can hold non-ASCII ("/careers/“jobs”"); http.client sends ASCII only. Existing
+        # %-escapes and reserved characters are kept.
+        path = urllib.parse.urlunsplit(("", "", urllib.parse.quote(parts.path or "/", safe="/%:@!$&'()*+,;="),
+                                        urllib.parse.quote(parts.query, safe="/%:@!$&'()*+,;=?"), ""))
         conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "text/html,text/plain;q=0.9",
                                            "Accept-Encoding": "identity"})
         res = conn.getresponse()
@@ -309,21 +312,26 @@ ATS_IN_TEXT = re.compile(
     _PRE + r"(?:boards|job-boards)\.greenhouse\.io/[^\s\"'<>()\\`$]+"
     r"|" + _PRE + r"jobs(?:\.eu)?\.lever\.co/[^\s\"'<>()\\`$]+"
     r"|" + _PRE + r"jobs\.ashbyhq\.com/[^\s\"'<>()\\`$]+"
+    r"|" + _PRE + r"(?:jobs|careers)\.smartrecruiters\.com/[^\s\"'<>()\\`$]+"
+    r"|" + _PRE + r"(?:apply|[a-z0-9][a-z0-9-]*)\.workable\.com/[^\s\"'<>()\\`$]+"
     r"|" + _PRE + r"boards-api\.greenhouse\.io/v1/boards/[A-Za-z0-9_-]+(?![\w$`{])"
-    r"|" + _PRE + r"api\.ashbyhq\.com/posting-api/job-board/[A-Za-z0-9_-]+(?![\w$`{])",
+    r"|" + _PRE + r"api\.ashbyhq\.com/posting-api/job-board/[A-Za-z0-9_-]+(?![\w$`{])"
+    r"|" + _PRE + r"api\.smartrecruiters\.com/v1/companies/[A-Za-z0-9_-]+(?![\w$`{])"
+    r"|" + _PRE + r"apply\.workable\.com/api/v1/widget/accounts/[A-Za-z0-9_-]+(?![\w$`{])",
     re.IGNORECASE,
 )
 # Hosts of unsupported platforms mentioned in page or script text (e.g. "acme.wd5.myworkdayjobs.com").
 UNSUPPORTED_IN_TEXT = re.compile(r"(?<![\w.-])(?:[a-z0-9-]+\.)*(?:myworkdayjobs\.com|myworkdaysite\.com|icims\.com|"
-                                 r"smartrecruiters\.com|jobvite\.com|taleo\.net|phenompeople\.com|eightfold\.ai)\b", re.IGNORECASE)
+                                 r"jobvite\.com|taleo\.net|phenompeople\.com|eightfold\.ai)\b", re.IGNORECASE)
 # A same-domain script named after a recruiting platform (e.g. "module_workday-job-listings.js"): a hint only.
-PLATFORM_IN_SCRIPT_NAME = {"workday": "Workday", "icims": "iCIMS", "phenom": "Phenom", "smartrecruiters": "SmartRecruiters",
-                           "jobvite": "Jobvite", "taleo": "Taleo", "successfactors": "SAP SuccessFactors", "eightfold": "Eightfold"}
-API_REF = re.compile(r"^https://(boards-api\.greenhouse\.io/v1/boards|api\.ashbyhq\.com/posting-api/job-board)/([A-Za-z0-9_-]+)", re.IGNORECASE)
+PLATFORM_IN_SCRIPT_NAME = {"workday": "Workday", "icims": "iCIMS", "phenom": "Phenom", "jobvite": "Jobvite", "taleo": "Taleo", "successfactors": "SAP SuccessFactors", "eightfold": "Eightfold"}
+API_REF = re.compile(r"^https://(boards-api\.greenhouse\.io/v1/boards|api\.ashbyhq\.com/posting-api/job-board|"
+                     r"api\.smartrecruiters\.com/v1/companies|apply\.workable\.com/api/v1/widget/accounts)/([A-Za-z0-9_-]+)", re.IGNORECASE)
+API_PROVIDERS = {"greenhouse": "greenhouse", "ashbyhq": "ashby", "smartrecruiters": "smartrecruiters", "workable": "workable"}
 # Recognised but not yet supported platforms (host suffix -> name). Kept on the company for future integrations.
 UNSUPPORTED_ATS = {
-    "myworkdayjobs.com": "Workday", "myworkdaysite.com": "Workday", "smartrecruiters.com": "SmartRecruiters",
-    "icims.com": "iCIMS", "jobvite.com": "Jobvite", "taleo.net": "Taleo", "workable.com": "Workable",
+    "myworkdayjobs.com": "Workday", "myworkdaysite.com": "Workday",
+    "icims.com": "iCIMS", "jobvite.com": "Jobvite", "taleo.net": "Taleo",
     "bamboohr.com": "BambooHR", "successfactors.com": "SAP SuccessFactors", "oraclecloud.com": "Oracle Recruiting",
     "rippling.com": "Rippling", "recruitee.com": "Recruitee", "breezy.hr": "Breezy HR", "applytojob.com": "JazzHR",
     "teamtailor.com": "Teamtailor", "pinpointhq.com": "Pinpoint", "eightfold.ai": "Eightfold", "phenompeople.com": "Phenom",
@@ -333,7 +341,7 @@ UNSUPPORTED_ATS = {
 def _ats_ref(url: str) -> AtsRef | None:
     url = "https:" + url if url.startswith("//") else url if "://" in url[:8] else "https://" + url
     if m := API_REF.match(url):
-        return AtsRef("greenhouse" if "greenhouse" in m.group(1).lower() else "ashby", m.group(2), None)
+        return AtsRef(next(p for k, p in API_PROVIDERS.items() if k in m.group(1).lower()), m.group(2), None)
     return parse_ats_url(url)
 
 
@@ -658,7 +666,7 @@ def explore(fetcher: SiteFetcher, domain: str | None, careers_url: str | None, l
         out.error = f"Careers appear to be on another domain ({offsite[0]}). If it's official, use it as the careers page."
         _note(out, "careers_candidate", "Careers link points to another domain; not followed automatically", offsite[0], candidate=offsite[0])
     elif out.status == "not_found":
-        out.error = ("Careers page found, but no Greenhouse, Lever, or Ashby board in its HTML, scripts, or sitemap. "
+        out.error = ("Careers page found, but no Greenhouse, Lever, Ashby, SmartRecruiters or Workable board in its HTML, scripts, or sitemap. "
                      "Paste the board URL to add it." if careers_found else
                      "No careers page linked from the official website. Enter the careers URL to retry.")
     return out

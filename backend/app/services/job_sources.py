@@ -1,4 +1,5 @@
-"""Read-only clients for public ATS job-board APIs (Greenhouse, Lever, Ashby) and ATS URL detection.
+"""Read-only clients for public ATS job-board APIs (Greenhouse, Lever, Ashby, SmartRecruiters, Workable) and ATS URL
+detection.
 
 Only fixed, allowlisted hosts are contacted; boards are named by a validated identifier, never a URL. URLs found
 in job data are only *parsed* for an ATS board name; they are never fetched.
@@ -15,8 +16,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any
@@ -27,6 +28,11 @@ PROVIDER_URLS = {
     "lever": "https://api.lever.co/v0/postings/{board}?mode=json",
     "lever_eu": "https://api.eu.lever.co/v0/postings/{board}?mode=json",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}?includeCompensation=true",
+    # Public Posting API (anonymous access to published postings); offset paging, details per posting.
+    "smartrecruiters": "https://api.smartrecruiters.com/v1/companies/{board}/postings?limit=100",
+    # Workable's documented public jobs endpoint (www.workable.com/api/accounts/{subdomain}?details=true) answers with a
+    # redirect to this URL; redirects are never followed, so the target is requested directly. One response, no paging.
+    "workable": "https://apply.workable.com/api/v1/widget/accounts/{board}?details=true",
 }
 # Cheap single-request existence checks used to verify a board before monitoring it.
 VERIFY_URLS = {
@@ -34,13 +40,18 @@ VERIFY_URLS = {
     "lever": "https://api.lever.co/v0/postings/{board}?mode=json&limit=1",
     "lever_eu": "https://api.eu.lever.co/v0/postings/{board}?mode=json&limit=1",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}",
+    "smartrecruiters": "https://api.smartrecruiters.com/v1/companies/{board}/postings?limit=1",
+    "workable": "https://apply.workable.com/api/v1/widget/accounts/{board}",
 }
+SMARTRECRUITERS_POSTING = "https://api.smartrecruiters.com/v1/companies/{board}/postings/{posting}"
 # Public pages that identify a board: provider -> canonical board URL.
 BOARD_PAGE_URLS = {
     "greenhouse": "https://job-boards.greenhouse.io/{board}",
     "lever": "https://jobs.lever.co/{board}",
     "lever_eu": "https://jobs.eu.lever.co/{board}",
     "ashby": "https://jobs.ashbyhq.com/{board}",
+    "smartrecruiters": "https://careers.smartrecruiters.com/{board}",
+    "workable": "https://apply.workable.com/{board}/",
 }
 PROVIDERS = tuple(PROVIDER_URLS)
 AGGREGATOR_HOSTS = {"himalayas.app", "jsearch.p.rapidapi.com"}
@@ -54,6 +65,11 @@ MIN_REQUEST_INTERVAL = 1.0  # polite gap between any two requests in one run
 MAX_RESPONSE_BYTES = 30_000_000  # large Greenhouse boards with content=true run to ~10 MB
 LEVER_PAGE_SIZE = 100
 LEVER_MAX_PAGES = 20
+SMARTRECRUITERS_PAGE_SIZE = 100  # the API's maximum
+SMARTRECRUITERS_MAX_PAGES = 50
+# Descriptions need one request per posting: at most this many per sync, for postings the caller wants first (in
+# preferences, not an excluded occupation); the others keep the details stored earlier or get them on a later sync.
+SMARTRECRUITERS_MAX_DETAILS = 150
 MAX_DESCRIPTION_CHARS = 30_000  # matches the AI-matching input limit so saved jobs stay analyzable
 TRACKING_PARAMS = {"gh_src", "lever-source", "lever-origin", "source", "ref", "src"}
 
@@ -491,18 +507,166 @@ def parse_ashby(payload: Any, company: str, board: str) -> list[NormalizedJob]:
     return jobs
 
 
+SMARTRECRUITERS_SENIORITY = {"internship": "intern", "entry_level": "entry", "associate": "entry", "director": "manager",
+                             "executive": "manager"}  # "mid_senior_level" spans two levels: unknown
+DETAIL_FIELDS = ("description", "posting_url", "canonical_url", "application_url", "salary_min", "salary_max",
+                 "salary_currency", "salary_interval")
+
+
+def _smartrecruiters_location(loc: dict[str, Any]) -> str | None:
+    full = loc.get("fullLocation")
+    if isinstance(full, str) and full.strip():
+        return _str(re.sub(r"(?:,\s*)+,", ",", full).strip(" ,"), 200)  # "Milan, , Italy" -> "Milan, Italy"
+    return _str(", ".join(p for p in (loc.get("city"), loc.get("region"), loc.get("country")) if isinstance(p, str) and p), 200)
+
+
+def parse_smartrecruiters(items: Any, company: str) -> list[NormalizedJob]:
+    """Postings of one list page, without the details (description, links, pay) only the posting endpoint has."""
+    if not isinstance(items, list):
+        raise SourceError("Unexpected SmartRecruiters response shape")
+    jobs = []
+    for item in items:
+        if not isinstance(item, dict) or not re.fullmatch(r"[0-9]{1,30}", str(item.get("id"))) or not _str(item.get("name"), 300):
+            continue
+        loc = item.get("location") if isinstance(item.get("location"), dict) else {}
+        location = _smartrecruiters_location(loc)
+        remote, hybrid = loc.get("remote"), loc.get("hybrid")
+        workplace = ("remote" if remote is True else "hybrid" if hybrid is True
+                     else "onsite" if remote is False and hybrid is False else workplace_from_text(location))
+        level = item.get("experienceLevel") if isinstance(item.get("experienceLevel"), dict) else {}
+        kind = item.get("typeOfEmployment") if isinstance(item.get("typeOfEmployment"), dict) else {}
+        named = item.get("company") if isinstance(item.get("company"), dict) else {}
+        dept = item.get("department") if isinstance(item.get("department"), dict) else {}
+        jobs.append(NormalizedJob(
+            provider="smartrecruiters", source_posting_id=str(item["id"]), company=_str(named.get("name"), 200) or company,
+            title=_str(item["name"], 300) or "", location=location, workplace_type=workplace, description=None,
+            posting_url=None, canonical_url=None, salary_min=None, salary_max=None, salary_currency=None, salary_interval=None,
+            source_updated_at=None, posted_at=_parse_iso(item.get("releasedDate")),  # re-posting (an edit) renews it
+            seniority=SMARTRECRUITERS_SENIORITY.get(str(level.get("id"))),
+            employment_type=employment_type(kind.get("label"), item.get("name")),
+            requisition_id=_str(item.get("refNumber"), 100), ats_job_key=f"smartrecruiters:{item['id']}",
+            department=_department(dept.get("label")),
+        ))
+    return jobs
+
+
+def _smartrecruiters_detail(job: NormalizedJob, detail: Any) -> NormalizedJob | None:
+    """The listed posting with its details; None when the posting says it's no longer active."""
+    if not isinstance(detail, dict) or str(detail.get("id")) != job.source_posting_id:
+        raise SourceError("Unexpected SmartRecruiters posting response")
+    if detail.get("active") is False:
+        return None
+    sections = ((detail.get("jobAd") or {}).get("sections") or {}) if isinstance(detail.get("jobAd"), dict) else {}
+    parts = []
+    for key in ("jobDescription", "qualifications", "additionalInformation", "companyDescription"):
+        section = sections.get(key) if isinstance(sections, dict) else None
+        if isinstance(section, dict) and (text := html_to_text(section.get("text") if isinstance(section.get("text"), str) else None)):
+            title = _str(section.get("title"), 100)
+            parts.append(f"{title}\n{text}" if title else text)
+    pay = detail.get("compensation") if isinstance(detail.get("compensation"), dict) else {}
+    url = _http_url(detail.get("postingUrl"))
+    period = _str(pay.get("period"), 30)
+    return replace(job, description=("\n\n".join(parts))[:MAX_DESCRIPTION_CHARS] or None, posting_url=url,
+                   canonical_url=canonical_url(url), application_url=_http_url(detail.get("applyUrl")),
+                   salary_min=_int(pay.get("min")), salary_max=_int(pay.get("max")),
+                   salary_currency=_str(pay.get("currency"), 3), salary_interval=period and period.lower())
+
+
+def _fetch_smartrecruiters(client: HttpClient, board: str, company: str, known: Mapping[str, Any],
+                           wanted: Callable[[NormalizedJob], bool] | None) -> list[NormalizedJob]:
+    base = _board_url(PROVIDER_URLS, "smartrecruiters", board)
+    listed: list[NormalizedJob] = []
+    for page in range(SMARTRECRUITERS_MAX_PAGES):
+        payload = client.get_json(f"{base}&offset={page * SMARTRECRUITERS_PAGE_SIZE}")
+        if not isinstance(payload, dict) or not isinstance(payload.get("content"), list):
+            raise SourceError("Unexpected SmartRecruiters response shape")
+        listed += parse_smartrecruiters(payload["content"], company)
+        total = payload.get("totalFound")
+        if len(payload["content"]) < SMARTRECRUITERS_PAGE_SIZE or (
+                isinstance(total, int) and (page + 1) * SMARTRECRUITERS_PAGE_SIZE >= total):
+            break
+    else:
+        raise SourceError(f"More than {SMARTRECRUITERS_MAX_PAGES * SMARTRECRUITERS_PAGE_SIZE} postings; stopped paging")
+    budget, jobs = SMARTRECRUITERS_MAX_DETAILS, []
+    for job in listed:
+        prior = known.get(job.source_posting_id)
+        stored = replace(job, **{f: getattr(prior, f) for f in DETAIL_FIELDS}) if prior is not None else job
+        if prior is not None and prior.description and prior.posted_at == job.posted_at:
+            jobs.append(stored)  # unchanged since its details were read
+            continue
+        if budget > 0 and (wanted is None or wanted(job)):
+            budget -= 1
+            try:
+                detailed = _smartrecruiters_detail(job, client.get_json(SMARTRECRUITERS_POSTING.format(
+                    board=urllib.parse.quote(board, safe=""), posting=job.source_posting_id)))
+            except SourceError as exc:
+                if "404" not in str(exc):
+                    budget = 0  # rate-limited or failing: no more detail requests this sync
+                jobs.append(stored)
+                continue
+            if detailed is not None:
+                jobs.append(detailed)
+            continue
+        jobs.append(stored)
+    return jobs
+
+
+WORKABLE_WORKPLACE = {"remote": "remote", "hybrid": "hybrid", "on_site": "onsite", "onsite": "onsite"}
+
+
+def parse_workable(payload: Any, company: str) -> list[NormalizedJob]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+        raise SourceError("Unexpected Workable response shape")
+    jobs = []
+    for item in payload["jobs"]:
+        code = item.get("shortcode") if isinstance(item, dict) else None
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{1,40}", code) or not _str(item.get("title"), 300):
+            continue
+        places = [", ".join(p for p in (loc.get("city"), loc.get("region"), loc.get("country")) if isinstance(p, str) and p)
+                  for loc in item.get("locations") or [] if isinstance(loc, dict) and loc.get("hidden") is not True]
+        if not any(places):
+            places = [", ".join(p for p in (item.get("city"), item.get("state"), item.get("country")) if isinstance(p, str) and p)]
+        location = _str("; ".join(list(dict.fromkeys(p for p in places if p))[:3]), 200)
+        workplace = (WORKABLE_WORKPLACE.get(str(item.get("workplace_type")).lower())
+                     or ("remote" if item.get("telecommuting") is True else None) or workplace_from_text(location))
+        published = item.get("published_on") or item.get("created_at")
+        try:  # a calendar date ("2026-05-29"): midnight UTC
+            posted = datetime.fromisoformat(published[:10]).replace(tzinfo=timezone.utc) if isinstance(published, str) else None
+        except ValueError:
+            posted = None
+        url = _http_url(item.get("shortlink")) or _http_url(item.get("url"))
+        jobs.append(NormalizedJob(
+            provider="workable", source_posting_id=code, company=company, title=_str(item["title"], 300) or "",
+            location=location, workplace_type=workplace,
+            description=html_to_text(item["description"]) if isinstance(item.get("description"), str) else None,
+            posting_url=url, canonical_url=canonical_url(url),
+            salary_min=None, salary_max=None, salary_currency=None, salary_interval=None,  # not in the public endpoint
+            source_updated_at=None, posted_at=posted, employment_type=employment_type(item.get("employment_type"), item.get("title")),
+            requisition_id=_str(item.get("code"), 100), application_url=_http_url(item.get("application_url")),
+            ats_job_key=f"workable:{code}", department=_department(item.get("department")),
+        ))
+    return jobs
+
+
 def _board_url(template: dict[str, str], provider: str, board_token: str) -> str:
     if provider not in template or not re.fullmatch(BOARD_TOKEN_PATTERN, board_token):
         raise SourceError("Invalid provider or board identifier")
     return template[provider].format(board=urllib.parse.quote(board_token, safe=""))
 
 
-def fetch_jobs(client: HttpClient, provider: str, board_token: str, company: str) -> list[NormalizedJob]:
+def fetch_jobs(client: HttpClient, provider: str, board_token: str, company: str, *, known: Mapping[str, Any] | None = None,
+               wanted: Callable[[NormalizedJob], bool] | None = None) -> list[NormalizedJob]:
+    """Every posting the board lists. SmartRecruiters only: `known` = stored postings of this board by posting id (their
+    details are reused while the posting is unchanged); `wanted` picks the postings whose details are read first."""
     base = _board_url(PROVIDER_URLS, provider, board_token)
     if provider == "greenhouse":
         return parse_greenhouse(client.get_json(base), company)
     if provider == "ashby":
         return parse_ashby(client.get_json(base), company, board_token)
+    if provider == "workable":
+        return parse_workable(client.get_json(base), company)
+    if provider == "smartrecruiters":
+        return _fetch_smartrecruiters(client, board_token, company, known or {}, wanted)
     jobs: list[NormalizedJob] = []
     for page in range(LEVER_MAX_PAGES):
         batch = client.get_json(f"{base}&skip={page * LEVER_PAGE_SIZE}&limit={LEVER_PAGE_SIZE}")
@@ -515,16 +679,24 @@ def fetch_jobs(client: HttpClient, provider: str, board_token: str, company: str
 
 def verify_board(client: HttpClient, provider: str, board_token: str) -> str | None:
     """One read-only request to the provider's official API. Returns the employer name the provider reports for the
-    board (Greenhouse only; Lever and Ashby don't expose one), or raises SourceError if it isn't a public board."""
+    board (Greenhouse, Workable and SmartRecruiters; Lever and Ashby don't expose one), or raises SourceError if it
+    isn't a public board. SmartRecruiters answers any identifier with an empty list, so a board verifies only with a
+    listed posting of that company."""
     payload = client.get_json(_board_url(VERIFY_URLS, provider, board_token))
+    if provider == "smartrecruiters":
+        first = (payload.get("content") or [None])[0] if isinstance(payload, dict) and isinstance(payload.get("content"), list) else None
+        named = first.get("company") if isinstance(first, dict) and isinstance(first.get("company"), dict) else {}
+        if not isinstance(named.get("identifier"), str) or named["identifier"].lower() != board_token.lower():
+            raise SourceError("No public SmartRecruiters postings for this company identifier")
+        payload = named
     ok = (
-        isinstance(payload, dict) and isinstance(payload.get("name"), str) if provider == "greenhouse"
+        isinstance(payload, dict) and isinstance(payload.get("name"), str) if provider in ("greenhouse", "workable", "smartrecruiters")
         else isinstance(payload, dict) and isinstance(payload.get("jobs"), list) if provider == "ashby"
         else isinstance(payload, list)
     )
     if not ok:
         raise SourceError("Board did not answer like a public job board")
-    name = payload.get("name") if provider == "greenhouse" else None
+    name = payload.get("name") if provider in ("greenhouse", "workable", "smartrecruiters") else None
     return name.strip()[:200] if isinstance(name, str) and name.strip() else None
 
 
@@ -549,8 +721,13 @@ ATS_PAGE_HOSTS = {
     "jobs.lever.co": "lever",
     "jobs.eu.lever.co": "lever_eu",
     "jobs.ashbyhq.com": "ashby",
+    "jobs.smartrecruiters.com": "smartrecruiters",
+    "careers.smartrecruiters.com": "smartrecruiters",
+    "apply.workable.com": "workable",
 }
-RESERVED_SEGMENTS = {"embed", "v1", "api", "jobs", "careers", "static", "assets"}
+WORKABLE_SUFFIX = ".workable.com"  # also "<account>.workable.com" (the documented job URL form)
+NOT_WORKABLE_ACCOUNTS = {"www", "apply", "api", "help", "resources", "jobs", "careers", "status", "blog", "developers"}
+RESERVED_SEGMENTS = {"embed", "v1", "api", "jobs", "careers", "static", "assets", "j"}
 POSTING_ID = re.compile(r"^[A-Za-z0-9-]{1,100}$")
 
 
@@ -568,9 +745,14 @@ def parse_ats_url(url: str | None) -> AtsRef | None:
     if parts.scheme not in ("http", "https") or parts.username or parts.password or port not in (None, 80, 443):
         return None
     provider = ATS_PAGE_HOSTS.get(host)
+    segments = [urllib.parse.unquote(p) for p in parts.path.split("/") if p]
+    if provider is None and host.endswith(WORKABLE_SUFFIX) and host.count(".") == 2:
+        account = host[: -len(WORKABLE_SUFFIX)]
+        if account in NOT_WORKABLE_ACCOUNTS:
+            return None
+        provider, segments = "workable", [account, *segments]  # same shape as apply.workable.com/<account>/...
     if provider is None:
         return None
-    segments = [urllib.parse.unquote(p) for p in parts.path.split("/") if p]
     if provider == "greenhouse" and segments[:1] == ["embed"]:  # embed/job_app, embed/job_board, embed/job_board/js
         query = dict(urllib.parse.parse_qsl(parts.query))
         board, posting = query.get("for"), query.get("token") if segments[1:2] == ["job_app"] else None
@@ -578,6 +760,11 @@ def parse_ats_url(url: str | None) -> AtsRef | None:
         board = segments[0]
         if provider == "greenhouse":
             posting = segments[2] if len(segments) >= 3 and segments[1] == "jobs" else None
+        elif provider == "smartrecruiters":  # jobs.smartrecruiters.com/<Company>/<id>-<title-slug>
+            found = re.match(r"[0-9]{1,30}(?![0-9])", segments[1]) if len(segments) >= 2 and host.startswith("jobs.") else None
+            posting = found.group(0) if found else None
+        elif provider == "workable":  # .../<account>/j/<shortcode>
+            posting = segments[2] if len(segments) >= 3 and segments[1] == "j" else None
         else:
             posting = segments[1] if len(segments) >= 2 and segments[1] != "embed" else None
     else:

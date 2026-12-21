@@ -244,7 +244,7 @@ function CompanyDetails({ company: c, onChanged }: { company: Company; onChanged
             onClick={() => run(() => data.discoverCompany(c.id, true))}>Deep scan</button>
         </div>
       </form>
-      <p className="muted small">Reads the official website (or the careers URL you enter) for Greenhouse, Lever, or Ashby links, checks each board with the provider's official API, and imports its jobs. Domains are never guessed from the name.</p>
+      <p className="muted small">Reads the official website (or the careers URL you enter) for Greenhouse, Lever, Ashby, SmartRecruiters or Workable links, checks each board with the provider's official API, and imports its jobs. Domains are never guessed from the name.</p>
       <h3>ATS boards</h3>
       {c.boards.length === 0 ? <p className="muted small">No verified board yet.</p> : (
         <ul className="list">
@@ -286,7 +286,7 @@ function CompanyDetails({ company: c, onChanged }: { company: Company; onChanged
         </ul>
       )}
       <form className="form-grid add-source" onSubmit={verify} aria-label={`Verify a job board for ${c.name}`} noValidate>
-        <label>Greenhouse, Lever, or Ashby URL
+        <label>Greenhouse, Lever, Ashby, SmartRecruiters or Workable URL
           <input type="url" maxLength={2048} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://jobs.lever.co/company/…" />
         </label>
         <div className="form-actions"><button type="submit" className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? "Verifying…" : "Verify board"}</button></div>

@@ -16,6 +16,7 @@ from app.api.discovery import get_http_client
 from app.config import DiscoverySettingsEnv, get_discovery_env
 from app.main import app
 from app.models import Application, Company, DiscoveredJob, JobSource, ProviderRequest
+from app.seed.companies import SEED
 from app.services.companies import seed_companies
 from tests.discovery_fixtures import (
     HIMALAYAS_URL,
@@ -68,14 +69,14 @@ def company_count(db: Session) -> int:
 # --- Seed ---
 
 
-def test_seed_has_90_unique_equal_employers(db_session: Session) -> None:
+def test_seed_has_unique_equal_employers(db_session: Session) -> None:
     before = company_count(db_session)
     result = seed_companies(db_session)
-    assert result["seed_entries"] == 90
+    assert result["seed_entries"] == len(SEED) > 90
     seeded = list(db_session.scalars(select(Company).where(Company.origin == "curated_seed")))
-    assert len(seeded) == 90 == company_count(db_session) - before
+    assert len(seeded) == len(SEED) == company_count(db_session) - before
     assert not hasattr(Company, "priority")  # no ranking: every employer is treated the same
-    assert len({c.domain for c in seeded}) == 90
+    assert len({c.domain for c in seeded}) == len({c.name.lower() for c in seeded}) == len(SEED)
     assert not any(c.watchlist for c in seeded)  # suggestions, not personal favourites
     # No invented ATS identifiers: seeding creates no boards and contacts nothing.
     assert db_session.scalar(select(func.count()).select_from(JobSource)) == 0
@@ -88,11 +89,11 @@ def test_seed_is_idempotent_and_preserves_user_edits(client: TestClient, db_sess
     edited = client.patch(f"/api/companies/{stripe.id}", json={"watchlist": True, "notes": "Dream job"})
     assert edited.status_code == 200
     again = seed_companies(db_session)
-    assert again == {"seed_entries": 90, "inserted": 0, "promoted": 0, "already_present": 90}
+    assert again == {"seed_entries": len(SEED), "inserted": 0, "promoted": 0, "already_present": len(SEED)}
     db_session.expire_all()
     stripe = db_session.get(Company, stripe.id)
     assert (stripe.watchlist, stripe.notes) == (True, "Dream job")
-    assert db_session.scalar(select(func.count()).select_from(Company).where(Company.origin == "curated_seed")) == 90
+    assert db_session.scalar(select(func.count()).select_from(Company).where(Company.origin == "curated_seed")) == len(SEED)
 
 
 def test_seed_promotes_auto_discovered_domain_without_overwriting_edits(db_session: Session) -> None:
@@ -102,13 +103,21 @@ def test_seed_promotes_auto_discovered_domain_without_overwriting_edits(db_sessi
                            verification_status="verified", notes="mine"))
     db_session.commit()
     result = seed_companies(db_session)
-    assert (result["inserted"], result["promoted"], result["already_present"]) == (88, 1, 1)
+    assert (result["inserted"], result["promoted"], result["already_present"]) == (len(SEED) - 2, 1, 1)
     db_session.expire_all()
     stripe = db_session.scalar(select(Company).where(Company.domain == "stripe.com"))
     assert (stripe.origin, stripe.notes, stripe.watchlist, stripe.name) == ("curated_seed", "my note", True, "Stripe, Inc.")
     plaid = db_session.scalar(select(Company).where(Company.domain == "plaid.com"))
     assert (plaid.origin, plaid.notes) == ("manual", "mine")  # manual rows are never touched
-    assert db_session.scalar(select(func.count()).select_from(Company).where(Company.origin == "curated_seed")) == 89
+    assert db_session.scalar(select(func.count()).select_from(Company).where(Company.origin == "curated_seed")) == len(SEED) - 1
+
+
+def test_reseeding_never_recreates_a_company_whose_domain_was_changed(client: TestClient, db_session: Session) -> None:
+    seed_companies(db_session)
+    notion = db_session.scalar(select(Company).where(Company.domain == "notion.so"))
+    assert client.patch(f"/api/companies/{notion.id}", json={"domain": "notion.com"}).status_code == 200  # user-approved change
+    assert seed_companies(db_session)["inserted"] == 0
+    assert [c.domain for c in db_session.scalars(select(Company).where(Company.name == "Notion"))] == ["notion.com"]
 
 
 def test_clearing_domain_unverifies_identity(client: TestClient) -> None:
@@ -122,7 +131,8 @@ def test_clearing_domain_unverifies_identity(client: TestClient) -> None:
 
 def test_company_crud_filters_and_validation(client: TestClient, db_session: Session) -> None:
     seed_companies(db_session)
-    assert len(client.get("/api/companies", params={"origin": "curated_seed", "limit": 200}).json()) == 90
+    pages = [client.get("/api/companies", params={"origin": "curated_seed", "limit": 200, "offset": o}).json() for o in (0, 200)]
+    assert len(pages[0]) == 200 and sum(map(len, pages)) == len(SEED)
     assert all("priority" not in c for c in client.get("/api/companies").json())
     assert [c["name"] for c in client.get("/api/companies", params={"q": "datadoghq"}).json()] == ["Datadog"]
     by_name = client.get("/api/companies", params={"sort": "name", "limit": 3}).json()
@@ -135,7 +145,8 @@ def test_company_crud_filters_and_validation(client: TestClient, db_session: Ses
     assert client.post("/api/companies", json={"name": "Bad", "domain": "127.0.0.1"}).status_code == 422
     assert client.post("/api/companies", json={"name": "Bad", "priority": "P1"}).status_code == 422  # field removed
     assert client.patch(f"/api/companies/{uuid.uuid4()}", json={"watchlist": True}).status_code == 404
-    assert len(client.get("/api/companies", params={"ats_status": "none", "limit": 200}).json()) == 91
+    none = [client.get("/api/companies", params={"ats_status": "none", "limit": 200, "offset": o}).json() for o in (0, 200)]
+    assert sum(map(len, none)) == len(SEED) + 1  # the seed plus the manual company, none with a board yet
 
 
 # --- Manual ATS verification ---
