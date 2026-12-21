@@ -156,3 +156,45 @@ class ResumeWorker:
             if not worked:
                 RESUME_WAKE.wait(self._poll)
                 RESUME_WAKE.clear()
+
+
+GMAIL_WAKE = threading.Event()  # set by Start import / Sync now, so the Gmail worker runs at once
+
+
+class GmailWorker:
+    """Gmail sync (services/gmail_sync): one thread that checks every TICK seconds whether a run is due (every 15
+    minutes, or at once after Start import / Sync now). Nothing runs until the applicant has started the import, and
+    only while Gmail is connected. Disable with GMAIL_SYNC_WORKER_ENABLED=false (tests run gmail_sync.run_next)."""
+
+    TICK = 30.0
+
+    def __init__(self, factory: Callable[[], Session], enabled: bool) -> None:
+        self._factory, self._enabled = factory, enabled
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._enabled and self._thread is None:
+            self._thread = threading.Thread(target=self._loop, name="gmail-sync", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        GMAIL_WAKE.set()
+        if self._thread:
+            self._thread.join(timeout=5)  # a run in progress resumes from its saved position after a restart
+            self._thread = None
+
+    def _loop(self) -> None:
+        from app.config import get_gmail_settings
+        from app.services import gmail_account, gmail_sync
+
+        while not self._stop.is_set():
+            try:
+                account = gmail_account.get_account(get_gmail_settings())
+                if account.connected():
+                    gmail_sync.run_next(self._factory, account)
+            except Exception:  # never let the thread die; the next tick tries again
+                log.exception("Gmail sync iteration failed")
+            GMAIL_WAKE.wait(self.TICK)
+            GMAIL_WAKE.clear()

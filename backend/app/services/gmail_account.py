@@ -25,6 +25,8 @@ from app.services import encryption, protected_files
 
 FILE = "connection.bin"
 PURPOSE = "careerops gmail credentials v1"
+DATA_PURPOSE = "careerops gmail data v1"  # stored email content (services/gmail_sync)
+LOOKUP_PURPOSE = "careerops gmail lookup v1"  # keyed hashes of addresses
 ATTEMPT_TTL = 10 * 60  # seconds a started sign-in stays valid
 MAX_ATTEMPTS = 3  # pending sign-ins kept at once (newest win)
 REFRESH_MARGIN = 120  # refresh this many seconds before the access token expires
@@ -71,6 +73,17 @@ class GmailAccount:
         if problem:
             raise GmailError(problem, "not_configured")
         return encryption.Sealer(encryption.parse_key(self.settings.encryption_key), PURPOSE)
+
+    def data_sealer(self) -> encryption.Sealer:
+        """Seals stored email content (a key of its own, derived from GMAIL_ENCRYPTION_KEY)."""
+        self._sealer()
+        return encryption.Sealer(encryption.parse_key(self.settings.encryption_key), DATA_PURPOSE)
+
+    def lookup(self, address: str) -> str:
+        """A keyed hash of an email address (case-insensitive), for equality lookups."""
+        self._sealer()
+        return encryption.keyed_hash(encryption.parse_key(self.settings.encryption_key), LOOKUP_PURPOSE,
+                                     address.strip().lower())
 
     def _dir(self) -> str:
         try:
@@ -198,6 +211,14 @@ class GmailAccount:
         if record.get("needs_reauth") or not record.get("refresh_token"):
             raise GmailError("The Gmail connection ended. Connect Gmail again.", "needs_reauth")
         return record
+
+    def connected(self) -> bool:
+        """Configured, readable and holding a usable grant (no network)."""
+        try:
+            record = self._load() if self.problem() is None else None
+        except GmailError:
+            return False
+        return bool(record and record.get("refresh_token") and not record.get("needs_reauth"))
 
     def _fresh(self, record: dict[str, Any], rejected: str | None) -> bool:
         return record.get("access_token") not in (None, rejected) and self._clock() < record["expires_at"] - REFRESH_MARGIN

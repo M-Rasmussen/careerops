@@ -9,9 +9,9 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, Numeric, String,
-    Text, UniqueConstraint, event, func, text,
+    SmallInteger, Text, UniqueConstraint, event, func, text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session, relationship
 
 from app.db import Base
@@ -1366,3 +1366,98 @@ class ProfileProposal(Base):
         CheckConstraint(f"status IN {PROPOSAL_STATUSES}", name="ck_profile_proposals_status"),
         Index("ix_profile_proposals_conversation", "conversation_id"),
     )
+
+
+GMAIL_RELEVANCE = ("recruiting_system", "job_board", "employer", "content", "known_correspondent", "thread")
+GMAIL_SKIPPED = ("unrelated", "digest", "trash", "draft", "chat", "too_old", "self")
+
+
+class GmailSyncState(Base):
+    """The Gmail sync (one row, id = 1, created on demand: a database restored without Gmail data starts over). Written
+    only with this row locked; a worker writes only while `generation` and its lease are unchanged (services/gmail_sync).
+    `last_success_at` = when the last complete sync started (everything before it is covered); `scan` = a time scan in
+    progress ({after, page_token, history_id, started_at, reason}); `warning` = a downtime gap the 30-day limit left."""
+
+    __tablename__ = "gmail_sync_state"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    generation: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    account_hash: Mapped[str | None] = mapped_column(Text)
+    history_id: Mapped[str | None] = mapped_column(Text)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_owner: Mapped[str | None] = mapped_column(Text)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    progress: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    failures: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    warning: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_gmail_sync_state_single_row"),
+        CheckConstraint("(lease_owner IS NULL) = (lease_until IS NULL)", name="ck_gmail_sync_state_lease"),
+    )
+
+
+class GmailThread(Base):
+    """A Gmail conversation with at least one stored message."""
+
+    __tablename__ = "gmail_threads"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    gmail_thread_id: Mapped[str] = mapped_column(Text, unique=True)
+    first_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    message_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (Index("ix_gmail_threads_last_message_at", "last_message_at"),)
+
+
+class GmailMessage(Base):
+    """One stored employment-related message (stored once: Gmail id unique). `content` = sealed JSON (from, to, cc,
+    subject, snippet, bounded plain-text body, inline calendar text); `party_hashes` = keyed hashes of the other side's
+    addresses (sender of an incoming message, recipients of a sent one), for equality lookups only."""
+
+    __tablename__ = "gmail_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    gmail_id: Mapped[str] = mapped_column(Text, unique=True)
+    thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("gmail_threads.id", ondelete="CASCADE"))
+    internal_date: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    direction: Mapped[str] = mapped_column(Text)
+    in_spam: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    relevance: Mapped[str] = mapped_column(Text)
+    party_hashes: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    body_truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("direction IN ('incoming', 'outgoing')", name="ck_gmail_messages_direction"),
+        CheckConstraint(f"relevance IN {GMAIL_RELEVANCE}", name="ck_gmail_messages_relevance"),
+        Index("ix_gmail_messages_thread", "thread_id"),
+        Index("ix_gmail_messages_internal_date", "internal_date"),
+        Index("ix_gmail_messages_party_hashes", "party_hashes", postgresql_using="gin"),
+    )
+
+
+class GmailSkipped(Base):
+    """A Gmail id examined and not kept (no content), so a replayed sync doesn't fetch it again. Purged after 35 days."""
+
+    __tablename__ = "gmail_skipped"
+
+    gmail_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    skipped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (CheckConstraint(f"reason IN {GMAIL_SKIPPED}", name="ck_gmail_skipped_reason"),
+                      Index("ix_gmail_skipped_skipped_at", "skipped_at"))

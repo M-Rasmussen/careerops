@@ -1021,6 +1021,50 @@ sync with downtime recovery, classification and tracking, matching, submitted-ap
   Demo: never connects.
 - Tests: `backend/tests/test_gmail_connection.py`, `frontend/src/test/gmailSettings.test.tsx`.
 
+**Gmail integration, Phase 2 — sync and downtime recovery** (migration 0040; Phases 3-6 not started):
+- **Tables:** `gmail_sync_state` (one row, created on demand: enabled, generation, lease, `account_hash`, `history_id` +
+  `last_success_at` = the checkpoint, `scan` = a resumable time scan, backoff, `last_error`, `warning` = downtime gap,
+  `progress`), `gmail_threads`, `gmail_messages` (Gmail id unique = stored once; `content` = sealed JSON with purpose
+  "careerops gmail data v1" bound to the message id; readable: ids, dates, direction, `in_spam`, `relevance`,
+  `party_hashes` = keyed hashes of the other side's addresses, `encryption.keyed_hash`), `gmail_skipped` (ids examined
+  and not kept, no content, purged after 35 days).
+- **What is kept** (`services/gmail_content.assess`, fixed rules on metadata only): recruiting systems (ATS, assessment,
+  scheduling), job-board messages that are personal (never digests; never decided by the sender alone), relays (LinkedIn
+  InMail, indeedemail.com), known correspondents, employer domains (company registry) with a hiring word, and subjects
+  naming an application/interview/assessment/offer or a role plus a job word (bulk mail needs application-specific
+  wording). Sent mail: the same from the recipients' side. A kept message brings its whole conversation within the window
+  (`threads.get` minimal, then each message), so replies and earlier sent messages are kept. Trash, drafts and chats never
+  are; Spam is kept when relevant and flagged. `stored_content`: names/addresses, subject, snippet, plain text (HTML to
+  text) ≤ 10,000 chars, inline calendar text ≤ 4,000; parts with an attachmentId or file name are never read.
+- **Sync** (`services/gmail_sync`, read-only `agent/gmail_api` GETs with a 4,500 units/min budget): never synced = scan
+  of the last 30 days; else history since the checkpoint; history 404 = scan from last success minus 1 day; last success
+  over 30 days ago = scan of the last 30 days + `warning` {from, to}. Nothing changed (profile history id = checkpoint)
+  = done. Messages dated more than 30 days ago are never imported (`too_old`); stored ones are never removed by the limit.
+  The checkpoint advances only when a run completes; a scan saves its page token after each complete page; 25 messages
+  per transaction; replays never duplicate. Trash / permanent deletion remove a stored message, Spam moves update the
+  flag, untrashed messages are examined again. A different account than `account_hash` disables the sync.
+- **Workers:** `GmailWorker` (one thread, 30 s tick, `GMAIL_WAKE`; `GMAIL_SYNC_WORKER_ENABLED`, false in tests) runs
+  `run_next` only when enabled, connected and due (every 15 min, or on Start / Sync now). Lease on the state row
+  (10 min, renewed by every write; a lease of another process is taken over); every write re-checks generation, lease
+  and enabled under the row lock, and pause / disconnect / delete bump the generation, so a stopped worker stores nothing
+  more. A rate-limited request (429, 403 rate reasons) waits 2, 4, 8, 16, 32 s within the run (`gmail_api.RATE_RETRIES`)
+  before the run fails; `progress` records `throttled` and a failure's status/reason codes. Failures keep the checkpoint
+  and scan position and back off 1 min doubling to 1 h.
+- **API:** `GET /api/gmail` adds `sync` (status, counts, skipped digests/unrelated, warning, progress); POST
+  `/api/gmail/sync/start` (the applicant's go-ahead: nothing is read before it), `/sync` (Sync now, 202), `/sync/pause`,
+  `/sync/warning/dismiss`; `GET /api/gmail/messages?limit=` (latest stored, decrypted, Gmail link: `#spam/` for Spam);
+  `POST /api/gmail/disconnect {delete_data}` stops the sync first (generation), optionally deletes every Gmail row and
+  resets the state, then revokes.
+- **Backups:** `scripts/backup.sh` uses `--exclude-table-data='public.gmail_*'` (structure only); a restore starts over
+  (Start import again re-reads 30 days). `backup_check.py` seeds synthetic Gmail rows and requires them absent after the
+  restore.
+- **UI** (`/settings/gmail`): Email sync card (Start Gmail import, status, last/next sync, stored and passed-over counts,
+  gap warning with Dismiss, Sync now, Pause / Resume), Recent employment email (Received/Sent, "From Spam — may be unsafe"
+  with a warning, Open in Gmail), Disconnect and delete Gmail data (confirms). Polls every 5 s while a run is active.
+- Tests: `backend/tests/test_gmail_sync.py` (mocked mailbox: initial import, 3 days / 2 weeks / 45 days offline, failed
+  and interrupted runs, rate limits, one run at a time, stale workers, sent mail, labels, account change, API, restore),
+  `frontend/src/test/gmailSettings.test.tsx`.
+
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 
 ## Workflow with Claude Code / Ponytail / Graphify

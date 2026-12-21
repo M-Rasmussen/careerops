@@ -26,6 +26,7 @@ for _name in [n for n in os.environ if n.startswith("CHATGPT_")]:
 for _name in [n for n in os.environ if n.startswith("GMAIL_")]:
     os.environ.pop(_name)  # the developer's Gmail client and key never apply to tests
 os.environ["GMAIL_STATE_DIR"] = tempfile.mkdtemp(prefix="careerops-gmail-test-")  # never the real credentials
+os.environ["GMAIL_SYNC_WORKER_ENABLED"] = "false"  # tests run gmail_sync.run_next inline
 os.environ["CHATGPT_STATE_DIR"] = tempfile.mkdtemp(prefix="careerops-chatgpt-test-")  # never the real credentials
 os.environ["MATCHING_WORKER_ENABLED"] = "false"  # tests run the matching queue inline (match_queue.run_next)
 os.environ["RESUME_WORKER_ENABLED"] = "false"  # tests run resume_preparation.run_next inline

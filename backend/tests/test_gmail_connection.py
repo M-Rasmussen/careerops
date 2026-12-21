@@ -355,7 +355,7 @@ def api(client: TestClient, account: GmailAccount) -> TestClient:
 
 def test_status_api_never_returns_secrets(api: TestClient, account: GmailAccount) -> None:
     body = api.get("/api/gmail").json()
-    assert body["state"] == "not_connected" and body["access"] == "read_only" and body["sync_enabled"] is False
+    assert body["state"] == "not_connected" and body["access"] == "read_only" and body["sync"]["enabled"] is False
     assert body["redirect_uri"] == "http://localhost:8001/auth/google/callback"
     connect(account)
     text = api.get("/api/gmail").text
@@ -374,7 +374,7 @@ def test_connect_check_and_disconnect_through_the_api(api: TestClient, fake: Fak
     assert r.status_code == 303 and r.headers["location"] == "http://localhost/settings/gmail?gmail=connected"
     assert r.headers["cache-control"] == "no-store"
     assert api.post("/api/gmail/check").json()["state"] == "connected"
-    assert api.post("/api/gmail/disconnect").json() == {"revocation": "confirmed"}
+    assert api.post("/api/gmail/disconnect").json() == {"revocation": "confirmed", "deleted": False}
     assert api.get("/api/gmail").json()["state"] == "not_connected"
 
 

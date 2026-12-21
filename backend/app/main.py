@@ -15,12 +15,13 @@ from app.agent.chatgpt_auth import CALLBACK_PATH
 from app.api import ai_generation, applicant_info, chatgpt, gmail, applicant_profile, application_documents, applications, companies, conversations, cover_letters, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
-from app.services.worker import MatchWorker, ResumeWorker, SyncWorker
+from app.services.worker import GmailWorker, MatchWorker, ResumeWorker, SyncWorker
 
 worker = SyncWorker(SessionLocal, get_discovery_env())
 match_worker = MatchWorker(SessionLocal, get_matching_queue_env())
 resume_worker = ResumeWorker(SessionLocal, os.environ.get("RESUME_WORKER_ENABLED", "true").lower() != "false",
                              max(1, min(int(os.environ.get("RESUME_CONCURRENCY", "2")), 4)))
+gmail_worker = GmailWorker(SessionLocal, os.environ.get("GMAIL_SYNC_WORKER_ENABLED", "true").lower() != "false")
 
 
 @asynccontextmanager
@@ -28,7 +29,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     worker.start()  # no-op when DISCOVERY_WORKER_ENABLED=false (tests)
     resume_worker.start()
     match_worker.start()  # legacy AI matching: a no-op unless MATCHING_WORKER_ENABLED=true; never enqueues
+    gmail_worker.start()  # syncs only after the applicant started the Gmail import
     yield
+    gmail_worker.stop()
     resume_worker.stop()
     match_worker.stop()
     worker.stop()

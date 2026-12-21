@@ -1052,9 +1052,46 @@ export interface GmailStatus {
   access: "read_only";
   redirect_uri: string;
   manage_access_url: string;
-  /** False until email sync exists: CareerOps reads only the account's address. */
-  sync_enabled: boolean;
   privacy: string;
+  sync: GmailSync;
+}
+
+/** The Gmail sync: nothing runs until the import is started; then every `interval_minutes`, at most `lookback_days`. */
+export interface GmailSync {
+  enabled: boolean;
+  running: boolean;
+  /** Start import / Sync now is waiting for the worker. */
+  requested: boolean;
+  initial_import_done: boolean;
+  last_success_at: string | null;
+  last_attempt_at: string | null;
+  next_run_at: string | null;
+  retry_at: string | null;
+  last_error: string | null;
+  /** Dates the 30-day limit couldn't recover after a long downtime. */
+  warning: { from: string; to: string } | null;
+  scan: { reason: "initial" | "recovery" | "expired"; after: string } | null;
+  progress: { examined?: number; stored?: number; skipped_digests?: number; outcome?: string } | null;
+  counts: { threads: number; messages: number; incoming: number; outgoing: number; spam: number };
+  skipped: { digest: number; unrelated: number };
+  interval_minutes: number;
+  lookback_days: number;
+}
+
+/** A stored employment message (untrusted text, shown as text only). */
+export interface GmailMessageItem {
+  id: string;
+  thread_id: string;
+  internal_date: string;
+  direction: "incoming" | "outgoing";
+  in_spam: boolean;
+  relevance: string;
+  from: { name: string; address: string } | null;
+  to: { name: string; address: string }[];
+  subject: string | null;
+  snippet: string | null;
+  gmail_url: string;
+  unreadable: boolean;
 }
 
 export interface ChatGPTStatus {
@@ -1324,8 +1361,15 @@ export interface DataAdapter {
   connectGmail(): Promise<{ authorization_url: string }>;
   /** Verifies the connection with Gmail's profile endpoint (the address only; no email is read). */
   checkGmail(): Promise<GmailStatus>;
-  /** Revokes the grant at Google (reported when unconfirmed) and removes the stored credentials. */
-  disconnectGmail(): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed" }>;
+  /** Stops syncing, revokes the grant at Google (reported when unconfirmed) and removes the stored credentials;
+   * `deleteData` also deletes every stored Gmail message and the sync state. */
+  disconnectGmail(deleteData?: boolean): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed"; deleted: boolean }>;
+  /** Starts the Gmail import (the last 30 days), then a sync every 15 minutes. */
+  startGmailSync(): Promise<GmailStatus>;
+  syncGmail(): Promise<GmailStatus>;
+  pauseGmailSync(): Promise<GmailStatus>;
+  dismissGmailWarning(): Promise<GmailStatus>;
+  listGmailMessages(limit?: number): Promise<GmailMessageItem[]>;
   getConversation(applicationId: string): Promise<Conversation>;
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */

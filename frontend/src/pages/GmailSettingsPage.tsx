@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
 import { ErrorBox, Loading } from "../components/ui";
 import { formatDateTime } from "../dates";
-import type { GmailStatus } from "../types";
+import type { GmailMessageItem, GmailStatus, GmailSync } from "../types";
 
 const STATE_LABELS: Record<GmailStatus["state"], string> = {
   not_configured: "Not set up on the server",
@@ -14,19 +14,144 @@ const STATE_LABELS: Record<GmailStatus["state"], string> = {
   unreadable: "Stored connection can't be read",
 };
 
-type Action = "connect" | "check" | "disconnect";
+type Action = "connect" | "check" | "disconnect" | "delete" | "start" | "sync" | "pause" | "dismiss";
 
-/** Gmail settings: the read-only Gmail connection. Tokens never reach the browser; the page only shows their effect. */
+function syncLabel(s: GmailSync): string {
+  if (s.running && s.scan?.reason === "initial") return "Importing the last 30 days…";
+  if (s.running && s.scan) return `Catching up on mail since ${formatDateTime(s.scan.after)}…`;
+  if (s.running) return "Syncing…";
+  if (s.requested) return "Starting…";
+  if (s.retry_at) return `Waiting to retry at ${formatDateTime(s.retry_at)}`;
+  if (s.scan) return "Import in progress (continues at the next sync)";
+  return s.initial_import_done ? "Up to date" : "Waiting to start";
+}
+
+function counterpart(m: GmailMessageItem): string {
+  const who = m.direction === "outgoing" ? m.to[0] : m.from;
+  if (!who) return "—";
+  return who.name ? `${who.name} <${who.address}>` : who.address;
+}
+
+function SyncCard({ status, busy, act }: { status: GmailStatus; busy: Action | null; act: (a: Action) => void }) {
+  const s = status.sync;
+  const connected = status.state === "connected";
+  return (
+    <section className="card" aria-labelledby="gmail-sync">
+      <h2 id="gmail-sync">Email sync</h2>
+      {!s.enabled && !s.initial_import_done && (
+        <>
+          <p>
+            CareerOps imports employment-related email from the last {s.lookback_days} days, then checks for new mail every{" "}
+            {s.interval_minutes} minutes. It reads every label and archived mail, including Spam (shown with a warning), but
+            never Trash. Only employment correspondence is kept, encrypted; job-alert digests and unrelated mail are passed over.
+          </p>
+          <button type="button" className="btn btn-primary" disabled={!connected || busy !== null} onClick={() => act("start")}>
+            {busy === "start" ? "Starting…" : "Start Gmail import"}
+          </button>
+        </>
+      )}
+      {(s.enabled || s.initial_import_done) && (
+        <dl className="facts">
+          <dt>Status</dt>
+          <dd>{s.enabled ? syncLabel(s) : "Paused"}</dd>
+          <dt>Last successful sync</dt>
+          <dd>{s.last_success_at ? formatDateTime(s.last_success_at) : "—"}</dd>
+          <dt>Next sync</dt>
+          <dd>{s.enabled && s.next_run_at ? formatDateTime(s.next_run_at) : "—"}</dd>
+          <dt>Stored</dt>
+          <dd>
+            {s.counts.threads} conversations, {s.counts.messages} messages ({s.counts.incoming} received, {s.counts.outgoing} sent
+            {s.counts.spam > 0 && <>, {s.counts.spam} from Spam</>})
+          </dd>
+          <dt>Passed over</dt>
+          <dd>{s.skipped.digest} job-alert digests, {s.skipped.unrelated} unrelated messages <span className="muted">(last 35 days; nothing kept)</span></dd>
+        </dl>
+      )}
+      {s.warning && (
+        <div className="notice notice-warn" role="status">
+          <p>
+            CareerOps was offline for more than {s.lookback_days} days. It imported the most recent {s.lookback_days} days, so
+            correspondence from {formatDateTime(s.warning.from)} to {formatDateTime(s.warning.to)} may be missing. Check Gmail
+            directly for that period.
+          </p>
+          <button type="button" className="btn btn-small" disabled={busy !== null} onClick={() => act("dismiss")}>Dismiss</button>
+        </div>
+      )}
+      {s.last_error && <p className="notice notice-warn">{s.last_error}</p>}
+      {(s.enabled || s.initial_import_done) && (
+        <div className="chatgpt-actions">
+          {s.enabled ? (
+            <>
+              <button type="button" className="btn" disabled={!connected || busy !== null || s.running || s.requested} onClick={() => act("sync")}>
+                {busy === "sync" ? "Requesting…" : "Sync now"}
+              </button>
+              <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => act("pause")}>
+                {busy === "pause" ? "Pausing…" : "Pause sync"}
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={!connected || busy !== null} onClick={() => act("start")}>
+              {busy === "start" ? "Resuming…" : "Resume sync"}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RecentEmail({ messages }: { messages: GmailMessageItem[] }) {
+  return (
+    <section className="card" aria-labelledby="gmail-recent">
+      <h2 id="gmail-recent">Recent employment email</h2>
+      <p className="muted small">The latest stored messages. Categories and follow-up actions come in a later version.</p>
+      <ul className="gmail-messages">
+        {messages.map((m) => (
+          <li key={m.id}>
+            <div className="gmail-message-head">
+              <span className="muted small">{formatDateTime(m.internal_date)}</span>
+              <span className="badge">{m.direction === "outgoing" ? "Sent" : "Received"}</span>
+              {m.in_spam && <span className="badge badge-spam" title="Gmail put this in Spam">From Spam — may be unsafe</span>}
+              <a className="card-link" href={m.gmail_url} target="_blank" rel="noreferrer">Open in Gmail</a>
+            </div>
+            {m.unreadable ? (
+              <p className="muted">This message can't be decrypted (the encryption key changed).</p>
+            ) : (
+              <>
+                <strong>{m.subject || "(no subject)"}</strong>
+                <div className="muted small">{m.direction === "outgoing" ? "To " : "From "}{counterpart(m)}</div>
+                {m.in_spam && <p className="small warn-text">Don't open links or attachments unless you trust the sender.</p>}
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Gmail settings: the read-only Gmail connection and its sync. Tokens never reach the browser. */
 export function GmailSettingsPage() {
   const data = useData();
   const [params, setParams] = useSearchParams();
   const { data: status, error, loading, reload } = useAsync(() => data.getGmailStatus(), [data]);
+  const stored = status?.sync.counts.messages ?? 0;
+  const messages = useAsync(() => (stored > 0 ? data.listGmailMessages(20) : Promise.resolve([])), [data, stored]);
   const [busy, setBusy] = useState<Action | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const outcome = params.get("gmail");
+  const active = !!status && (status.sync.running || status.sync.requested);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(reload, 5000); // follow a running import
+    return () => clearInterval(timer);
+  }, [active, reload]);
 
   async function act(kind: Action) {
+    if (kind === "delete" && !window.confirm(
+      "Disconnect Gmail and delete every stored Gmail message and the sync history? Applications, jobs and documents are not affected.")) return;
     setBusy(kind);
     setActionError(null);
     setMessage(null);
@@ -39,11 +164,21 @@ export function GmailSettingsPage() {
       if (kind === "check") {
         await data.checkGmail();
         setMessage("The Gmail connection works.");
+      } else if (kind === "start") {
+        await data.startGmailSync();
+        setMessage("Gmail import started. It runs in the background; you can leave this page.");
+      } else if (kind === "sync") {
+        await data.syncGmail();
+      } else if (kind === "pause") {
+        await data.pauseGmailSync();
+        setMessage("Sync paused. Stored email is kept.");
+      } else if (kind === "dismiss") {
+        await data.dismissGmailWarning();
       } else {
-        const { revocation } = await data.disconnectGmail();
+        const { revocation, deleted } = await data.disconnectGmail(kind === "delete");
         setMessage(revocation === "not_confirmed"
           ? "Disconnected here. Google didn't confirm the revocation; you can also remove CareerOps in your Google Account."
-          : "Disconnected. CareerOps no longer holds Gmail access.");
+          : deleted ? "Disconnected, and all stored Gmail data was deleted." : "Disconnected. Stored email is kept; syncing stops.");
       }
       setParams({}, { replace: true });
       reload();
@@ -56,13 +191,14 @@ export function GmailSettingsPage() {
 
   const canConnect = status && ["not_connected", "needs_reauth"].includes(status.state);
   const canDisconnect = status && ["connected", "needs_reauth", "unreadable"].includes(status.state);
+  const hasData = !!status && (status.sync.counts.messages > 0 || status.sync.initial_import_done);
 
   return (
     <div>
       <div className="page-head">
         <div>
           <h1>Gmail</h1>
-          <p className="page-sub">Read-only access to your Gmail, so CareerOps can later track employer correspondence. Your sign-in stays on this computer's CareerOps server and is never shown in the browser.</p>
+          <p className="page-sub">Read-only access to your Gmail, so CareerOps can track employer correspondence. Your sign-in stays on this computer's CareerOps server and is never shown in the browser.</p>
         </div>
       </div>
 
@@ -93,14 +229,12 @@ export function GmailSettingsPage() {
               <dd>{status.connected_at ? formatDateTime(status.connected_at) : "—"}</dd>
               <dt>Last checked</dt>
               <dd>{status.checked_at ? formatDateTime(status.checked_at) : "—"}</dd>
-              <dt>Email sync</dt>
-              <dd>{status.sync_enabled ? "On" : "Not enabled yet: CareerOps doesn't read your email in this version."}</dd>
             </dl>
 
             {status.state === "not_configured" && status.problem && <p className="notice notice-warn">{status.problem}</p>}
             {status.state === "unreadable" && status.error && <p className="notice notice-warn">{status.error}</p>}
             {status.state === "needs_reauth" && (
-              <p className="notice notice-warn">Google ended the Gmail authorization (revoked, expired or your password changed). Connect again.</p>
+              <p className="notice notice-warn">Google ended the Gmail authorization (revoked, expired or your password changed). Connect again; the sync catches up afterwards.</p>
             )}
             {status.state === "connected" && status.last_error && (
               <p className="notice notice-warn">The last request to Google failed ({status.last_error}). Check the connection to try again.</p>
@@ -122,8 +256,16 @@ export function GmailSettingsPage() {
                   {busy === "disconnect" ? "Disconnecting…" : "Disconnect"}
                 </button>
               )}
+              {(canDisconnect || hasData) && (
+                <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void act("delete")}>
+                  {busy === "delete" ? "Deleting…" : "Disconnect and delete Gmail data"}
+                </button>
+              )}
             </div>
           </section>
+
+          {status.state !== "not_configured" && <SyncCard status={status} busy={busy} act={(a) => void act(a)} />}
+          {messages.data && messages.data.length > 0 && <RecentEmail messages={messages.data} />}
 
           <section className="card" aria-labelledby="gmail-privacy">
             <h2 id="gmail-privacy">Privacy</h2>

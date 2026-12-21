@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Write a compressed pg_dump of the live database (or of [database]) to backups/ (git-ignored). The dump contains
-# everything, including Document Library file bytes (stored in PostgreSQL). Usage:
+# everything, including Document Library file bytes (stored in PostgreSQL), except Gmail data: the gmail_* tables are
+# dumped empty (structure only), so a restore starts the Gmail sync over (Start import re-reads the last 30 days).
+# Gmail sign-in tokens live in the careerops_gmail volume and are never in a dump. Usage:
 #   scripts/backup.sh [database]
 # The file is written as *.partial and renamed only once pg_dump succeeded and the archive reads back; it is readable
 # by you only (it holds personal data). Copy dumps off this machine for protection against disk loss.
@@ -15,7 +17,7 @@ file="backups/${db}_$(date -u +%Y%m%dT%H%M%SZ).dump"
 tmp="$file.partial"
 trap 'rm -f "$tmp"' EXIT
 
-if ! docker compose exec -T db sh -c "pg_dump -U \"\$POSTGRES_USER\" -d '$db' --format=custom" > "$tmp"; then
+if ! docker compose exec -T db sh -c "pg_dump -U \"\$POSTGRES_USER\" -d '$db' --format=custom --exclude-table-data='public.gmail_*'" > "$tmp"; then
   echo "Backup failed: pg_dump exited with an error; nothing was kept." >&2
   exit 1
 fi

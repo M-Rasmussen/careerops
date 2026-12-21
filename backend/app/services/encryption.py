@@ -4,6 +4,8 @@ sealed value is bound to a context string (e.g. its file name), so it can't be m
 open. Format: b"CO1" + 12-byte random nonce + ciphertext and tag. Losing the key makes sealed data unreadable."""
 import base64
 import binascii
+import hashlib
+import hmac
 import os
 
 from cryptography.exceptions import InvalidTag
@@ -31,10 +33,18 @@ def parse_key(text: str) -> bytes:
     return raw
 
 
+def _derive(key: bytes, purpose: str) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=purpose.encode()).derive(key)
+
+
+def keyed_hash(key: bytes, purpose: str, value: str) -> str:
+    """HMAC-SHA256 under a purpose-derived key (hex, 128 bits): equality lookups without storing the value."""
+    return hmac.new(_derive(key, purpose), value.encode(), hashlib.sha256).hexdigest()[:32]
+
+
 class Sealer:
     def __init__(self, key: bytes, purpose: str) -> None:
-        derived = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=purpose.encode()).derive(key)
-        self._aead = AESGCM(derived)
+        self._aead = AESGCM(_derive(key, purpose))
 
     def seal(self, plaintext: bytes, context: str) -> bytes:
         nonce = os.urandom(NONCE)

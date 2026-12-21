@@ -353,7 +353,13 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
         state: "not_configured", configured: false, problem: "The demo doesn't connect to Gmail.", account: null,
         connected_at: null, checked_at: null, last_error: null, error: null, pending_sign_in: false, sign_in_error: null,
         access: "read_only", redirect_uri: "", manage_access_url: "https://myaccount.google.com/connections",
-        sync_enabled: false, privacy: "The demo doesn't connect to Gmail or read any email.",
+        privacy: "The demo doesn't connect to Gmail or read any email.",
+        sync: {
+          enabled: false, running: false, requested: false, initial_import_done: false, last_success_at: null, last_attempt_at: null,
+          next_run_at: null, retry_at: null, last_error: null, warning: null, scan: null, progress: null,
+          counts: { threads: 0, messages: 0, incoming: 0, outgoing: 0, spam: 0 }, skipped: { digest: 0, unrelated: 0 },
+          interval_minutes: 15, lookback_days: 30,
+        },
       } as const;
     },
     async connectGmail(): Promise<{ authorization_url: string }> {
@@ -363,7 +369,22 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       throw new Error("The demo can't connect Gmail.");
     },
     async disconnectGmail() {
-      return { revocation: "not_needed" as const };
+      return { revocation: "not_needed" as const, deleted: false };
+    },
+    async startGmailSync(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async syncGmail(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async pauseGmailSync(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async dismissGmailWarning(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async listGmailMessages() {
+      return [];
     },
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {
