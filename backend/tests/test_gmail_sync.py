@@ -7,7 +7,7 @@ import json
 import re
 import urllib.error
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 import pytest
@@ -20,7 +20,7 @@ from app.api.gmail import account_for
 from app.config import GmailSettings
 from app.main import app
 from app.models import Application, GmailMessage, GmailSkipped, GmailSyncState, GmailThread
-from app.services import gmail_content, gmail_sync
+from app.services import gmail_content, gmail_sync, gmail_tracking
 from app.services.gmail_account import GmailAccount
 
 ME = "applicant@example.com"
@@ -91,10 +91,11 @@ class Mailbox:
         params = urllib.parse.parse_qs(url.query)
         assert "attachments" not in path
         self.calls.append((path, params))
-        status = self.fail(path, params) if self.fail else None
-        if status:
-            return self._answer(status, {"error": {"code": status, "errors": [
-                {"reason": "rateLimitExceeded" if status in (403, 429) else "backendError"}]}})
+        outcome = self.fail(path, params) if self.fail else None
+        if outcome:  # a status, or (status, headers, message)
+            status, headers, message = outcome if isinstance(outcome, tuple) else (outcome, {}, "error")
+            return self._answer(status, {"error": {"code": status, "message": message, "errors": [
+                {"reason": "rateLimitExceeded" if status in (403, 429) else "backendError"}]}}, headers)
         if path == "/profile":
             return self._answer(200, {"emailAddress": self.address, "historyId": str(self.history_id)})
         if path == "/messages":
@@ -139,10 +140,11 @@ class Mailbox:
         return body
 
     @staticmethod
-    def _answer(status: int, body: dict[str, Any]) -> Any:
+    def _answer(status: int, body: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
         raw = json.dumps(body).encode()
         if status >= 400:
-            raise urllib.error.HTTPError("https://gmail.googleapis.com", status, "error", {}, io.BytesIO(raw))  # type: ignore[arg-type]
+            raise urllib.error.HTTPError("https://gmail.googleapis.com", status, "error", headers or {},  # type: ignore[arg-type]
+                                         io.BytesIO(raw))
 
         class Response:
             def __init__(self) -> None:
@@ -198,6 +200,12 @@ class Env:
     def __init__(self, factory: Callable[[], Session], account: GmailAccount, box: Mailbox, clock: Clock) -> None:
         self.factory, self.account, self.box, self.clock = factory, account, box, clock
         self.waits: list[float] = []
+        self.on_wait: Callable[[], None] | None = None
+
+    def _sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        if self.on_wait:
+            self.on_wait()
 
     def start(self) -> None:
         with self.factory() as s:
@@ -205,7 +213,7 @@ class Env:
             s.commit()
 
     def run(self, owner: str | None = None) -> str | None:
-        client = GmailClient(self.box.opener, self.account.access_token, Budget(10**9), sleep=self.waits.append)
+        client = GmailClient(self.box.opener, self.account.access_token, Budget(10**9), sleep=self._sleep, now=self.clock)
         return gmail_sync.run_next(self.factory, self.account, client=client, clock=self.clock,
                                    **({"owner": owner} if owner else {}))
 
@@ -257,7 +265,7 @@ def fill(box: Mailbox) -> None:
             subject="An opportunity at Example Labs", body="Hello from a recruiter.")
     box.add("m-html", "t-html", START - days(6), sender="Talent <talent@employer.example>",
             subject="Next steps in your application", html="<p>Hello,</p><p>Your <b>interview</b> is set.</p>"
-            "<script>ignore()</script>", calendar="BEGIN:VCALENDAR\nDTSTART:20261210T150000Z\nEND:VCALENDAR",
+            "<script>ignore()</script>", calendar="BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261210T150000Z\nSUMMARY:Interview\nEND:VEVENT\nEND:VCALENDAR",
             attachment=True)
 
 
@@ -285,8 +293,10 @@ def test_initial_import_keeps_employment_mail_from_the_last_30_days_encrypted(en
     assert stored["m-inmail"].relevance == "job_board" and stored["m-ats"].relevance == "recruiting_system"
     for m in stored.values():  # nothing personal in readable form
         assert b"Example Corp" not in m.content and b"talentpartners" not in m.content and b"SDET" not in m.content
-    html = env.content("m-html")
-    assert html["body"] == "Hello,\n\nYour interview is set." and "DTSTART:20261210T150000Z" in html["calendar"]
+    html = env.content("m-html")  # minimized: no body, calendar text or snippet
+    assert set(html) == {"from", "to", "cc", "subject", "excerpt", "deadline_text", "interview_text"}
+    assert html["excerpt"] == "Hello, Your interview is set." and html["interview_text"] == "Calendar invitation: Interview"
+    assert stored["m-html"].interview_at == datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
     assert env.content("m-outreach")["from"] == {"name": "Jane Recruiter", "address": "jane@talentpartners.example"}
 
     query = env.box.calls[1][1]
@@ -638,10 +648,11 @@ def test_sync_api_start_status_messages_and_pause(api: TestClient, env: Env, db_
     sync = api.get("/api/gmail").json()["sync"]
     assert sync["counts"] == {"threads": 5, "messages": 6, "incoming": 5, "outgoing": 1, "spam": 1}
     assert sync["skipped"] == {"digest": 1, "unrelated": 1} and sync["initial_import_done"]
-    items = api.get("/api/gmail/messages", params={"limit": 10}).json()
+    items = api.get("/api/gmail/conversations").json()
     spam = next(i for i in items if i["subject"] == "Interview invitation: Software Engineer")
     assert spam["in_spam"] and spam["gmail_url"].endswith("#spam/m-spam") and "authuser=" in spam["gmail_url"]
-    assert items[0]["internal_date"] >= items[-1]["internal_date"]
+    assert [i["state"] for i in items] == ["needs_action", "needs_action", "upcoming", "waiting_for_employer",
+                                           "informational"]  # most urgent first
     assert api.post("/api/gmail/sync").status_code == 202
     assert api.post("/api/gmail/sync/pause").json()["sync"]["enabled"] is False
 
@@ -682,3 +693,170 @@ def test_a_restored_database_without_gmail_data_starts_over(env: Env, factory: C
     assert env.run() is None  # nothing until the import is started again
     env.start()
     assert env.run() == "done" and set(env.stored()) == KEPT
+
+
+# --- Phase 3: classification, tracking, retention ---
+
+def threads(env: Env) -> dict[str, GmailThread]:
+    with env.factory() as s:
+        return {t.gmail_thread_id: t for t in s.scalars(select(GmailThread))}
+
+
+def test_conversations_are_classified_and_tracked(env: Env) -> None:
+    fill(env.box)
+    env.start()
+    env.run()
+    t = threads(env)
+    assert {k: (v.category, v.action_state) for k, v in t.items()} == {
+        "t-ats": ("confirmation", "informational"),
+        "t-recruiter": ("outreach", "waiting_for_employer"),  # the applicant replied to the outreach
+        "t-interview": ("interview", "needs_action"),
+        "t-inmail": ("outreach", "needs_action"),
+        "t-html": ("interview", "upcoming"),
+    }
+    stored = env.stored()
+    assert stored["m-reply"].category == "reply" and stored["m-outreach"].action == "reply"
+    assert all(m.rule_version == 1 for m in stored.values())
+    assert t["t-html"].interview_at == datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    assert t["t-html"].event_message_id == stored["m-html"].id
+    env.clock.now = datetime(2026, 12, 11, tzinfo=timezone.utc)  # the interview has passed
+    env.run()
+    assert threads(env)["t-html"].action_state == "informational"
+
+
+def test_messages_stored_before_classification_are_reclassified_and_minimized(env: Env) -> None:
+    fill(env.box)
+    env.start()
+    env.run()
+    phase2 = {"from": {"name": "Acme", "address": "no-reply@greenhouse-mail.io"}, "to": [], "cc": [],
+              "subject": "Next steps", "snippet": "Please complete", "calendar": None,
+              "body": "Please complete the HackerRank assessment by December 5.\n\nBest,\nAcme Talent\nUnsubscribe"}
+    with env.factory() as s:  # what a Phase 2 row looked like: the bounded body, not classified
+        m = s.scalars(select(GmailMessage).where(GmailMessage.gmail_id == "m-ats")).one()
+        m.content = env.account.data_sealer().seal(json.dumps(phase2).encode(), "message:m-ats")
+        m.rule_version, m.category, m.signals, m.action = None, None, [], None
+        s.commit()
+    env.clock.now += timedelta(minutes=15)
+    assert env.run() == "done"
+    m = env.stored()["m-ats"]
+    assert (m.category, m.action, m.deadline_on, m.rule_version) == ("assessment", "task", date(2026, 12, 5), 1)
+    content = env.content("m-ats")
+    assert "body" not in content and "snippet" not in content
+    assert content["deadline_text"] == "Please complete the HackerRank assessment by December 5."
+    t = threads(env)["t-ats"]
+    assert (t.action_state, t.deadline_on) == ("needs_action", date(2026, 12, 5))
+    assert env.state().progress["classified"] == 1
+
+
+def test_decisions_and_reopening(api: TestClient, env: Env) -> None:
+    api.post("/api/gmail/sync/start")
+    fill(env.box)
+    env.run()
+    items = {i["subject"]: i for i in api.get("/api/gmail/conversations").json()}
+    inmail = items["An opportunity at Example Labs"]
+    assert api.post(f"/api/gmail/conversations/{inmail['id']}/handled").json() == {"state": "handled"}
+    assert [i["id"] for i in api.get("/api/gmail/conversations", params={"state": "handled"}).json()] == [inmail["id"]]
+    assert api.get("/api/gmail").json()["tracking"]["states"]["handled"] == 1
+    env.clock.now = gmail_sync.utcnow() + timedelta(hours=1)  # the API records the decision at the real time
+    env.box.add("m-inmail2", "t-inmail", env.clock.now - timedelta(minutes=5), sender="LinkedIn <inmail-hit-reply@linkedin.com>",
+                subject="Re: An opportunity at Example Labs", body="Could you share your availability this week?")
+    env.run()  # a newer message from them reopens it
+    t = threads(env)["t-inmail"]
+    assert (t.action_state, t.decision) == ("needs_action", None)
+    ats = items["Thank you for applying to Example Corp"]
+    assert api.post(f"/api/gmail/conversations/{ats['id']}/dismiss").json() == {"state": "dismissed"}
+    assert api.post(f"/api/gmail/conversations/{ats['id']}/reopen").json() == {"state": "informational"}
+    assert api.post("/api/gmail/conversations/00000000-0000-0000-0000-000000000000/handled").status_code == 404
+    assert api.post(f"/api/gmail/conversations/{ats['id']}/delete").status_code == 422
+    assert api.get("/api/gmail/conversations", params={"state": "bogus"}).status_code == 422
+
+
+def test_conversation_details_for_display(api: TestClient, env: Env) -> None:
+    api.post("/api/gmail/sync/start")
+    env.box.add("m-test", "t-test", START - days(1), sender="Acme Talent <no-reply@hackerrank.com>",
+                subject="Your HackerRank test invitation", body="Please complete the coding test by December 4.")
+    env.run()
+    item = api.get("/api/gmail/conversations").json()[0]
+    assert (item["state"], item["category"], item["deadline_on"], item["deadline_relative"]) == \
+        ("needs_action", "assessment", "2026-12-04", False)
+    assert item["deadline_text"] == "Please complete the coding test by December 4."
+    assert item["counterpart"] == {"name": "Acme Talent", "address": "no-reply@hackerrank.com"}
+    assert item["excerpt"].startswith("Please complete") and item["unreadable"] is False
+
+
+def test_retention_deletes_only_old_informational_and_dismissed_conversations(env: Env) -> None:
+    fill(env.box)
+    env.box.add("m-portal", "t-portal", START - days(3), sender="Acme <no-reply@greenhouse-mail.io>",
+                subject="Welcome to the candidate portal", body="Your account is ready.")
+    env.start()
+    env.run()
+    assert threads(env)["t-portal"].action_state == "uncertain"
+    with env.factory() as s:
+        gmail_tracking.decide(s, threads(env)["t-recruiter"].id, "dismissed", env.clock())
+        s.commit()
+    env.clock.now += days(100)
+    assert env.run() == "done"
+    left = threads(env)
+    assert set(left) == {"t-interview", "t-inmail", "t-portal"}  # open and uncertain stay; informational/dismissed go
+    assert env.state().progress["expired"] == 3  # t-ats, t-recruiter (dismissed) and t-html (its interview passed)
+    assert "m-reply" not in env.stored() and "m-spam" in env.stored()
+
+
+def test_retention_never_goes_below_31_days(env: Env, factory: Callable[[], Session]) -> None:
+    fill(env.box)
+    env.start()
+    env.run()
+    with factory() as s:
+        assert gmail_tracking.purge(s, env.clock() + days(20), 1) == 0  # 1 day asked: 31 applied
+        # t-ats only: t-html reads upcoming until a run recomputes it (kept longer, never deleted sooner)
+        assert gmail_tracking.purge(s, env.clock() + days(40), 1) == 1
+        s.rollback()
+
+
+# --- rate limits ---
+
+def test_google_wait_instructions_are_followed(env: Env) -> None:
+    fill(env.box)
+    env.start()
+    answers = iter([(429, {"Retry-After": "7"}, "Too many requests"),
+                    (429, {}, "User-rate limit exceeded.  Retry after 2026-12-01T12:00:20.000Z")])
+    env.box.fail = lambda path, q: next(answers, None) if q.get("format") == ["metadata"] else None
+    assert env.run() == "done"
+    assert env.waits == [7, 20] and env.state().progress["throttled"] == 2
+
+
+def test_a_long_wait_ends_the_run_until_google_said(env: Env) -> None:
+    fill(env.box)
+    env.start()
+    env.box.fail = lambda path, q: (429, {"Retry-After": "300"}, "slow down") if q.get("format") == ["metadata"] else None
+    assert env.run() == "failed"
+    s = env.state()
+    assert env.waits == [] and s.retry_at == START + timedelta(seconds=300)  # later than the 1-minute backoff
+    assert s.progress["error"] == {"status": 429, "reason": "rateLimitExceeded"}
+
+
+def test_rate_limit_retries_are_capped_per_run(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.agent import gmail_api
+    monkeypatch.setattr(gmail_api, "MAX_THROTTLED", 3)
+    fill(env.box)
+    env.start()
+    env.box.fail = lambda path, q: 429 if q.get("format") == ["metadata"] else None
+    assert env.run() == "failed"
+    assert env.waits == [2, 4] and env.state().progress["throttled"] == 3
+
+
+@pytest.mark.parametrize("action", ["disconnect", "pause"])
+def test_a_waiting_request_stops_once_the_sync_is_stopped(env: Env, action: str) -> None:
+    fill(env.box)
+    env.start()
+    env.box.fail = lambda path, q: 429 if q.get("format") == ["metadata"] else None
+
+    def stop() -> None:
+        with env.factory() as s:
+            gmail_sync.pause(s) if action == "pause" else gmail_sync.stop(s, delete_data=False)
+            s.commit()
+    env.on_wait = stop
+    assert env.run() == "superseded"
+    assert env.waits == [2] and len([p for p, q in env.box.calls if q.get("format") == ["metadata"]]) == 1
+    assert env.stored() == {} and env.state().lease_owner is None
+

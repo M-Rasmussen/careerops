@@ -163,6 +163,11 @@ label.inline-check { flex-direction: row; align-items: center; gap: 0.5rem; font
 .chatgpt-button img { display: block; }
 .chatgpt-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1rem; }
 .badge-spam { color: var(--danger); }
+.badge-gmail-needs_action { color: var(--danger); }
+.badge-gmail-reply_sent, .badge-gmail-uncertain { color: var(--interviewing); }
+.badge-gmail-uncertain { border-style: dashed; }
+.badge-gmail-upcoming { color: var(--primary); }
+.gmail-excerpt { margin: 0.25rem 0; color: var(--muted); white-space: pre-wrap; }
 .gmail-messages { list-style: none; margin: 0; padding: 0; }
 .gmail-messages li { padding: 0.6rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .gmail-messages li:first-child { border-top: none; }

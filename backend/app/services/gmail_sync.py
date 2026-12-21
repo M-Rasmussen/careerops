@@ -20,7 +20,11 @@ Guarantees:
   never kept; Spam is kept when relevant and flagged. Messages older than 30 days are never imported; messages stored
   earlier are never removed by the limit.
 - Failures (network, 5xx, rate limits, an ended authorization) keep the checkpoint and the scan position and retry
-  with backoff (1 min doubling, at most 1 h); a different Gmail account than the one synced stops the sync."""
+  with backoff (1 min doubling, at most 1 h, never sooner than Google asked); a different Gmail account than the one
+  synced stops the sync.
+- Phase 3 (services/gmail_tracking): every kept message is classified and its content minimized before it is stored;
+  conversations are recomputed after every change and at the start of every run (interviews that have passed, rows
+  not yet classified); retention runs when a run completes."""
 import json
 import logging
 import threading
@@ -36,9 +40,9 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.agent.gmail_api import GmailApiError, GmailClient
+from app.agent.gmail_api import GmailApiError, GmailClient, Stopped
 from app.models import Company, GmailMessage, GmailSkipped, GmailSyncState, GmailThread
-from app.services import encryption, gmail_content
+from app.services import encryption, gmail_content, gmail_tracking
 from app.services.gmail_account import GmailAccount, GmailError
 
 log = logging.getLogger(__name__)
@@ -203,7 +207,7 @@ def run_next(factory: Callable[[], Session], account: GmailAccount, *, client: G
     run = _Run(factory, account, c, client or GmailClient(account.opener, account.access_token), clock)
     try:
         run.execute()
-    except Superseded:
+    except (Superseded, Stopped):
         return "superseded"
     except Exception as exc:  # noqa: BLE001 - every failure keeps the checkpoint and is retried with backoff
         try:
@@ -231,6 +235,12 @@ class _Run:
         self.done: set[str] = set()  # ids stored or skipped during this run
         self.sealer = account.data_sealer()
         self.floor = clock() - LOOKBACK
+        client.alive = self._alive  # a request waiting out a rate limit gives up once the claim is gone
+
+    def _alive(self) -> bool:
+        with self.factory() as session:
+            s = read_state(session)
+            return s.generation == self.claim.generation and s.lease_owner == self.claim.owner and bool(s.enabled)
 
     @contextmanager
     def write(self) -> Iterator[tuple[Session, GmailSyncState]]:
@@ -250,6 +260,7 @@ class _Run:
     # --- the run ---
 
     def execute(self) -> None:
+        self._reclassify()
         profile = self.client.profile()
         address = str(profile.get("emailAddress") or "").strip().lower()
         current = str(profile.get("historyId") or "")
@@ -361,11 +372,36 @@ class _Run:
             again = list(session.scalars(delete(GmailSkipped).where(
                 GmailSkipped.gmail_id.in_(set(changes["untrash"]) - gone), GmailSkipped.reason == "trash")
                 .returning(GmailSkipped.gmail_id)))
-            self._recount(session, threads)
+            gmail_tracking.track(session, threads, self.clock())
             self.counts["removed"] += removed
             self._progress(s)
         self.done -= set(again)
         return again
+
+    # --- classification (Phase 3) ---
+
+    def _reclassify(self) -> None:
+        """Classifies stored messages not classified by the current rules (from their stored content, which is then
+        minimized), then recomputes every conversation (an interview that has passed is no longer upcoming)."""
+        with self.factory() as session:
+            ids = list(session.scalars(select(GmailMessage.id).where(
+                GmailMessage.rule_version.is_distinct_from(gmail_tracking.RULE_VERSION))))
+        for chunk in _chunks(ids, CHUNK):
+            with self.write() as (session, s):
+                for m in session.scalars(select(GmailMessage).where(GmailMessage.id.in_(chunk))):
+                    try:
+                        content = json.loads(self.sealer.open(m.content, f"message:{m.gmail_id}"))
+                    except (encryption.Unreadable, ValueError):
+                        continue  # left as it is; shown as unreadable
+                    result = gmail_tracking.classify(content, m.direction, m.internal_date, m.relevance)
+                    m.content = self.sealer.seal(json.dumps(gmail_tracking.minimize(content, result)).encode(),
+                                                 f"message:{m.gmail_id}")
+                    for name, value in result.columns().items():
+                        setattr(m, name, value)
+                    self.counts["classified"] += 1
+                self._progress(s)
+        with self.write() as (session, _):
+            gmail_tracking.track(session, list(session.scalars(select(GmailThread.id))), self.clock())
 
     # --- examining and storing ---
 
@@ -426,11 +462,15 @@ class _Run:
         outgoing = "SENT" in labs
         parties = [r["address"] for r in content["to"] + content["cc"] if r["address"] != self.ctx.account] \
             if outgoing else [content["from"]["address"]]
+        received = _ms(message.get("internalDate", 0))
+        direction = "outgoing" if outgoing else "incoming"
+        result = gmail_tracking.classify(content, direction, received, relevance)  # in memory; only the minimum is kept
         stored[mid] = {
-            "gmail_id": mid, "thread": message["threadId"], "internal_date": _ms(message.get("internalDate", 0)),
-            "direction": "outgoing" if outgoing else "incoming", "in_spam": "SPAM" in labs, "relevance": relevance,
+            "gmail_id": mid, "thread": message["threadId"], "internal_date": received, "direction": direction,
+            "in_spam": "SPAM" in labs, "relevance": relevance,
             "party_hashes": sorted({self.account.lookup(a) for a in parties if a}),
-            "content": self.sealer.seal(json.dumps(content).encode(), f"message:{mid}"), "body_truncated": truncated}
+            "content": self.sealer.seal(json.dumps(gmail_tracking.minimize(content, result)).encode(), f"message:{mid}"),
+            "body_truncated": truncated, **result.columns()}
 
     def _commit(self, stored: dict[str, dict[str, Any]], skipped: dict[str, str]) -> None:
         with self.write() as (session, s):
@@ -449,7 +489,7 @@ class _Run:
             if skipped:
                 session.execute(pg_insert(GmailSkipped).values([{"gmail_id": k, "reason": v} for k, v in skipped.items()])
                                 .on_conflict_do_nothing(index_elements=["gmail_id"]))
-            self._recount(session, threads)
+            gmail_tracking.track(session, threads, self.clock())
             self.counts["stored"] += len(stored)
             self.counts["outgoing"] += sum(r["direction"] == "outgoing" for r in stored.values())
             self.counts["spam"] += sum(r["in_spam"] for r in stored.values())
@@ -460,18 +500,6 @@ class _Run:
         for rec in stored.values():
             self.ctx.known.update(rec["party_hashes"])
 
-    @staticmethod
-    def _recount(session: Session, threads: set[Any]) -> None:
-        for thread_id in threads:
-            count, first, last = session.execute(select(func.count(), func.min(GmailMessage.internal_date),
-                                                        func.max(GmailMessage.internal_date))
-                                                 .where(GmailMessage.thread_id == thread_id)).one()
-            if count:
-                session.execute(update(GmailThread).where(GmailThread.id == thread_id)
-                                .values(message_count=count, first_message_at=first, last_message_at=last))
-            else:
-                session.execute(delete(GmailThread).where(GmailThread.id == thread_id))
-
     # --- ending ---
 
     def _finish(self, history_id: str, success_at: datetime) -> None:
@@ -481,6 +509,8 @@ class _Run:
             s.next_run_at, s.failures, s.retry_at, s.last_error = now + INTERVAL, 0, None, None
             self._progress(s, outcome="done", finished_at=now.isoformat())
             session.execute(delete(GmailSkipped).where(GmailSkipped.skipped_at < now - SKIPPED_RETENTION))
+            self.counts["expired"] += gmail_tracking.purge(session, now, self.account.settings.retention_days)
+            self._progress(s)
             _release(s)
 
     def fail(self, exc: Exception) -> None:
@@ -499,41 +529,11 @@ class _Run:
         with self.write() as (_, s):
             s.failures += 1
             s.retry_at = now + min(MAX_BACKOFF, timedelta(minutes=2 ** min(s.failures - 1, 6)))
+            if isinstance(exc, GmailApiError) and exc.retry_after:  # never sooner than Google asked
+                s.retry_at = max(s.retry_at, now + timedelta(seconds=exc.retry_after))
             s.last_error = message
             if isinstance(exc, AccountMismatch):
                 s.enabled = False
             error = {"status": exc.status, "reason": exc.reason} if isinstance(exc, GmailApiError) else None
             self._progress(s, outcome="failed", finished_at=now.isoformat(), error=error)  # codes only, no content
             _release(s)
-
-
-def gmail_url(account_email: str | None, gmail_id: str, in_spam: bool) -> str:
-    """Opens the message in Gmail (the connected account when known)."""
-    from urllib.parse import quote
-    user = f"?authuser={quote(account_email)}" if account_email else ""
-    return f"https://mail.google.com/mail/u/{user}#{'spam' if in_spam else 'all'}/{gmail_id}"
-
-
-def recent_messages(session: Session, account: GmailAccount, limit: int) -> list[dict[str, Any]]:
-    """The latest stored messages, decrypted for display (untrusted text; shown as text only)."""
-    try:
-        sealer = account.data_sealer()
-    except GmailError:
-        sealer = None
-    address = (account.status().get("account") or {}).get("email")
-    rows = session.execute(select(GmailMessage, GmailThread.gmail_thread_id).join(GmailThread)
-                           .order_by(GmailMessage.internal_date.desc()).limit(limit)).all()
-    out = []
-    for m, thread in rows:
-        item: dict[str, Any] = {"id": str(m.id), "thread_id": thread, "internal_date": m.internal_date.isoformat(),
-                                "direction": m.direction, "in_spam": m.in_spam, "relevance": m.relevance,
-                                "gmail_url": gmail_url(address, m.gmail_id, m.in_spam), "unreadable": False}
-        try:
-            if sealer is None:
-                raise encryption.Unreadable()
-            content = json.loads(sealer.open(m.content, f"message:{m.gmail_id}"))
-            item.update({k: content.get(k) for k in ("from", "to", "subject", "snippet")})
-        except (encryption.Unreadable, ValueError):
-            item.update({"from": None, "to": [], "subject": None, "snippet": None, "unreadable": True})
-        out.append(item)
-    return out

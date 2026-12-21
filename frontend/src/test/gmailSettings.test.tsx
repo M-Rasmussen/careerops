@@ -1,6 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { GmailMessageItem, GmailStatus, GmailSync } from "../types";
+import type { GmailConversation, GmailStatus, GmailSync, GmailTracking } from "../types";
 import { renderAt, spiedAdapter } from "./render";
 
 const SYNC: GmailSync = {
@@ -9,11 +9,18 @@ const SYNC: GmailSync = {
   counts: { threads: 0, messages: 0, incoming: 0, outgoing: 0, spam: 0 }, skipped: { digest: 0, unrelated: 0 },
   interval_minutes: 15, lookback_days: 30,
 };
+const TRACKING: GmailTracking = {
+  states: { needs_action: 0, reply_sent: 0, waiting_for_employer: 0, upcoming: 0, informational: 0, uncertain: 0,
+            handled: 0, dismissed: 0 },
+  categories: { offer: 0, interview: 0, assessment: 0, request: 0, rejection: 0, confirmation: 0, outreach: 0,
+                follow_up: 0, reply: 0, uncertain: 0 },
+  open: 0,
+};
 const BASE: GmailStatus = {
   state: "not_connected", configured: true, problem: null, account: null, connected_at: null, checked_at: null,
   last_error: null, error: null, pending_sign_in: false, sign_in_error: null, access: "read_only",
   redirect_uri: "http://localhost:8001/auth/google/callback", manage_access_url: "https://myaccount.google.com/connections",
-  privacy: "CareerOps asks Google for read-only access (gmail.readonly).", sync: SYNC,
+  privacy: "CareerOps asks Google for read-only access (gmail.readonly).", sync: SYNC, tracking: TRACKING,
 };
 const CONNECTED: GmailStatus = {
   ...BASE, state: "connected", account: { email: "jordan.sample@example.com" },
@@ -106,38 +113,75 @@ describe("Gmail settings", () => {
     expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();  // already running
   });
 
-  it("lists stored email with Spam warnings, the downtime gap and pause", async () => {
+  it("shows sync counts, the downtime gap and pause", async () => {
     const synced: GmailStatus = { ...CONNECTED, sync: { ...SYNC, enabled: true, initial_import_done: true,
       last_success_at: "2026-12-21T15:00:00+00:00", next_run_at: "2026-12-21T15:15:00+00:00",
       warning: { from: "2026-10-01T12:00:00+00:00", to: "2026-11-21T12:00:00+00:00" },
       counts: { threads: 2, messages: 3, incoming: 2, outgoing: 1, spam: 1 }, skipped: { digest: 4, unrelated: 9 } } };
-    const items: GmailMessageItem[] = [
-      { id: "1", thread_id: "t1", internal_date: "2026-12-20T10:00:00+00:00", direction: "incoming", in_spam: true,
-        relevance: "content", from: { name: "Acme Hiring", address: "recruiting@acme.example" }, to: [],
-        subject: "Interview invitation", snippet: "Please book", gmail_url: "https://mail.google.com/mail/u/#spam/1", unreadable: false },
-      { id: "2", thread_id: "t2", internal_date: "2026-12-19T10:00:00+00:00", direction: "outgoing", in_spam: false,
-        relevance: "thread", from: null, to: [{ name: "", address: "jane@talentpartners.example" }],
-        subject: "Re: Senior SDET role", snippet: null, gmail_url: "https://mail.google.com/mail/u/#all/2", unreadable: false },
-    ];
     let status = synced;
     const adapter = spiedAdapter({
       getGmailStatus: async () => status,
-      listGmailMessages: async () => items,
+      listGmailConversations: async () => [],
       pauseGmailSync: async () => { status = { ...synced, sync: { ...synced.sync, enabled: false } }; return status; },
       dismissGmailWarning: async () => { status = { ...status, sync: { ...status.sync, warning: null } }; return status; },
     });
     renderAt("/settings/gmail", adapter);
-    expect(await screen.findByText("Interview invitation")).toBeInTheDocument();
-    expect(screen.getByText("From Spam — may be unsafe")).toBeInTheDocument();
-    expect(screen.getByText(/Don't open links or attachments unless you trust the sender/)).toBeInTheDocument();
-    expect(screen.getByText("To jane@talentpartners.example")).toBeInTheDocument();
-    expect(screen.getByText(/2 conversations, 3 messages \(2 received, 1 sent, 1 from Spam\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/2 conversations, 3 messages \(2 received, 1 sent, 1 from Spam\)/)).toBeInTheDocument();
     expect(screen.getByText(/4 job-alert digests, 9 unrelated messages/)).toBeInTheDocument();
     expect(screen.getByText(/offline for more than 30 days/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(screen.queryByText(/offline for more than 30 days/)).not.toBeInTheDocument());
     await userEvent.click(screen.getByRole("button", { name: "Pause sync" }));
     expect(await screen.findByRole("button", { name: "Resume sync" })).toBeInTheDocument();
+  });
+
+  it("lists conversations by action state with deadlines, interviews and Spam warnings", async () => {
+    const conversation = (over: Partial<GmailConversation>): GmailConversation => ({
+      id: "c", category: "outreach", state: "needs_action", decision: null, message_count: 1,
+      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, subject: "S",
+      counterpart: { name: "Jane Recruiter", address: "jane@talentpartners.example" }, excerpt: null, deadline_on: null,
+      deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null, interview_text: null,
+      gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, ...over,
+    });
+    const open = [
+      conversation({ id: "a", category: "assessment", subject: "Your coding test", deadline_on: "2026-12-28",
+        deadline_text: "Please complete the coding test by December 28.", excerpt: "<b>Please complete</b> the test" }),
+      conversation({ id: "b", category: "request", state: "reply_sent", subject: "Documents", last_direction: "outgoing" }),
+      conversation({ id: "c", category: "interview", state: "upcoming", subject: "Interview confirmed", in_spam: true,
+        interview_on: "2026-12-30", interview_text: "Calendar invitation: Interview" }),
+      conversation({ id: "d", category: "uncertain", state: "uncertain", subject: "Welcome" }),
+    ];
+    let tracking: GmailTracking = { ...TRACKING, states: { ...TRACKING.states, needs_action: 1, reply_sent: 1, upcoming: 1,
+      uncertain: 1, waiting_for_employer: 2 }, open: 4 };
+    const synced: GmailStatus = { ...CONNECTED, sync: { ...SYNC, enabled: true, initial_import_done: true,
+      counts: { threads: 6, messages: 9, incoming: 7, outgoing: 2, spam: 1 } } };
+    const adapter = spiedAdapter({
+      getGmailStatus: async () => ({ ...synced, tracking }),
+      listGmailConversations: async (states) => (states?.includes("needs_action") ? open : []),
+      decideGmailConversation: async () => {
+        tracking = { ...tracking, states: { ...tracking.states, needs_action: 0, handled: 1 } };
+        return { state: "handled" as const };
+      },
+    });
+    renderAt("/settings/gmail", adapter);
+    expect(await screen.findByText("Your coding test")).toBeInTheDocument();
+    expect(adapter.listGmailConversations).toHaveBeenCalledWith(["needs_action", "reply_sent", "upcoming", "uncertain"]);
+    expect(screen.getByRole("button", { name: "Open (4)" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Waiting for employer (2)" })).toBeInTheDocument();
+    expect(screen.getByText("Needs your action")).toBeInTheDocument();
+    expect(screen.getByText("Assessment")).toBeInTheDocument();
+    expect(screen.getByText(/as written: “Please complete the coding test by December 28.”/)).toBeInTheDocument();
+    expect(screen.getByText("<b>Please complete</b> the test")).toBeInTheDocument();  // email text is never markup
+    expect(screen.getByText(/You replied, but the request isn't done by replying/)).toBeInTheDocument();
+    expect(screen.getByText(/Interview: .*\(time not stated\)/)).toBeInTheDocument();
+    expect(screen.getByText("From Spam — may be unsafe")).toBeInTheDocument();
+    expect(screen.getByText(/couldn't tell what this is/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Mark handled: Your coding test" }));
+    expect(adapter.decideGmailConversation).toHaveBeenCalledWith("a", "handled");
+    expect(await screen.findByRole("button", { name: "Handled or dismissed (1)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Waiting for employer (2)" }));
+    await waitFor(() => expect(adapter.listGmailConversations).toHaveBeenLastCalledWith(["waiting_for_employer"]));
+    expect(await screen.findByText("Nothing here.")).toBeInTheDocument();
   });
 
   it("asks before deleting Gmail data", async () => {

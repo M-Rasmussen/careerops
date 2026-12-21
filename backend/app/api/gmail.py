@@ -5,6 +5,7 @@ this API started, and its query string is redacted from the access log (app.main
 (services/gmail_sync), which starts when the applicant starts the import."""
 import html
 import urllib.parse
+import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.agent import google_auth
 from app.config import GmailSettings, get_gmail_settings
 from app.db import get_db
-from app.services import gmail_account, gmail_sync
+from app.services import gmail_account, gmail_sync, gmail_tracking
 from app.services.worker import GMAIL_WAKE
 
 router = APIRouter(tags=["gmail"])
@@ -25,8 +26,11 @@ PRIVACY_NOTE = (
     "CareerOps asks Google for read-only access (gmail.readonly) and accepts nothing broader. It never sends, deletes, "
     "archives, labels or marks email as read, and never opens links or downloads attachments. Once you start the import "
     "it reads your mail (all labels and archived mail, Spam included, Trash excluded) and keeps only employment-related "
-    "messages, encrypted in the CareerOps database; everything else is passed over without being kept. Stored email "
-    "and the sign-in tokens are left out of database backups, and email content is never sent to AI providers.")
+    "messages, encrypted in the CareerOps database; everything else is passed over without being kept. Of those it "
+    "keeps only who wrote, the subject, a short excerpt and any stated deadline or interview time, sorted by fixed "
+    "rules on this server. Informational and dismissed conversations are deleted 90 days after their latest message. "
+    "Stored email and the sign-in tokens are left out of database backups, and email content is never sent to AI "
+    "providers.")
 
 
 def account_for(settings: GmailSettings = Depends(get_gmail_settings)) -> gmail_account.GmailAccount:
@@ -50,7 +54,7 @@ def _status(account: gmail_account.GmailAccount, session: Session) -> dict[str, 
         raise HTTPException(503, str(exc)) from None
     return {**status, "access": "read_only", "redirect_uri": google_auth.redirect_uri(account.settings.callback_port),
             "manage_access_url": google_auth.MANAGE_ACCESS_URL, "privacy": PRIVACY_NOTE,
-            "sync": gmail_sync.status(session, gmail_sync.utcnow())}
+            "sync": gmail_sync.status(session, gmail_sync.utcnow()), "tracking": gmail_tracking.counts(session)}
 
 
 @router.get("/api/gmail")
@@ -102,11 +106,35 @@ def dismiss_warning(session: Session = Depends(get_db),
     return _status(account, session)
 
 
-@router.get("/api/gmail/messages")
-def recent_messages(limit: int = Query(20, ge=1, le=100), session: Session = Depends(get_db),
-                    account: gmail_account.GmailAccount = Depends(account_for)) -> list[dict[str, Any]]:
-    """The latest stored employment messages (decrypted for display; untrusted text, never interpreted)."""
-    return gmail_sync.recent_messages(session, account, limit)
+@router.get("/api/gmail/conversations")
+def conversations(state: str = Query("", max_length=200), limit: int = Query(50, ge=1, le=200),
+                  session: Session = Depends(get_db),
+                  account: gmail_account.GmailAccount = Depends(account_for)) -> list[dict[str, Any]]:
+    """Employment conversations, most urgent first (decrypted for display; untrusted text, never interpreted).
+    `state`: a comma-separated list of action states (empty = all)."""
+    states = [s for s in state.split(",") if s]
+    if any(s not in gmail_tracking.STATES for s in states):
+        raise HTTPException(422, "Unknown conversation state.")
+    try:
+        sealer = account.data_sealer()
+    except gmail_account.GmailError:
+        sealer = None
+    email = (account.status().get("account") or {}).get("email")
+    return gmail_tracking.conversations(session, sealer, email, states, limit)
+
+
+@router.post("/api/gmail/conversations/{thread_id}/{action}")
+def decide(thread_id: uuid.UUID, action: Literal["handled", "dismiss", "reopen"],
+           session: Session = Depends(get_db)) -> dict[str, str]:
+    """The applicant marks a conversation handled (the request is done) or dismissed (not relevant), or reopens it.
+    A newer incoming message reopens it by itself. Applications are never changed."""
+    try:
+        state = gmail_tracking.decide(session, thread_id, "dismissed" if action == "dismiss" else action,
+                                      gmail_sync.utcnow())
+    except LookupError:
+        raise HTTPException(404, "No such conversation.") from None
+    session.commit()
+    return {"state": state}
 
 
 @router.post("/api/gmail/connect")

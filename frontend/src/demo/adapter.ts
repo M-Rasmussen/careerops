@@ -360,6 +360,13 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
           counts: { threads: 0, messages: 0, incoming: 0, outgoing: 0, spam: 0 }, skipped: { digest: 0, unrelated: 0 },
           interval_minutes: 15, lookback_days: 30,
         },
+        tracking: {
+          states: { needs_action: 0, reply_sent: 0, waiting_for_employer: 0, upcoming: 0, informational: 0, uncertain: 0,
+                    handled: 0, dismissed: 0 },
+          categories: { offer: 0, interview: 0, assessment: 0, request: 0, rejection: 0, confirmation: 0, outreach: 0,
+                        follow_up: 0, reply: 0, uncertain: 0 },
+          open: 0,
+        },
       } as const;
     },
     async connectGmail(): Promise<{ authorization_url: string }> {
@@ -383,8 +390,11 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async dismissGmailWarning(): Promise<never> {
       throw new Error("The demo can't connect Gmail.");
     },
-    async listGmailMessages() {
+    async listGmailConversations() {
       return [];
+    },
+    async decideGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
     },
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {

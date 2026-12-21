@@ -1021,7 +1021,7 @@ sync with downtime recovery, classification and tracking, matching, submitted-ap
   Demo: never connects.
 - Tests: `backend/tests/test_gmail_connection.py`, `frontend/src/test/gmailSettings.test.tsx`.
 
-**Gmail integration, Phase 2 — sync and downtime recovery** (migration 0040; Phases 3-6 not started):
+**Gmail integration, Phase 2 — sync and downtime recovery** (migration 0040):
 - **Tables:** `gmail_sync_state` (one row, created on demand: enabled, generation, lease, `account_hash`, `history_id` +
   `last_success_at` = the checkpoint, `scan` = a resumable time scan, backoff, `last_error`, `warning` = downtime gap,
   `progress`), `gmail_threads`, `gmail_messages` (Gmail id unique = stored once; `content` = sealed JSON with purpose
@@ -1063,6 +1063,67 @@ sync with downtime recovery, classification and tracking, matching, submitted-ap
   with a warning, Open in Gmail), Disconnect and delete Gmail data (confirms). Polls every 5 s while a run is active.
 - Tests: `backend/tests/test_gmail_sync.py` (mocked mailbox: initial import, 3 days / 2 weeks / 45 days offline, failed
   and interrupted runs, rate limits, one run at a time, stale workers, sent mail, labels, account change, API, restore),
+  `frontend/src/test/gmailSettings.test.tsx`.
+
+**Gmail integration, Phase 3 — classification and communication tracking** (migration 0041; Phases 4-6 = matching to
+applications, submitted-application view, Dashboard: not started):
+- **Fixed rules, no AI** (`services/gmail_tracking.py`, `RULE_VERSION` 1): categories offer / interview / assessment /
+  request (employer request) / rejection / confirmation / outreach / follow_up / reply (the applicant's) / uncertain.
+  - **The sender's own text only** (`new_text`): cut at quoted mail ("On … wrote:", Original/Forwarded, Outlook
+    headers), ">" lines, a "--" / "Sent from my" signature, the first footer or marketing line after two content lines
+    (unsubscribe, privacy, "do not reply", EEO, confidentiality, "jobs you may like"…), and the last sign-off with ≤12
+    lines after it.
+  - **Rules** (`RULES`, decided in `ORDER`: offer, rejection, assessment, interview, outreach, request, confirmation,
+    follow_up; weak interview rules (call, availability, scheduling link) only when nothing strong matched; a platform
+    name (HackerRank, Karat…) is an assessment only with an assessment word). A match doesn't count inside a condition
+    or a description of later steps (`_hypothetical`: "If selected, we will invite you…", "You will be asked to
+    complete…"; offers also not in a sentence with any / not / contingent / constitute / subject to or a future verb:
+    "Any offer of employment is contingent…"; "If you haven't already, please complete…" still counts; rejections
+    only skip conditions).
+  - **Requests:** offer / assessment / request = a task; interview and outreach = a reply (a task when automated or
+    with a scheduling link); a follow-up asking a question = a reply.
+- **Deadlines** (`deadline`, only with a request, never from employer promises like "we'll get back to you within 5
+  days"): the sentence is kept verbatim (`deadline_text`); a date only when unambiguous (month + day, with year
+  inference: a date more than 7 days before the message = next year; ISO); "within 48 hours" / "expires in 7 days" =
+  computed from the message date (`deadline_relative`); weekdays, EOD, numeric dates (03/06) and business days = text
+  only.
+- **Interviews:** a calendar invitation (VEVENT DTSTART: UTC, TZID, all-day / floating = date only; METHOD:CANCEL =
+  cancelled), else a confirmed-interview sentence: `interview_at` only with date, time and zone (ET/PT/UTC…), else
+  `interview_on`. A proposed time is a question, not an interview.
+- **Conversations** (`thread_state`, recomputed by `track` on every stored change): the applicant's messages are replies
+  (after an incoming one) or follow-ups. The latest incoming request decides: not replied = **needs_action**; replied
+  to a task (assessment, request, offer) = **reply_sent** (a reply doesn't complete it); replied to a reply-type
+  request (outreach, scheduling) = **waiting_for_employer**. No request: the applicant wrote last = waiting; no
+  recognized signal and the applicant hasn't written in it = **uncertain** (kept for review, whoever sent it); else
+  **informational**. A rejection voids earlier
+  requests. A future interview or deadline makes waiting / informational **upcoming** (back to informational once
+  past). **handled** / **dismissed** are set only by the applicant and hold until a newer incoming message. Nothing is
+  inferred about completion or outcomes, and application statuses never change.
+- **Storage** (migration 0041, columns only): messages get category, action, signals, deadline_on/relative,
+  interview_at/on, rule_version; threads get category, action_state, deadline/interview, action/event message ids,
+  decision + decided_at (CHECKs). **Minimized content** (`minimize`, sealed as before): from / to / cc, subject,
+  excerpt (≤500 chars of the sender's own text around the signal), deadline and interview wording: no body, calendar
+  or snippet. Messages stored by Phase 2 are classified and minimized on the next run (`_Run._reclassify`, rows whose
+  `rule_version` differs); the full body is then gone (Gmail keeps it): a later rule version reclassifies from the
+  excerpt.
+- **Retention** (`purge`, at the end of every run and hourly in `GmailWorker`, connected or not, under the state lock):
+  informational or dismissed conversations whose last message is older than `GMAIL_RETENTION_DAYS` (default 90,
+  minimum 31) are deleted; open, waiting and uncertain ones are kept until the applicant decides. shortcut: no
+  application links yet (Phase 4 must exempt linked conversations).
+- **Rate limits** (`agent/gmail_api.py`): the wait is the larger of the backoff (2, 4, 8, 16, 32 s) and Google's own
+  instruction (Retry-After header, else "Retry after <time>" in the error); a wait over `MAX_WAIT` 60 s or more than
+  `MAX_THROTTLED` 20 rate-limited answers in a run ends the run, and the next attempt is no earlier than Google said
+  (`retry_at`). After each wait the client re-checks the run (`alive`: generation, lease, enabled), so a pause or
+  disconnect during a wait stops it (`Stopped` = superseded) with no further request.
+- **API:** `GET /api/gmail` adds `tracking` (counts by state and category, open); `GET /api/gmail/conversations?state=
+  a,b&limit=` (most urgent first, then soonest deadline/interview, then newest; decrypted; replaces
+  `/api/gmail/messages`); `POST /api/gmail/conversations/{id}/handled|dismiss|reopen`.
+- **UI** (`/settings/gmail`): Employment conversations (Open / Waiting for employer / Informational / Handled or
+  dismissed, with counts): state and category badges, subject, counterpart, excerpt, deadline (date + "as written",
+  computed ones labelled), interview time ("time not stated" when only a date), reply-sent and needs-review hints,
+  Spam warning, Open in Gmail, Mark handled / Dismiss / Reopen. No compose, reply or send. Demo: never connects.
+- Tests: `backend/tests/test_gmail_tracking.py` (rules on fictional messages), Phase 3 cases in `test_gmail_sync.py`
+  (classification at storage, reclassifying Phase 2 rows, decisions, retention, Retry-After, stop during a wait),
   `frontend/src/test/gmailSettings.test.tsx`.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.

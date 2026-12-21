@@ -187,13 +187,21 @@ class GmailWorker:
 
     def _loop(self) -> None:
         from app.config import get_gmail_settings
-        from app.services import gmail_account, gmail_sync
+        from app.services import gmail_account, gmail_sync, gmail_tracking
 
+        purged = float("-inf")
         while not self._stop.is_set():
             try:
-                account = gmail_account.get_account(get_gmail_settings())
+                settings = get_gmail_settings()
+                account = gmail_account.get_account(settings)
                 if account.connected():
                     gmail_sync.run_next(self._factory, account)
+                if time.monotonic() - purged >= 3600:  # retention applies while paused or disconnected too
+                    with self._factory() as session:
+                        gmail_sync.lock_state(session)  # serialized with the sync's writes
+                        gmail_tracking.purge(session, gmail_sync.utcnow(), settings.retention_days)
+                        session.commit()
+                    purged = time.monotonic()
             except Exception:  # never let the thread die; the next tick tries again
                 log.exception("Gmail sync iteration failed")
             GMAIL_WAKE.wait(self.TICK)

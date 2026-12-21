@@ -280,6 +280,7 @@ class GmailSettings:
     encryption_key: str = field(default="", repr=False)  # 32 random bytes, base64 (GMAIL_ENCRYPTION_KEY)
     state_dir: str = "/var/lib/careerops/gmail"
     callback_port: int = 8000  # the API's published host port: redirect http://localhost:<port>/auth/google/callback
+    retention_days: int = 90  # unlinked informational / dismissed conversations (GMAIL_RETENTION_DAYS, at least 31)
 
 
 def get_gmail_settings() -> GmailSettings:
@@ -289,6 +290,7 @@ def get_gmail_settings() -> GmailSettings:
         encryption_key=os.environ.get("GMAIL_ENCRYPTION_KEY", "").strip(),
         state_dir=os.environ.get("GMAIL_STATE_DIR", "").strip() or "/var/lib/careerops/gmail",
         callback_port=_int_env("GMAIL_CALLBACK_PORT", 8000),
+        retention_days=max(31, _int_env("GMAIL_RETENTION_DAYS", 90)),
     )
 
 

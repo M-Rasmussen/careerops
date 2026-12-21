@@ -1370,6 +1370,12 @@ class ProfileProposal(Base):
 
 GMAIL_RELEVANCE = ("recruiting_system", "job_board", "employer", "content", "known_correspondent", "thread")
 GMAIL_SKIPPED = ("unrelated", "digest", "trash", "draft", "chat", "too_old", "self")
+# Phase 3 (services/gmail_tracking): message categories (reply / follow_up for the applicant's own messages, follow_up
+# or uncertain for an incoming message nothing recognisable was found in) and conversation states
+GMAIL_CATEGORIES = ("offer", "interview", "assessment", "request", "rejection", "confirmation", "outreach", "follow_up",
+                    "reply", "uncertain")
+GMAIL_STATES = ("needs_action", "reply_sent", "waiting_for_employer", "upcoming", "informational", "uncertain", "handled",
+                "dismissed")
 
 
 class GmailSyncState(Base):
@@ -1415,16 +1421,36 @@ class GmailThread(Base):
     first_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     message_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # computed from the messages (gmail_tracking.track); decision/decided_at only by the applicant
+    category: Mapped[str | None] = mapped_column(Text)
+    action_state: Mapped[str | None] = mapped_column(Text)
+    deadline_on: Mapped[date | None] = mapped_column(Date)
+    deadline_relative: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    interview_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    interview_on: Mapped[date | None] = mapped_column(Date)
+    action_message_id: Mapped[uuid.UUID | None] = mapped_column()  # the open request (its deadline wording)
+    event_message_id: Mapped[uuid.UUID | None] = mapped_column()  # the confirmed interview (its wording)
+    decision: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
-    __table_args__ = (Index("ix_gmail_threads_last_message_at", "last_message_at"),)
+    __table_args__ = (
+        Index("ix_gmail_threads_last_message_at", "last_message_at"),
+        Index("ix_gmail_threads_action_state", "action_state"),
+        CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_threads_category"),
+        CheckConstraint(f"action_state IS NULL OR action_state IN {GMAIL_STATES}", name="ck_gmail_threads_action_state"),
+        CheckConstraint("decision IS NULL OR decision IN ('handled', 'dismissed')", name="ck_gmail_threads_decision"),
+        CheckConstraint("(decision IS NULL) = (decided_at IS NULL)", name="ck_gmail_threads_decided"),
+    )
 
 
 class GmailMessage(Base):
-    """One stored employment-related message (stored once: Gmail id unique). `content` = sealed JSON (from, to, cc,
-    subject, snippet, bounded plain-text body, inline calendar text); `party_hashes` = keyed hashes of the other side's
-    addresses (sender of an incoming message, recipients of a sent one), for equality lookups only."""
+    """One stored employment-related message (stored once: Gmail id unique). `content` = sealed JSON, minimized once
+    classified (from, to, cc, subject, a 500-character excerpt of the new text, the verbatim deadline and interview
+    wording; rows not yet classified, rule_version NULL, still hold the Phase 2 body); `party_hashes` = keyed hashes of
+    the other side's addresses (sender of an incoming message, recipients of a sent one), for equality lookups only.
+    The classification columns are readable (gmail_tracking.classify)."""
 
     __tablename__ = "gmail_messages"
 
@@ -1438,12 +1464,22 @@ class GmailMessage(Base):
     party_hashes: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
     content: Mapped[bytes] = mapped_column(LargeBinary)
     body_truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    category: Mapped[str | None] = mapped_column(Text)
+    action: Mapped[str | None] = mapped_column(Text)  # what it asks of the applicant: 'reply' | 'task'
+    signals: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    deadline_on: Mapped[date | None] = mapped_column(Date)
+    deadline_relative: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    interview_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    interview_on: Mapped[date | None] = mapped_column(Date)
+    rule_version: Mapped[int | None] = mapped_column(Integer)
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
         CheckConstraint("direction IN ('incoming', 'outgoing')", name="ck_gmail_messages_direction"),
         CheckConstraint(f"relevance IN {GMAIL_RELEVANCE}", name="ck_gmail_messages_relevance"),
+        CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_messages_category"),
+        CheckConstraint("action IS NULL OR action IN ('reply', 'task')", name="ck_gmail_messages_action"),
         Index("ix_gmail_messages_thread", "thread_id"),
         Index("ix_gmail_messages_internal_date", "internal_date"),
         Index("ix_gmail_messages_party_hashes", "party_hashes", postgresql_using="gin"),

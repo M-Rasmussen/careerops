@@ -174,7 +174,10 @@ export const liveAdapter: DataAdapter = {
   syncGmail: () => json("/api/gmail/sync", { method: "POST" }),
   pauseGmailSync: () => json("/api/gmail/sync/pause", { method: "POST" }),
   dismissGmailWarning: () => json("/api/gmail/sync/warning/dismiss", { method: "POST" }),
-  listGmailMessages: (limit = 20) => json(`/api/gmail/messages?limit=${limit}`),
+  listGmailConversations: (states = []) =>
+    json(`/api/gmail/conversations?state=${encodeURIComponent(states.join(","))}`),
+  decideGmailConversation: (id, action) =>
+    json(`/api/gmail/conversations/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
   sendConversationMessage: (id, model, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,

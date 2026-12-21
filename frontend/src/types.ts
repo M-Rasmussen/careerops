@@ -1054,6 +1054,7 @@ export interface GmailStatus {
   manage_access_url: string;
   privacy: string;
   sync: GmailSync;
+  tracking: GmailTracking;
 }
 
 /** The Gmail sync: nothing runs until the import is started; then every `interval_minutes`, at most `lookback_days`. */
@@ -1078,18 +1079,40 @@ export interface GmailSync {
   lookback_days: number;
 }
 
-/** A stored employment message (untrusted text, shown as text only). */
-export interface GmailMessageItem {
+/** Conversation action states (fixed rules on the server; handled / dismissed only by the applicant). */
+export type GmailState =
+  | "needs_action" | "reply_sent" | "waiting_for_employer" | "upcoming" | "informational" | "uncertain" | "handled"
+  | "dismissed";
+export type GmailCategory =
+  | "offer" | "interview" | "assessment" | "request" | "rejection" | "confirmation" | "outreach" | "follow_up" | "reply"
+  | "uncertain";
+
+export interface GmailTracking {
+  states: Record<GmailState, number>;
+  categories: Record<GmailCategory, number>;
+  open: number;
+}
+
+/** An employment conversation (untrusted text, shown as text only). Deadlines and interview times are only what the
+ * email states; `deadline_relative` = computed from the message date ("within 48 hours"). */
+export interface GmailConversation {
   id: string;
-  thread_id: string;
-  internal_date: string;
-  direction: "incoming" | "outgoing";
+  category: GmailCategory | null;
+  state: GmailState | null;
+  decision: "handled" | "dismissed" | null;
+  message_count: number;
+  last_message_at: string;
+  last_direction: "incoming" | "outgoing";
   in_spam: boolean;
-  relevance: string;
-  from: { name: string; address: string } | null;
-  to: { name: string; address: string }[];
   subject: string | null;
-  snippet: string | null;
+  counterpart: { name: string; address: string } | null;
+  excerpt: string | null;
+  deadline_on: string | null;
+  deadline_relative: boolean;
+  deadline_text: string | null;
+  interview_at: string | null;
+  interview_on: string | null;
+  interview_text: string | null;
   gmail_url: string;
   unreadable: boolean;
 }
@@ -1369,7 +1392,9 @@ export interface DataAdapter {
   syncGmail(): Promise<GmailStatus>;
   pauseGmailSync(): Promise<GmailStatus>;
   dismissGmailWarning(): Promise<GmailStatus>;
-  listGmailMessages(limit?: number): Promise<GmailMessageItem[]>;
+  listGmailConversations(states?: GmailState[]): Promise<GmailConversation[]>;
+  /** Marks a conversation handled or dismissed, or reopens it. Applications are never changed. */
+  decideGmailConversation(id: string, action: "handled" | "dismiss" | "reopen"): Promise<{ state: GmailState }>;
   getConversation(applicationId: string): Promise<Conversation>;
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */
