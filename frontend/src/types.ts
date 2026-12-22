@@ -62,6 +62,8 @@ export interface ApplicationCreate {
   applied_date: string;
   follow_up_date: string | null;
   notes: string | null;
+  /** What was sent, as you confirm it: an exact version id, or null = none of that kind. Left out = unconfirmed. */
+  documents?: Partial<Record<DocumentKind, string | null>>;
 }
 
 export interface ApplicationUpdate {
@@ -838,6 +840,26 @@ export interface ApplicationDocuments {
   own_documents: LibraryDocument[]; // copies owned by this application
 }
 
+/** What was sent with an application. confirmed: you said so (document null = none was sent). unconfirmed: the latest
+ * available version, proposed (`basis` = why; null = nothing to propose). Confirmed versions never change by themselves. */
+export interface SubmittedDocument {
+  kind: DocumentKind;
+  state: "confirmed" | "unconfirmed";
+  basis: "selected" | "application_document" | "master" | null;
+  recorded: "at_submission" | "later" | null;
+  confirmed_at: string | null;
+  document: LibraryDocument | null;
+  version: DocumentVersion | null;
+}
+
+export interface SubmittedDocuments {
+  application_id: string;
+  submitted: boolean;
+  items: SubmittedDocument[];
+  /** Versions that can be chosen: this application's documents, then the library (master first). */
+  choices: Record<DocumentKind, { document: LibraryDocument; version: DocumentVersion }[]>;
+}
+
 // --- AI resume drafts (API: /api/applications/{id}/document-drafts; status: /api/ai/generation) ---
 // A draft is generated only from the evidence recorded with it (the application's own applicant information at that
 // time, never My Profile). `generated` is the model's original output and never changes; `content` is the editable
@@ -1414,6 +1436,9 @@ export interface DataAdapter {
   /** Earlier versions only; refused (409) for the current version or one an application has selected. */
   deleteDocumentVersion(versionId: string): Promise<void>;
   getApplicationDocuments(applicationId: string): Promise<ApplicationDocuments>;
+  getSubmittedDocuments(applicationId: string): Promise<SubmittedDocuments>;
+  /** Confirms or corrects what was sent with a submitted application (null = none of that kind). */
+  confirmSubmittedDocument(applicationId: string, kind: DocumentKind, versionId: string | null): Promise<SubmittedDocuments>;
   /** Selects an exact version (of a library document or this application's own) for a Preparing application. */
   selectApplicationDocument(applicationId: string, kind: DocumentKind, versionId: string): Promise<ApplicationDocuments>;
   /** Clears that selection; the document itself is untouched. */
@@ -1445,7 +1470,8 @@ export interface DataAdapter {
   syncGmail(): Promise<GmailStatus>;
   pauseGmailSync(): Promise<GmailStatus>;
   dismissGmailWarning(): Promise<GmailStatus>;
-  listGmailConversations(states?: GmailState[]): Promise<GmailConversation[]>;
+  /** `jobId`: conversations linked to or suggested for that saved job / application. `q`: text search. */
+  listGmailConversations(states?: GmailState[], filter?: { jobId?: string; q?: string }): Promise<GmailConversation[]>;
   /** Marks a conversation handled or dismissed, or reopens it. Applications are never changed. */
   decideGmailConversation(id: string, action: "handled" | "dismiss" | "reopen"): Promise<{ state: GmailState }>;
   getGmailConversation(id: string): Promise<GmailConversationDetail>;

@@ -664,7 +664,8 @@ STATE_ORDER = {s: i for i, s in enumerate(("needs_action", "reply_sent", "upcomi
 
 
 def conversations(session: Session, sealer: encryption.Sealer | None, account_email: str | None,
-                  states: list[str] | None, limit: int, thread_id: Any = None) -> list[dict[str, Any]]:
+                  states: list[str] | None, limit: int, thread_id: Any = None,
+                  thread_ids: list[Any] | None = None) -> list[dict[str, Any]]:
     """Conversations for display, most urgent first (deadlines and interviews soonest), decrypted (untrusted text,
     shown as text only)."""
     query = select(GmailThread)
@@ -672,6 +673,8 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
         query = query.where(GmailThread.action_state.in_(states))
     if thread_id is not None:
         query = query.where(GmailThread.id == thread_id)
+    if thread_ids is not None:
+        query = query.where(GmailThread.id.in_(thread_ids))
     far = date.max
 
     def key(t: GmailThread) -> tuple[Any, ...]:

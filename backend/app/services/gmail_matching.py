@@ -563,6 +563,12 @@ def summaries(session: Session, thread_ids: list[Any]) -> dict[Any, dict[str, An
     return out
 
 
+def threads_for_job(session: Session, job_id: Any) -> list[Any]:
+    """Conversations linked to, or suggested for, a saved job (and so its application)."""
+    return list(session.scalars(select(GmailThreadLink.thread_id).distinct().where(
+        GmailThreadLink.job_id == job_id, GmailThreadLink.status.in_(("linked", "suggested")))))
+
+
 def counts(session: Session) -> dict[str, int]:
     linked = dict(session.execute(select(GmailThreadLink.source, func.count()).where(GmailThreadLink.status == "linked")
                                   .group_by(GmailThreadLink.source)).all())

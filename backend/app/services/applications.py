@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Application, ApplicationStatus, DiscoveredJob, Job
 from app.schemas import ApplicationCreate, ApplicationPreparation, ApplicationUpdate
+from app.services import submitted_documents
 from app.services.applicant_info import ensure_snapshot
 from app.services.discovery import ATS_PROVIDERS, job_detail
 from app.services.documents import DocumentChoiceRequired, release_application_documents
@@ -52,7 +53,7 @@ def create_application(session: Session, data: ApplicationCreate) -> Application
     _check_dates(data.applied_date, data.follow_up_date)
     if session.get(Job, data.job_id) is None:
         raise JobNotFoundError
-    values = data.model_dump(exclude={"submission_confirmed"})
+    values = data.model_dump(exclude={"submission_confirmed", "documents"})
     # psycopg dumps Enum members by name, so store the plain value.
     values["status"] = data.status.value
     draft = session.scalar(
@@ -68,11 +69,18 @@ def create_application(session: Session, data: ApplicationCreate) -> Application
         application = Application(**values)
         session.add(application)
     try:
-        session.commit()
+        session.flush()
     except IntegrityError:
         # Only the unique job_id constraint can fail here; inputs are already validated.
         session.rollback()
         raise DuplicateApplicationError from None
+    try:
+        for kind, version_id in (data.documents or {}).items():  # what was sent, as confirmed: pinned versions
+            submitted_documents.record(session, application.id, kind, version_id, "at_submission")
+        session.commit()
+    except Exception:
+        session.rollback()  # nothing is submitted when a document can't be recorded
+        raise
     session.refresh(application)
     return application
 

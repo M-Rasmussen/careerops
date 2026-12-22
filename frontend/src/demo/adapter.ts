@@ -397,6 +397,18 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
     async decideGmailConversation(): Promise<never> {
       throw new Error("The demo can't connect Gmail.");
     },
+    // The demo doesn't record what was sent: nothing confirmed, nothing proposed.
+    async getSubmittedDocuments(id) {
+      const app = getApp(id);
+      return {
+        application_id: id, submitted: app.status !== "preparing", choices: { resume: [], cover_letter: [] },
+        items: (["resume", "cover_letter"] as const).map((kind) => ({ kind, state: "unconfirmed" as const, basis: null,
+          recorded: null, confirmed_at: null, document: null, version: null })),
+      };
+    },
+    async confirmSubmittedDocument(): Promise<never> {
+      throw new Error("The demo doesn't record submitted documents.");
+    },
     async getGmailConversation(): Promise<never> {
       throw new Error("The demo can't connect Gmail.");
     },

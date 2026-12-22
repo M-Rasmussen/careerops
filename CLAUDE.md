@@ -1183,6 +1183,43 @@ submitted-application view, Dashboard: not started):
   `test_gmail_sync.py` (re-reading inside the window only, 404 fallback, matching in a run, linked kept by retention),
   `test_gmail_tracking.py` (corrections), `frontend/src/test/gmailSettings.test.tsx`.
 
+**Phase 5 — submitted-application tracking** (migration 0043; Phase 6 = Dashboard: not started):
+- **Documents sent** (`application_submitted_documents`, `services/submitted_documents.py`): per (application, kind)
+  the exact version the applicant confirms was sent (`document_id` + `version_id`; both NULL = confirmed none of that
+  kind), `recorded` at_submission / later, `confirmed_at`. Same integrity as selections (version ∈ document, document
+  kind = row kind, library or this application's own via the existing `document_selection_owner` trigger) and RESTRICT:
+  a version recorded as sent, or its document, can't be deleted (`documents.delete_*` refuse with 409 first).
+  Selections are unchanged (intent while preparing). Written only by the applicant: `POST /api/applications` takes
+  optional `documents {resume?, cover_letter?: version id | null}` (recorded in the submission's transaction; an
+  invalid version = 409/422 and nothing is submitted; a kind left out stays unconfirmed), and
+  `PUT /api/applications/{id}/documents/submitted/{kind} {version_id | null}` confirms or corrects later (submitted
+  applications only, 409 while preparing; status never changes). Newer versions, masters, revisions and downloads never
+  move a record. `GET …/documents/submitted`: per kind confirmed, else **unconfirmed** with the latest available version
+  proposed (`basis`: the selection, else the newest version of the application's own documents, else the master's latest
+  version; none = nothing to propose), plus `choices` (the application's documents newest first, then the library,
+  master first). Existing applications start unconfirmed (no data migration).
+- **Mark as applied** (`MarkApplied`, with `applicationId` for drafts): "Résumé sent" / "Cover letter sent" selects,
+  prefilled with the proposal; options = every choice, "None was sent", "Decide later" (= left out). Without a draft
+  (Saved jobs, Record application) nothing changes. After marking applied from the workspace, the tracking page opens.
+- **Tracking page** `/applications/:applicationId` (`pages/SubmittedApplicationPage.tsx`; a Preparing application
+  redirects to its workspace): company, title, status, submission date, original posting link; **Where it stands**
+  (from linked conversations only: needs action / reply sent with a task open / to check, waiting for the employer
+  since the last message, interviews and deadlines as written, follow-up date (overdue flagged)); **Application record**
+  (status, dates, follow-up, notes; Edit = the existing `EditApplicationForm`, manual only); **Documents sent**
+  (Confirmed / Unconfirmed, title, version, format, date, why proposed; Preview PDF (pdf.js `PdfPages` from the exact
+  bytes), Download, Confirm, Choose another / Correct incl. "None was sent"); **Email** (`GET /api/gmail/conversations?
+  job_id=` = linked + suggested for that job; each with the shared `components/GmailConversation.tsx` (Phase 4 link
+  line, suggestions, messages in and out, classification and state corrections); "Possible matches"; **Link another
+  conversation** = text search `?q=` (subject, excerpt, counterpart; in-memory over decrypted conversations) then link
+  to this job); collapsed job description; a quiet **Résumé workspace** link (drafts, cover letter, conversation and
+  revision history stay at `/applications/drafts/:id`, read-only once submitted).
+- Links: Applications → Submitted "Open", Saved jobs "View application", Gmail settings' linked submitted applications
+  and the workspace's submitted notice go to the tracking page. Demo: no recorded documents, no Gmail.
+- Tests: `backend/tests/test_submitted_documents.py` (pinning at submission, newer versions/masters, deletion refused,
+  proposal order, confirm/correct, refusals and rollback, submission without documents), the job/text filters in
+  `test_gmail_matching.py`, `frontend/src/test/submittedApplication.test.tsx`, updated links in
+  `applicationWorkflow.test.tsx` / `gmailSettings.test.tsx`.
+
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 
 ## Workflow with Claude Code / Ponytail / Graphify

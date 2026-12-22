@@ -253,7 +253,7 @@ describe("Gmail settings", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Link to Acme Robotics — SDET" }));
     expect(adapter.linkGmailConversation).toHaveBeenCalledWith("t1", { job_id: "j1" });
     expect(await screen.findByRole("link", { name: "Application: Acme Robotics — SDET" })).toHaveAttribute(
-      "href", "/applications/drafts/app1");
+      "href", "/applications/app1");  // a submitted application opens its tracking page
     expect(screen.getByText("· by you")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Unlink" }));
     expect(await screen.findByRole("button", { name: "Save as job lead" })).toBeInTheDocument();

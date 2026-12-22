@@ -1101,6 +1101,33 @@ class ApplicationDocumentSelection(Base):
     )
 
 
+class ApplicationSubmittedDocument(Base):
+    """The exact version the applicant confirms was sent with a submitted application, per kind (Phase 5). Both ids NULL
+    = confirmed that none of this kind was sent; no row = not confirmed. Written only by the applicant's confirmation
+    (at Mark as applied or later); never moved by newer versions, masters or résumé revisions. Same integrity rules as
+    selections (owner trigger in migration 0043)."""
+
+    __tablename__ = "application_submitted_documents"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    document_id: Mapped[uuid.UUID | None] = mapped_column()
+    version_id: Mapped[uuid.UUID | None] = mapped_column()
+    recorded: Mapped[str] = mapped_column(String(20))  # 'at_submission' | 'later'
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        ForeignKeyConstraint(["version_id", "document_id"], ["document_versions.id", "document_versions.document_id"],
+                             name="fk_submitted_version", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["document_id", "kind"], ["documents.id", "documents.kind"],
+                             name="fk_submitted_document_kind", ondelete="RESTRICT"),
+        CheckConstraint("kind IN ('resume', 'cover_letter')", name="ck_submitted_documents_kind"),
+        CheckConstraint("recorded IN ('at_submission', 'later')", name="ck_submitted_documents_recorded"),
+        CheckConstraint("(document_id IS NULL) = (version_id IS NULL)", name="ck_submitted_documents_both"),
+        Index("ix_application_submitted_documents_version", "version_id"),
+    )
+
+
 DRAFT_KINDS = ("resume", "cover_letter")
 DRAFT_STATUSES = ("generating", "ready", "failed", "discarded")
 

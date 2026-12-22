@@ -142,12 +142,12 @@ export function JobsPage() {
                         {app ? (
                           <span className="actions">
                             <StatusBadge status={app.status} />
-                            <Link className="small" to="/applications?view=submitted">View application{label}</Link>
+                            <Link className="small" to={`/applications/${app.id}`}>View application{label}</Link>
                           </span>
                         ) : draft ? (
                           <span className="actions">
                             <Link className="btn btn-small btn-primary" to={`/applications/drafts/${draft.id}`}>Continue application{label}</Link>
-                            <MarkApplied jobId={j.id} title={`${j.title} at ${j.company}`} onDone={reload} />
+                            <MarkApplied jobId={j.id} applicationId={draft.id} title={`${j.title} at ${j.company}`} onDone={reload} />
                           </span>
                         ) : (
                           <span className="actions">

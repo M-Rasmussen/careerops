@@ -17,7 +17,8 @@ from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import (ApplicantProfile, Application, ApplicationDocumentSelection, ApplicationStatus, Document, DocumentFile,
+from app.models import (ApplicantProfile, Application, ApplicationDocumentSelection, ApplicationStatus,
+                        ApplicationSubmittedDocument, Document, DocumentFile,
                         DocumentVersion, Job)
 from app.schemas import DocumentDetail, DocumentRead, DocumentVersionRead
 from app.services import document_storage as storage
@@ -159,6 +160,7 @@ def _selected(session: Session, condition: object) -> bool:
 
 
 IN_USE = "An application has selected {}. Nothing was deleted."
+SENT = "A submitted application records {} as sent. Nothing was deleted."
 
 
 def add_version(session: Session, document_id: uuid.UUID, *, filename: str | None, data: bytes,
@@ -226,6 +228,8 @@ def delete_document(session: Session, document_id: uuid.UUID) -> None:
             raise DocumentConflictError("This is the master document. Clear it as master first.")
         if _selected(session, ApplicationDocumentSelection.document_id == document_id):
             raise DocumentConflictError(IN_USE.format("this document"))
+        if _selected(session, ApplicationSubmittedDocument.document_id == document_id):
+            raise DocumentConflictError(SENT.format("this document"))
         hashes = set(session.scalars(select(DocumentVersion.file_sha256).where(DocumentVersion.document_id == document_id)))
         session.execute(delete(Document).where(Document.id == document_id))  # versions cascade
         for sha256 in hashes:
@@ -258,6 +262,8 @@ def delete_version(session: Session, version_id: uuid.UUID) -> None:
             raise DocumentConflictError("The current version can't be deleted. Upload a newer version first, or delete the document.")
         if _selected(session, ApplicationDocumentSelection.version_id == version_id):
             raise DocumentConflictError(IN_USE.format("this version"))
+        if _selected(session, ApplicationSubmittedDocument.version_id == version_id):
+            raise DocumentConflictError(SENT.format("this version"))
         session.execute(delete(DocumentVersion).where(DocumentVersion.id == version_id))
         storage.delete_if_unreferenced(session, row.file_sha256)
         document.updated_at = func.now()

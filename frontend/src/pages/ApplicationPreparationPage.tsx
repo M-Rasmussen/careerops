@@ -78,7 +78,7 @@ export function ApplicationPreparationPage() {
       {preparing ? (
         <p className="muted small">Not submitted yet. Opening the employer's site doesn't change that: use Mark as applied once you've actually applied.</p>
       ) : (
-        <p className="notice">This application is recorded as submitted. Its résumé and documents are kept read-only; manage the record on the <Link to="/applications?view=submitted">Applications</Link> page.</p>
+        <p className="notice">This application is recorded as submitted. Its résumé and documents are kept read-only here. Track it — status, documents sent, email and follow-ups — on its <Link to={`/applications/${prep.id}`}>application page</Link>.</p>
       )}
       {job.unsaved_at && <p className="notice notice-warn">This job isn't in Saved jobs anymore. The application is kept.</p>}
       {p?.closed_at && <p className="notice notice-warn">The employer stopped listing this posting on {formatTimestamp(p.closed_at)}. The details below are the last ones seen.</p>}
@@ -97,7 +97,7 @@ export function ApplicationPreparationPage() {
       </details>
 
       <ResumeWorkspace applicationId={prep.id} jobId={prep.job_id} title={`${job.title} at ${job.company}`} preparing={preparing}
-        employer={employerLink(prep)} onApplied={reload}
+        employer={employerLink(prep)} onApplied={() => navigate(`/applications/${prep.id}`)}
         onDeleted={() => navigate("/jobs", { state: { notice: `Deleted the draft for “${job.title}”. The job is back in Saved jobs.` } })} />
 
       <details className="documents-disclosure" open={showDocuments} onToggle={(e) => setDocumentsOpen((e.target as HTMLDetailsElement).open)}>

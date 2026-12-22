@@ -115,7 +115,7 @@ export function ResumeWorkspace({ applicationId, jobId, title, preparing, employ
         {employer ? (
           <ExternalLink href={employer.url} className="btn btn-primary">{employer.label}</ExternalLink>
         ) : <span className="muted small">No employer application or posting link for this job.</span>}
-        {preparing && <MarkApplied jobId={jobId} title={title} onDone={onApplied} />}
+        {preparing && <MarkApplied jobId={jobId} applicationId={applicationId} title={title} onDone={onApplied} />}
         <span className={`prep-status prep-${status} workspace-state${(pages ?? 0) > 1 ? " warn-text" : ""}`} role="status">
           {stateLabel(prep, pages)}
         </span>

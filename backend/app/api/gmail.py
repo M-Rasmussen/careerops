@@ -149,15 +149,24 @@ def dismiss_warning(session: Session = Depends(get_db),
 
 @router.get("/api/gmail/conversations")
 def conversations(state: str = Query("", max_length=200), limit: int = Query(50, ge=1, le=200),
+                  job_id: uuid.UUID | None = None, q: str = Query("", max_length=200),
                   session: Session = Depends(get_db),
                   account: gmail_account.GmailAccount = Depends(account_for)) -> list[dict[str, Any]]:
     """Employment conversations, most urgent first (decrypted for display; untrusted text, never interpreted).
-    `state`: a comma-separated list of action states (empty = all)."""
+    `state`: a comma-separated list of action states (empty = all). `job_id`: only those linked to, or suggested for,
+    that saved job / application. `q`: only those whose subject, excerpt or counterpart contains it (case ignored)."""
     states = [s for s in state.split(",") if s]
     if any(s not in gmail_tracking.STATES for s in states):
         raise HTTPException(422, "Unknown conversation state.")
     sealer, email = _sealer(account)
-    return _with_links(session, gmail_tracking.conversations(session, sealer, email, states, limit))
+    threads = gmail_matching.threads_for_job(session, job_id) if job_id else None
+    needle = q.strip().casefold()
+    # shortcut: text search decrypts every conversation in memory (fine for hundreds); a search index if it grows
+    found = gmail_tracking.conversations(session, sealer, email, states, 100_000 if needle else limit, thread_ids=threads)
+    if needle:
+        found = [c for c in found if needle in " ".join(filter(None, (
+            c["subject"], c["excerpt"], *(c["counterpart"] or {}).values()))).casefold()][:limit]
+    return _with_links(session, found)
 
 
 @router.get("/api/gmail/link-targets")

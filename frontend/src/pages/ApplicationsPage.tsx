@@ -179,7 +179,7 @@ export function ApplicationsPage() {
                             <Link className="btn btn-small btn-primary" to={`/applications/drafts/${d.id}`}>
                               Continue<span className="sr-only"> application for {label}</span>
                             </Link>
-                            <MarkApplied jobId={d.job_id} title={label} onDone={() => { drafts.reload(); reload(); }} />
+                            <MarkApplied jobId={d.job_id} applicationId={d.id} title={label} onDone={() => { drafts.reload(); reload(); }} />
                             <DeleteDraft applicationId={d.id} title={label} onDeleted={() => drafts.reload()} />
                           </span>
                         </td>
@@ -278,7 +278,7 @@ function ApplicationRow({ app, onChanged }: { app: Application; onChanged: () =>
       <td data-label="Notes" className="notes">{app.notes ?? "—"}</td>
       <td className="row-actions">
         <span className="actions">
-          <Link className="btn btn-small" to={`/applications/drafts/${app.id}`}>Open workspace<span className="sr-only"> for {label}</span></Link>
+          <Link className="btn btn-small btn-primary" to={`/applications/${app.id}`}>Open<span className="sr-only"> {label}</span></Link>
           <button type="button" className="btn btn-small" onClick={() => setEditing(true)}>Edit<span className="sr-only"> {label}</span></button>
         </span>
       </td>
@@ -286,7 +286,7 @@ function ApplicationRow({ app, onChanged }: { app: Application; onChanged: () =>
   );
 }
 
-function EditApplicationForm({ app, onDone }: { app: Application; onDone: (changed: boolean) => void }) {
+export function EditApplicationForm({ app, onDone }: { app: Application; onDone: (changed: boolean) => void }) {
   const data = useData();
   // Only submitted applications reach this form; drafts are listed under Preparing.
   const [status, setStatus] = useState(app.status as ApplicationStatus);

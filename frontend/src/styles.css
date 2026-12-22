@@ -178,6 +178,10 @@ label.inline-check { flex-direction: row; align-items: center; gap: 0.5rem; font
 .gmail-targets { margin: 0.25rem 0; padding-left: 1.1rem; }
 .gmail-targets li { margin: 0.2rem 0; }
 .gmail-thread { margin-left: 0.75rem; }
+.sent-document { padding: 0.5rem 0; border-top: 1px solid var(--border); }
+.sent-document h3 { margin: 0.25rem 0; }
+.badge-confirmed { color: var(--offer); }
+.badge-unconfirmed { color: var(--interviewing); border-style: dashed; }
 .chatgpt-models { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
 .chatgpt-models .badge { margin-left: 0.5rem; }
 .reasons { margin: 0.35rem 0 0; padding-left: 1.1rem; font-size: 0.8rem; color: var(--muted); }

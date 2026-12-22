@@ -9,7 +9,7 @@ from app.db import get_db
 from app.models import Application, ApplicationStatus
 from app.schemas import ApplicationCreate, ApplicationPreparation, ApplicationRead, ApplicationUpdate
 from app.services import applications as service
-from app.services.documents import DocumentChoiceRequired
+from app.services.documents import DocumentChoiceRequired, DocumentConflictError, DocumentNotFoundError
 from app.services.excel import applications_to_xlsx
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -47,6 +47,10 @@ def create_application(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="An application for this job already exists"
         ) from None
+    except DocumentNotFoundError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "That document version no longer exists.") from None
+    except DocumentConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     return ApplicationRead.model_validate(application)
 
 

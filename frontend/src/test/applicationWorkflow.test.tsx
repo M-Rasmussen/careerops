@@ -67,7 +67,7 @@ describe("Saved Jobs application actions", () => {
     await screen.findByText("Lumen Harbor Labs", { selector: "strong" });
     const r = row("Lumen Harbor Labs");
     expect(within(r).getByText("Interviewing", { selector: ".badge" })).toBeInTheDocument();
-    expect(within(r).getByRole("link", { name: /View application/ })).toHaveAttribute("href", "/applications?view=submitted");
+    expect(within(r).getByRole("link", { name: /View application/ })).toHaveAttribute("href", expect.stringMatching(/^\/applications\/(?!drafts)[^/]+$/));
     expect(within(r).queryByRole("button", { name: /Prepare application|Mark as applied/ })).not.toBeInTheDocument();
   });
 
@@ -164,7 +164,7 @@ describe("Applications page", () => {
     expect(window.location.search).toBe("?view=submitted");
     const table = screen.getByRole("table");
     expect(within(table).queryByText("Quarry Lane Studio")).not.toBeInTheDocument();
-    expect(within(table).getAllByRole("link", { name: /^Open workspace/ })[0]).toHaveAttribute("href", expect.stringMatching(/^\/applications\/drafts\//));
+    expect(within(table).getAllByRole("link", { name: /^Open .+ at / })[0]).toHaveAttribute("href", expect.stringMatching(/^\/applications\/(?!drafts)[^/]+$/));
   });
 });
 
@@ -228,7 +228,13 @@ describe("Mark as applied", () => {
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
     expect(adapter.createApplication).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /Mark as applied/ }));
+    expect(within(screen.getByRole("dialog")).getByLabelText("Résumé sent")).toHaveValue("later"); // nothing to propose in the demo
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm applied" }));
+    // The submitted application opens its tracking page; the résumé workspace stays one link away.
+    expect(await screen.findByRole("heading", { name: "Documents sent" })).toBeInTheDocument();
+    expect(window.location.pathname).toBe(`/applications/${id}`);
+    expect(adapter.createApplication).toHaveBeenCalledWith(expect.not.objectContaining({ documents: expect.anything() }));
+    await userEvent.click(screen.getByRole("link", { name: "Résumé workspace" }));
     expect(await screen.findByText(/This application is recorded as submitted\. Its résumé/)).toBeInTheDocument();
     expect(screen.getByText(/This application is submitted: its résumé is shown as it was prepared/)).toBeInTheDocument(); // kept
     expect(screen.queryByRole("button", { name: /Mark as applied/ })).not.toBeInTheDocument();

@@ -154,6 +154,9 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/documents/versions/${encodeURIComponent(versionId)}`, { method: "DELETE" });
   },
   getApplicationDocuments: (id) => json(`/api/applications/${encodeURIComponent(id)}/documents`),
+  getSubmittedDocuments: (id) => json(`/api/applications/${encodeURIComponent(id)}/documents/submitted`),
+  confirmSubmittedDocument: (id, kind, versionId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/documents/submitted/${kind}`, send("PUT", { version_id: versionId })),
   selectApplicationDocument: (id, kind, versionId) =>
     json(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, send("PUT", { version_id: versionId })),
   copyApplicationDocument: (id, sourceVersionId) =>
@@ -174,8 +177,12 @@ export const liveAdapter: DataAdapter = {
   syncGmail: () => json("/api/gmail/sync", { method: "POST" }),
   pauseGmailSync: () => json("/api/gmail/sync/pause", { method: "POST" }),
   dismissGmailWarning: () => json("/api/gmail/sync/warning/dismiss", { method: "POST" }),
-  listGmailConversations: (states = []) =>
-    json(`/api/gmail/conversations?state=${encodeURIComponent(states.join(","))}`),
+  listGmailConversations: (states = [], filter = {}) => {
+    const params = new URLSearchParams({ state: states.join(",") });
+    if (filter.jobId) params.set("job_id", filter.jobId);
+    if (filter.q) params.set("q", filter.q);
+    return json(`/api/gmail/conversations?${params}`);
+  },
   decideGmailConversation: (id, action) =>
     json(`/api/gmail/conversations/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
   getGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}`),

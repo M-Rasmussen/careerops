@@ -78,6 +78,9 @@ class ApplicationCreate(BaseModel):
     applied_date: AppliedDate
     follow_up_date: date | None = None
     notes: Notes = None
+    # What was sent, as the applicant confirms it: kind -> exact document version (null = none of that kind was sent).
+    # A kind left out stays unconfirmed. Recorded in the same transaction as the submission.
+    documents: dict[Literal["resume", "cover_letter"], uuid.UUID | None] | None = None
 
 
 class ApplicationUpdate(BaseModel):
@@ -1262,6 +1265,36 @@ class ApplicationDocuments(BaseModel):
     editable: bool  # Preparing drafts only; a submitted application's selections never change
     selections: list[ApplicationDocumentSelectionRead]  # at most one per kind
     own_documents: list[DocumentRead]  # documents owned by this application (may or may not be selected)
+
+
+class SubmittedDocumentRead(BaseModel):
+    """What was sent with an application, per kind. confirmed: the applicant said so (document None = none was sent).
+    unconfirmed: the latest available version, proposed for confirmation (`basis` says why; None = nothing to propose)."""
+
+    kind: DocumentKind
+    state: Literal["confirmed", "unconfirmed"]
+    basis: Literal["selected", "application_document", "master"] | None
+    recorded: Literal["at_submission", "later"] | None
+    confirmed_at: datetime | None
+    document: DocumentRead | None
+    version: DocumentVersionRead | None
+
+
+class SubmittedDocumentChoice(BaseModel):
+    document: DocumentRead
+    version: DocumentVersionRead
+
+
+class SubmittedDocuments(BaseModel):
+    application_id: uuid.UUID
+    submitted: bool
+    items: list[SubmittedDocumentRead]  # resume, cover_letter
+    choices: dict[DocumentKind, list[SubmittedDocumentChoice]]  # this application's documents, then the library
+
+
+class SubmittedDocumentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version_id: uuid.UUID | None  # null = none of this kind was sent
 
 
 # --- AI document generation (Stage 2D): read-only status. No secrets; money as decimal strings (USD). ---

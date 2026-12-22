@@ -336,3 +336,20 @@ def test_api_links_leads_and_corrections(api: TestClient, db_session: Session) -
         {"linked_auto": 0, "linked_manual": 1, "suggested": 0, "unmatched": 0}
     assert db_session.get(Application, db_session.scalar(select(Application.id).where(
         Application.job_id == job.id))).status == "applied"
+
+
+def test_api_lists_an_applications_conversations_and_finds_others(api: TestClient, db_session: Session) -> None:
+    w = World(db_session, encryption.Sealer(KEY, "careerops gmail data v1"))
+    acme = w.company("Acme Robotics", "acme.example")
+    job = w.job("Acme Robotics", "QA Lead", status="applied")
+    w.posting(acme, "QA Lead", saved=job)
+    linked = w.conversation({"from": person("x@acme.example"), "subject": "QA Lead: next steps"})
+    suggested = w.conversation({"from": person("y@acme.example"), "subject": "Thanks for applying"})
+    other = w.conversation({"from": person("sam@staffing.example", "Sam Staffing"), "subject": "Contract role"})
+    w.match()
+    db_session.commit()
+    ids = {c["id"] for c in api.get("/api/gmail/conversations", params={"job_id": str(job.id)}).json()}
+    assert ids == {str(linked.id), str(suggested.id)}
+    assert [c["id"] for c in api.get("/api/gmail/conversations", params={"q": "sam staff"}).json()] == [str(other.id)]
+    assert api.get("/api/gmail/conversations", params={"q": "nothing like this"}).json() == []
+
