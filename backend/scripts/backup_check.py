@@ -89,7 +89,7 @@ def seed(c: TestClient) -> None:
     _ok(c.post("/api/applications", json={"job_id": job_id, "applied_date": "2026-11-20", "submission_confirmed": True}), 201)
 
 
-GMAIL_TABLES = ("gmail_sync_state", "gmail_threads", "gmail_messages", "gmail_skipped")
+GMAIL_TABLES = ("gmail_sync_state", "gmail_threads", "gmail_messages", "gmail_skipped", "gmail_thread_links")
 
 
 def seed_gmail(engine: Engine) -> None:
@@ -103,6 +103,8 @@ def seed_gmail(engine: Engine) -> None:
                           "content) VALUES (gen_random_uuid(), 'm-synthetic', :t, now(), 'incoming', 'content', "
                           "'\\x00'::bytea)"), {"t": thread})
         conn.execute(text("INSERT INTO gmail_skipped (gmail_id, reason) VALUES ('s-synthetic', 'unrelated')"))
+        conn.execute(text("INSERT INTO gmail_thread_links (id, thread_id, job_id, status, source) SELECT gen_random_uuid(), "
+                          ":t, id, 'linked', 'manual' FROM jobs LIMIT 1"), {"t": thread})
 
 
 def gmail_rows(engine: Engine) -> list[list[Any]]:

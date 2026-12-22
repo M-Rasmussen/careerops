@@ -1091,7 +1091,51 @@ export interface GmailTracking {
   states: Record<GmailState, number>;
   categories: Record<GmailCategory, number>;
   open: number;
+  /** Conversations linked automatically / by you, with suggestions only, and with neither. */
+  links: { linked_auto: number; linked_manual: number; suggested: number; unmatched: number };
 }
+
+/** What a conversation can be linked to: a saved job (with its application, if any) or a discovered posting. */
+export interface GmailLinkTarget {
+  kind: "submitted_application" | "preparing_application" | "saved_job" | "discovered_job";
+  company: string;
+  title: string;
+  job_id: string | null;
+  discovered_job_id: string | null;
+  application_id: string | null;
+  application_status: string | null;
+  closed: boolean;
+}
+
+/** Evidence codes: url, requisition, employer, title, correspondent. Manual links carry none. */
+export interface GmailLink {
+  target: GmailLinkTarget;
+  source: "auto" | "manual";
+  evidence: string[];
+}
+
+/** One message of a conversation as classified, with your correction if any (incoming messages only). */
+export interface GmailMessageItem {
+  id: string;
+  internal_date: string;
+  direction: "incoming" | "outgoing";
+  in_spam: boolean;
+  category: GmailCategory | null;
+  automatic_category: GmailCategory | null;
+  action: "reply" | "task" | null;
+  corrected: boolean;
+  subject: string | null;
+  counterpart: { name: string; address: string } | null;
+  excerpt: string | null;
+  deadline_on: string | null;
+  deadline_text: string | null;
+  interview_text: string | null;
+  gmail_url: string;
+  unreadable: boolean;
+}
+
+export type GmailStateChoice =
+  "needs_action" | "reply_sent" | "waiting_for_employer" | "informational" | "handled" | "dismissed";
 
 /** An employment conversation (untrusted text, shown as text only). Deadlines and interview times are only what the
  * email states; `deadline_relative` = computed from the message date ("within 48 hours"). */
@@ -1115,7 +1159,16 @@ export interface GmailConversation {
   interview_text: string | null;
   gmail_url: string;
   unreadable: boolean;
+  link: GmailLink | null;
+  suggestions: GmailLink[];
+  rejected: GmailLink[];
 }
+
+export interface GmailConversationDetail extends GmailConversation {
+  messages: GmailMessageItem[];
+}
+
+export type GmailTargetRef = { job_id: string } | { discovered_job_id: string };
 
 export interface ChatGPTStatus {
   state: "connected" | "needs_reauth" | "not_connected";
@@ -1395,6 +1448,19 @@ export interface DataAdapter {
   listGmailConversations(states?: GmailState[]): Promise<GmailConversation[]>;
   /** Marks a conversation handled or dismissed, or reopens it. Applications are never changed. */
   decideGmailConversation(id: string, action: "handled" | "dismiss" | "reopen"): Promise<{ state: GmailState }>;
+  getGmailConversation(id: string): Promise<GmailConversationDetail>;
+  /** Applications and saved jobs (all), and open discovered postings matching `q`. */
+  searchGmailLinkTargets(q: string): Promise<GmailLinkTarget[]>;
+  /** Links replace any earlier link; unlinking means "never this job again" for that conversation. No application
+   * status ever changes. */
+  linkGmailConversation(id: string, target: GmailTargetRef): Promise<Pick<GmailConversation, "link" | "suggestions" | "rejected">>;
+  unlinkGmailConversation(id: string): Promise<Pick<GmailConversation, "link" | "suggestions" | "rejected">>;
+  rejectGmailSuggestion(id: string, target: GmailTargetRef): Promise<Pick<GmailConversation, "link" | "suggestions" | "rejected">>;
+  /** Saves a job lead (Saved jobs) and links it; never creates an application. */
+  saveGmailLead(id: string, lead: { company: string; title: string; posting_url?: string | null }): Promise<{ job_id: string }>;
+  setGmailConversationState(id: string, state: GmailStateChoice): Promise<{ state: GmailState }>;
+  /** `category: null` = the automatic classification again. */
+  correctGmailMessage(id: string, category: GmailCategory | null, action?: "reply" | "task" | null): Promise<{ ok: true }>;
   getConversation(applicationId: string): Promise<Conversation>;
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */

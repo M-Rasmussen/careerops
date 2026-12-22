@@ -10,13 +10,14 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy.orm import Session
 
 from app.agent import google_auth
 from app.config import GmailSettings, get_gmail_settings
 from app.db import get_db
-from app.services import gmail_account, gmail_sync, gmail_tracking
+from app.schemas import JobCreate
+from app.services import gmail_account, gmail_matching, gmail_sync, gmail_tracking
 from app.services.worker import GMAIL_WAKE
 
 router = APIRouter(tags=["gmail"])
@@ -28,7 +29,8 @@ PRIVACY_NOTE = (
     "it reads your mail (all labels and archived mail, Spam included, Trash excluded) and keeps only employment-related "
     "messages, encrypted in the CareerOps database; everything else is passed over without being kept. Of those it "
     "keeps only who wrote, the subject, a short excerpt and any stated deadline or interview time, sorted by fixed "
-    "rules on this server. Informational and dismissed conversations are deleted 90 days after their latest message. "
+    "rules on this server, and links conversations to your applications and saved jobs only on clear evidence. "
+    "Informational and dismissed conversations are deleted 90 days after their latest message unless linked. "
     "Stored email and the sign-in tokens are left out of database backups, and email content is never sent to AI "
     "providers.")
 
@@ -54,7 +56,46 @@ def _status(account: gmail_account.GmailAccount, session: Session) -> dict[str, 
         raise HTTPException(503, str(exc)) from None
     return {**status, "access": "read_only", "redirect_uri": google_auth.redirect_uri(account.settings.callback_port),
             "manage_access_url": google_auth.MANAGE_ACCESS_URL, "privacy": PRIVACY_NOTE,
-            "sync": gmail_sync.status(session, gmail_sync.utcnow()), "tracking": gmail_tracking.counts(session)}
+            "sync": gmail_sync.status(session, gmail_sync.utcnow()),
+            "tracking": {**gmail_tracking.counts(session), "links": gmail_matching.counts(session)}}
+
+
+class TargetBody(BaseModel):
+    """A saved job (and its application, if any) or a discovered posting."""
+    model_config = ConfigDict(extra="forbid")
+    job_id: uuid.UUID | None = None
+    discovered_job_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> "TargetBody":
+        if (self.job_id is None) == (self.discovered_job_id is None):
+            raise ValueError("Give a job_id or a discovered_job_id.")
+        return self
+
+
+class StateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["needs_action", "reply_sent", "waiting_for_employer", "informational", "handled", "dismissed"]
+
+
+class ClassificationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    category: Literal["offer", "interview", "assessment", "request", "rejection", "confirmation", "outreach",
+                      "follow_up", "uncertain"] | None  # None = automatic again
+    action: Literal["reply", "task"] | None = None
+
+
+def _sealer(account: gmail_account.GmailAccount) -> tuple[Any, str | None]:
+    try:
+        sealer = account.data_sealer()
+    except gmail_account.GmailError:
+        sealer = None
+    return sealer, (account.status().get("account") or {}).get("email")
+
+
+def _with_links(session: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    links = gmail_matching.summaries(session, [uuid.UUID(i["id"]) for i in items])
+    return [{**i, **links[uuid.UUID(i["id"])]} for i in items]
 
 
 @router.get("/api/gmail")
@@ -115,12 +156,99 @@ def conversations(state: str = Query("", max_length=200), limit: int = Query(50,
     states = [s for s in state.split(",") if s]
     if any(s not in gmail_tracking.STATES for s in states):
         raise HTTPException(422, "Unknown conversation state.")
+    sealer, email = _sealer(account)
+    return _with_links(session, gmail_tracking.conversations(session, sealer, email, states, limit))
+
+
+@router.get("/api/gmail/link-targets")
+def link_targets(q: str = Query("", max_length=200), limit: int = Query(20, ge=1, le=50),
+                 session: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    """Jobs a conversation can be linked to: applications and saved jobs, and open discovered postings matching `q`."""
+    return gmail_matching.search(session, q.strip(), limit)
+
+
+@router.get("/api/gmail/conversations/{thread_id}")
+def conversation(thread_id: uuid.UUID, session: Session = Depends(get_db),
+                 account: gmail_account.GmailAccount = Depends(account_for)) -> dict[str, Any]:
+    """One conversation with every message (each as classified and corrected) and its link, suggestions and rejected
+    targets."""
+    sealer, email = _sealer(account)
+    found = gmail_tracking.conversations(session, sealer, email, None, 1, thread_id=thread_id)
+    if not found:
+        raise HTTPException(404, "No such conversation.")
+    return {**_with_links(session, found)[0],
+            "messages": gmail_tracking.messages(session, sealer, email, thread_id)}
+
+
+@router.put("/api/gmail/conversations/{thread_id}/link")
+def link(thread_id: uuid.UUID, body: TargetBody, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """Links the conversation to a job or application (replacing any link). Never changes the application."""
     try:
-        sealer = account.data_sealer()
-    except gmail_account.GmailError:
-        sealer = None
-    email = (account.status().get("account") or {}).get("email")
-    return gmail_tracking.conversations(session, sealer, email, states, limit)
+        gmail_matching.link(session, thread_id, job_id=body.job_id, discovered_job_id=body.discovered_job_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    session.commit()
+    return gmail_matching.summaries(session, [thread_id])[thread_id]
+
+
+@router.delete("/api/gmail/conversations/{thread_id}/link")
+def unlink(thread_id: uuid.UUID, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """Removes the link; that job is never linked or suggested automatically again for this conversation."""
+    try:
+        gmail_matching.unlink(session, thread_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    session.commit()
+    return gmail_matching.summaries(session, [thread_id])[thread_id]
+
+
+@router.post("/api/gmail/conversations/{thread_id}/reject")
+def reject(thread_id: uuid.UUID, body: TargetBody, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """"Not this one": a suggested job is never suggested or linked automatically again for this conversation."""
+    try:
+        gmail_matching.reject(session, thread_id, job_id=body.job_id, discovered_job_id=body.discovered_job_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    session.commit()
+    return gmail_matching.summaries(session, [thread_id])[thread_id]
+
+
+@router.post("/api/gmail/conversations/{thread_id}/lead", status_code=201)
+def save_lead(thread_id: uuid.UUID, body: JobCreate, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """Saves a job lead (Saved jobs) from the conversation and links it. No application is created."""
+    try:
+        job_id = gmail_matching.save_lead(session, thread_id, body)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    session.commit()
+    return {"job_id": str(job_id), **gmail_matching.summaries(session, [thread_id])[thread_id]}
+
+
+@router.post("/api/gmail/conversations/{thread_id}/state")
+def set_state(thread_id: uuid.UUID, body: StateBody, session: Session = Depends(get_db)) -> dict[str, str]:
+    """Corrects the conversation's state; it holds until a newer incoming message. Applications are never changed."""
+    try:
+        state = gmail_tracking.decide(session, thread_id, body.state, gmail_sync.utcnow())
+    except LookupError:
+        raise HTTPException(404, "No such conversation.") from None
+    session.commit()
+    return {"state": state}
+
+
+@router.post("/api/gmail/messages/{message_id}/classification")
+def correct_message(message_id: uuid.UUID, body: ClassificationBody,
+                    session: Session = Depends(get_db)) -> dict[str, Any]:
+    """Corrects a received message's category and what it asks (null category = automatic again)."""
+    try:
+        gmail_tracking.correct_message(session, message_id, body.category, body.action, gmail_sync.utcnow())
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    session.commit()
+    return {"ok": True}
 
 
 @router.post("/api/gmail/conversations/{thread_id}/{action}")

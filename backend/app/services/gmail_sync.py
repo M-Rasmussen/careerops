@@ -24,7 +24,10 @@ Guarantees:
   synced stops the sync.
 - Phase 3 (services/gmail_tracking): every kept message is classified and its content minimized before it is stored;
   conversations are recomputed after every change and at the start of every run (interviews that have passed, rows
-  not yet classified); retention runs when a run completes."""
+  not yet classified); retention runs when a run completes.
+- Phase 4 (services/gmail_matching): posting references (job-posting URLs, stated requisition ids) are kept, encrypted,
+  with the minimized content; when the rules change, stored messages still inside the 30-day window are read again
+  from Gmail (read-only; older ones from what was kept); matching runs when a run completes, before retention."""
 import json
 import logging
 import threading
@@ -42,7 +45,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.gmail_api import GmailApiError, GmailClient, Stopped
 from app.models import Company, GmailMessage, GmailSkipped, GmailSyncState, GmailThread
-from app.services import encryption, gmail_content, gmail_tracking
+from app.services import encryption, gmail_content, gmail_matching, gmail_tracking
 from app.services.gmail_account import GmailAccount, GmailError
 
 log = logging.getLogger(__name__)
@@ -222,7 +225,7 @@ def _ms(value: Any) -> datetime:
     return datetime.fromtimestamp(int(value) / 1000, timezone.utc)
 
 
-def _chunks(items: list[str], size: int) -> Iterator[list[str]]:
+def _chunks(items: list[Any], size: int) -> Iterator[list[Any]]:
     for i in range(0, len(items), size):
         yield items[i:i + size]
 
@@ -260,7 +263,6 @@ class _Run:
     # --- the run ---
 
     def execute(self) -> None:
-        self._reclassify()
         profile = self.client.profile()
         address = str(profile.get("emailAddress") or "").strip().lower()
         current = str(profile.get("historyId") or "")
@@ -272,6 +274,8 @@ class _Run:
             if s.account_hash and s.account_hash != account_hash:
                 raise AccountMismatch()
             s.account_hash = account_hash
+        self._reclassify()  # after the account check: it may read stored messages again
+        with self.write() as (session, s):
             scan, history_id, last_success = s.scan, s.history_id, s.last_success_at
             domains = {d.lower().removeprefix("www.") for d in session.scalars(
                 select(Company.domain).where(Company.domain.is_not(None)))}
@@ -381,21 +385,30 @@ class _Run:
     # --- classification (Phase 3) ---
 
     def _reclassify(self) -> None:
-        """Classifies stored messages not classified by the current rules (from their stored content, which is then
-        minimized), then recomputes every conversation (an interview that has passed is no longer upcoming)."""
+        """Classifies stored messages not classified by the current rules, then recomputes every conversation (an
+        interview that has passed is no longer upcoming). A message still inside the 30-day window is read again from
+        Gmail (its full text); an older one, or one gone from Gmail, from its stored (minimized) content."""
         with self.factory() as session:
-            ids = list(session.scalars(select(GmailMessage.id).where(
+            rows = list(session.execute(select(GmailMessage.id, GmailMessage.gmail_id, GmailMessage.internal_date).where(
                 GmailMessage.rule_version.is_distinct_from(gmail_tracking.RULE_VERSION))))
-        for chunk in _chunks(ids, CHUNK):
+        for chunk in _chunks(rows, CHUNK):
+            fresh = {}
+            for _, gmail_id, received in chunk:  # network first, no transaction open
+                message = self._get(gmail_id, full=True) if received >= self.floor else None
+                if message is not None and not SKIP_LABELS.keys() & gmail_content.labels(message):
+                    fresh[gmail_id] = gmail_content.stored_content(message)
             with self.write() as (session, s):
-                for m in session.scalars(select(GmailMessage).where(GmailMessage.id.in_(chunk))):
-                    try:
-                        content = json.loads(self.sealer.open(m.content, f"message:{m.gmail_id}"))
-                    except (encryption.Unreadable, ValueError):
-                        continue  # left as it is; shown as unreadable
+                for m in session.scalars(select(GmailMessage).where(GmailMessage.id.in_([r[0] for r in chunk]))):
+                    if m.gmail_id in fresh:
+                        content, m.body_truncated = fresh[m.gmail_id]
+                        self.counts["reread"] += 1
+                    else:
+                        try:
+                            content = json.loads(self.sealer.open(m.content, f"message:{m.gmail_id}"))
+                        except (encryption.Unreadable, ValueError):
+                            continue  # left as it is; shown as unreadable
                     result = gmail_tracking.classify(content, m.direction, m.internal_date, m.relevance)
-                    m.content = self.sealer.seal(json.dumps(gmail_tracking.minimize(content, result)).encode(),
-                                                 f"message:{m.gmail_id}")
+                    m.content = self._seal(content, result, m.gmail_id)
                     for name, value in result.columns().items():
                         setattr(m, name, value)
                     self.counts["classified"] += 1
@@ -469,8 +482,13 @@ class _Run:
             "gmail_id": mid, "thread": message["threadId"], "internal_date": received, "direction": direction,
             "in_spam": "SPAM" in labs, "relevance": relevance,
             "party_hashes": sorted({self.account.lookup(a) for a in parties if a}),
-            "content": self.sealer.seal(json.dumps(gmail_tracking.minimize(content, result)).encode(), f"message:{mid}"),
+            "content": self._seal(content, result, mid),
             "body_truncated": truncated, **result.columns()}
+
+    def _seal(self, content: dict[str, Any], result: gmail_tracking.Classification, gmail_id: str) -> bytes:
+        """What is kept of a message (minimized, with its posting references), encrypted."""
+        kept = {**gmail_tracking.minimize(content, result), "refs": gmail_matching.references(content)}
+        return self.sealer.seal(json.dumps(kept).encode(), f"message:{gmail_id}")
 
     def _commit(self, stored: dict[str, dict[str, Any]], skipped: dict[str, str]) -> None:
         with self.write() as (session, s):
@@ -509,6 +527,7 @@ class _Run:
             s.next_run_at, s.failures, s.retry_at, s.last_error = now + INTERVAL, 0, None, None
             self._progress(s, outcome="done", finished_at=now.isoformat())
             session.execute(delete(GmailSkipped).where(GmailSkipped.skipped_at < now - SKIPPED_RETENTION))
+            self.counts.update(gmail_matching.match(session, self.sealer, now))  # before retention: links protect
             self.counts["expired"] += gmail_tracking.purge(session, now, self.account.settings.retention_days)
             self._progress(s)
             _release(s)

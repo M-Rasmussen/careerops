@@ -178,6 +178,17 @@ export const liveAdapter: DataAdapter = {
     json(`/api/gmail/conversations?state=${encodeURIComponent(states.join(","))}`),
   decideGmailConversation: (id, action) =>
     json(`/api/gmail/conversations/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+  getGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}`),
+  searchGmailLinkTargets: (q) => json(`/api/gmail/link-targets?q=${encodeURIComponent(q)}`),
+  linkGmailConversation: (id, target) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/link`, send("PUT", target)),
+  unlinkGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/link`, { method: "DELETE" }),
+  rejectGmailSuggestion: (id, target) =>
+    json(`/api/gmail/conversations/${encodeURIComponent(id)}/reject`, send("POST", target)),
+  saveGmailLead: (id, lead) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/lead`, send("POST", lead)),
+  setGmailConversationState: (id, state) =>
+    json(`/api/gmail/conversations/${encodeURIComponent(id)}/state`, send("POST", { state })),
+  correctGmailMessage: (id, category, action = null) =>
+    json(`/api/gmail/messages/${encodeURIComponent(id)}/classification`, send("POST", { category, action })),
   getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
   sendConversationMessage: (id, model, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,

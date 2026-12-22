@@ -182,6 +182,8 @@ class Msg:
     interview_on: date | None = None
     signals: list[str] = field(default_factory=list)
     id: Any = None
+    manual_category: str | None = None
+    manual_action: str | None = None
 
     @property
     def internal_date(self) -> datetime:
@@ -252,3 +254,14 @@ def test_decisions_hold_until_a_newer_incoming_message() -> None:
     assert thread(Msg("incoming", 0, None, relevance="thread"), decision="dismissed", decided=1).state == "dismissed"
     assert thread(Msg("incoming", 0, "outreach", "reply"), Msg("outgoing", 9), decision="handled", decided=5).state \
         == "handled"  # the applicant's own later message doesn't reopen it
+
+
+def test_corrections_feed_the_conversation_state() -> None:
+    r = thread(Msg("incoming", 0, None, manual_category="assessment", manual_action="task"))
+    assert (r.state, r.category, r.effective) == ("needs_action", "assessment", {0: "assessment"})
+    r = thread(Msg("incoming", 0, "assessment", "task"), Msg("incoming", 5, "confirmation", manual_category="rejection"))
+    assert (r.state, r.category) == ("informational", "rejection")  # a corrected rejection voids the request
+    r = thread(Msg("incoming", 0, "outreach", "reply", manual_category="confirmation"))
+    assert r.state == "informational"  # corrected to need nothing
+    assert thread(Msg("incoming", 0, "confirmation"), decision="waiting_for_employer", decided=1).state == \
+        "waiting_for_employer"

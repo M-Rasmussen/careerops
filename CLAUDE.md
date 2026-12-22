@@ -1108,8 +1108,8 @@ applications, submitted-application view, Dashboard: not started):
   excerpt.
 - **Retention** (`purge`, at the end of every run and hourly in `GmailWorker`, connected or not, under the state lock):
   informational or dismissed conversations whose last message is older than `GMAIL_RETENTION_DAYS` (default 90,
-  minimum 31) are deleted; open, waiting and uncertain ones are kept until the applicant decides. shortcut: no
-  application links yet (Phase 4 must exempt linked conversations).
+  minimum 31) are deleted; open, waiting and uncertain ones are kept until the applicant decides; linked ones (Phase 4)
+  are kept until Gmail data is deleted.
 - **Rate limits** (`agent/gmail_api.py`): the wait is the larger of the backoff (2, 4, 8, 16, 32 s) and Google's own
   instruction (Retry-After header, else "Retry after <time>" in the error); a wait over `MAX_WAIT` 60 s or more than
   `MAX_THROTTLED` 20 rate-limited answers in a run ends the run, and the next attempt is no earlier than Google said
@@ -1125,6 +1125,63 @@ applications, submitted-application view, Dashboard: not started):
 - Tests: `backend/tests/test_gmail_tracking.py` (rules on fictional messages), Phase 3 cases in `test_gmail_sync.py`
   (classification at storage, reclassifying Phase 2 rows, decisions, retention, Retry-After, stop during a wait),
   `frontend/src/test/gmailSettings.test.tsx`.
+
+**Gmail integration, Phase 4 — matching to applications and jobs, corrections** (migration 0042; Phases 5-6 =
+submitted-application view, Dashboard: not started):
+- **Links are per conversation** (`gmail_thread_links`): a target is a saved job (`job_id`: its application, if any,
+  follows from the job) or a discovered posting (`discovered_job_id`, the duplicate group's root). Status linked (at
+  most one per conversation) / suggested (automatic only) / rejected (the applicant's only); source auto / manual;
+  `evidence` codes. CASCADE with the conversation, job or posting. A posting saved later moves its rows to the saved
+  job (`_resolve`). Nothing here creates or changes an application, job or posting.
+- **References** (`gmail_matching.references`, kept encrypted in the message content as `refs`, never shown):
+  job-posting URLs from the text and `<a href>` links (`gmail_content._parse`; host without www + path, only `gh_jid`
+  kept; nothing whose address names unsubscribe/token/login/tracking/redirect or whose query carries a personal
+  parameter), and requisition ids stated with a label ("Job ID: R-12345", "Req #…") or in a known shape (JR/REQ/R-
+  digits). `RULE_VERSION` 2: stored messages from earlier rules are read again from Gmail (`messages.get`, read-only)
+  when still inside the 30-day window (the minimized content doesn't hold the body), else reclassified from what was
+  kept; the re-read runs after the account check, outside write transactions.
+- **Evidence** (`candidates`, fixed rules, no AI): `url` (a posting's own URL, or its provider posting id in a URL:
+  Greenhouse/SmartRecruiters digits, `gh_jid`, Lever/Ashby UUIDs, Workable codes); `requisition` (the posting's
+  requisition id); `employer` (a correspondent's domain or its parent under a company's registry domain, except
+  recruiting systems, job boards and mail providers; a multi-word company name in names/subjects/excerpts; a one-word
+  name only as written or in capitals, never followed by another capitalized word unless a hiring word: "Ramp
+  Talent" yes, "Ramp Labs" no); `title` (the longest title variant: full title, or the part before " - ", " | ", ", ";
+  ≥2 words, word-bounded, Sr/Jr expanded); `correspondent` (a person, not a shared mailbox like jobs@/no-reply@ or a
+  system domain, whose other conversation is linked to exactly one target, manually or by non-correspondent evidence:
+  no chains).
+- **Automatic link only on job-specific evidence, when exactly one target qualifies** (`choose`, in order): url;
+  employer + requisition; employer + the best title. Several at a step = up to 3 suggestions, nothing linked.
+  Otherwise suggestions only: a requisition or a known contact (correspondent, even with the employer), the employer
+  alone (its applications and saved jobs, if at most 3), a ≥3-word title matching exactly one saved job or
+  application. A domain, a title or a known contact alone never links. Order: submitted application, application in preparation, saved job, discovered (open before closed).
+- **When:** `gmail_matching.match` at the end of every completed sync run (inside `_finish`), before retention;
+  progress records linked_auto / linked_manual / suggested / unmatched. Each conversation is locked while its rows
+  change.
+- **The applicant decides** (`link` / `unlink` / `reject` / `save_lead`; never touched by matching): Link (replaces any
+  link, manual, clears that target's rejection), Unlink (= rejected: never linked or suggested again for that
+  conversation), Not this one (rejects a suggestion), **Save as job lead** (a new saved Job, linked manually; never an
+  application). Saved jobs and applications are reachable by search (`GET /api/gmail/link-targets?q=`: every
+  application/saved job, plus open non-duplicate unsaved postings for a query ≥ 2 chars, escaped ILIKE).
+- **Corrections:** `gmail_messages.manual_category` / `manual_action` (received messages only; `reply` isn't a
+  choice; null = automatic again) override the rules in `thread_state` and survive reclassification; the conversation's
+  state can be set to needs_action / reply_sent / waiting_for_employer / informational / handled / dismissed
+  (`decision`, widened CHECK; holds until a newer incoming message, like handled/dismissed). Application statuses
+  never change.
+- **Retention:** `purge` skips conversations with a linked row (any source). Distinct messages stay separate rows.
+- **API:** `GET /api/gmail` `tracking.links` (counts); the conversation list adds `link`, `suggestions`, `rejected`;
+  `GET /api/gmail/conversations/{id}` (+ `messages`: each with its category, automatic category, corrected flag,
+  excerpt, Gmail link); `PUT|DELETE …/{id}/link` `{job_id | discovered_job_id}`, `POST …/{id}/reject`, `POST …/{id}/lead`
+  (JobCreate, 201), `POST …/{id}/state {state}`, `POST /api/gmail/messages/{id}/classification {category, action}`.
+  These POST routes are registered before the generic `…/{id}/{action}` route.
+- **UI** (`/settings/gmail`, each conversation): link counts; "Linked to <Application/Saved job/Discovered job:
+  Company — Title>" (applications open their workspace) with automatic evidence or "by you"; possible matches with
+  Link / Not this one; Link to a job (search picker), Unlink, Save as job lead (company, position, optional link);
+  Correct the state; "Messages (N) and corrections" (each message, category select with the automatic one shown,
+  "Asks you for" nothing/reply/task). Demo: never connects.
+- Tests: `backend/tests/test_gmail_matching.py` (references, every rule, ambiguity, one-word names, correspondent
+  chains, manual decisions across runs, saved postings, retention, nothing else changed, API), Phase 4 cases in
+  `test_gmail_sync.py` (re-reading inside the window only, 404 fallback, matching in a run, linked kept by retention),
+  `test_gmail_tracking.py` (corrections), `frontend/src/test/gmailSettings.test.tsx`.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 

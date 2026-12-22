@@ -20,13 +20,16 @@ Per conversation (`thread_state`), from the messages' readable classification on
 - informational: confirmations, rejections, updates; uncertain: nothing recognisable (kept for manual review);
 - handled / dismissed: only the applicant sets them; a newer incoming message reopens the conversation.
 A rejection voids earlier requests. Completion, outcomes and undated deadlines are never inferred.
+Corrections (Phase 4): the applicant may correct a received message's category and request (`correct_message`, kept
+across reclassification; the conversation follows from it) and set a conversation's state (`decide`; it holds until a
+newer incoming message, like handled / dismissed).
 
 Stored content is minimized (`minimize`): names and addresses, subject, an excerpt of the new text (500 characters)
 and the verbatim deadline / interview wording. The body, the calendar text and Gmail's snippet are not kept.
 
 Retention (`purge`): unlinked conversations that are informational or dismissed are deleted when their latest message
 is older than GMAIL_RETENTION_DAYS (90; never under 31, so a deleted message can't be imported again); uncertain and
-open conversations are never deleted automatically."""
+open conversations, and conversations linked to a job or application, are never deleted automatically."""
 import json
 import re
 from dataclasses import dataclass, field
@@ -38,10 +41,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.models import GmailMessage, GmailThread
+from app.models import GMAIL_DECISIONS, GMAIL_MANUAL_CATEGORIES, GmailMessage, GmailThread, GmailThreadLink
 from app.services import encryption
 
-RULE_VERSION = 1
+RULE_VERSION = 2  # 2: posting references kept for matching (Phase 4)
 EXCERPT_CHARS = 500
 EVIDENCE_CHARS = 240
 
@@ -51,6 +54,7 @@ STATES = ("needs_action", "reply_sent", "waiting_for_employer", "upcoming", "inf
           "dismissed")
 DECISIONS = ("handled", "dismissed")
 OPEN_STATES = ("needs_action", "reply_sent", "upcoming", "uncertain")
+DECISIONS, MANUAL_CATEGORIES = GMAIL_DECISIONS, GMAIL_MANUAL_CATEGORIES  # what the applicant may set
 
 _M = re.I | re.M
 
@@ -483,6 +487,10 @@ def _future(at: datetime | None, on: date | None, now: datetime) -> bool:
     return at > now if at else bool(on and on >= now.date())
 
 
+def _action(m: Any) -> str | None:
+    return m.manual_action if getattr(m, "manual_category", None) else m.action
+
+
 def thread_state(messages: list[Any], decision: str | None, decided_at: datetime | None, now: datetime) -> ThreadResult:
     """`messages` (oldest first) carry the readable classification: direction, internal_date, relevance, category,
     action, signals, deadline_on, deadline_relative, interview_at, interview_on."""
@@ -490,6 +498,8 @@ def thread_state(messages: list[Any], decision: str | None, decided_at: datetime
     for i, m in enumerate(messages):
         if m.direction == "outgoing":
             effective[m.id] = "reply" if i and messages[i - 1].direction == "incoming" else "follow_up"
+        elif getattr(m, "manual_category", None):
+            effective[m.id] = m.manual_category  # the applicant's correction
         elif m.signals and m.category:
             effective[m.id] = m.category
         else:
@@ -503,13 +513,13 @@ def thread_state(messages: list[Any], decision: str | None, decided_at: datetime
 
     rejected = max((m.internal_date for m in incoming if effective[m.id] == "rejection"), default=None)
     live = [m for m in incoming if rejected is None or m.internal_date > rejected]
-    request = next((m for m in reversed(live) if m.action), None)
+    request = next((m for m in reversed(live) if _action(m)), None)
     events = [m for m in live if m.interview_at or m.interview_on or "interview.cancelled" in (m.signals or [])]
     event = events[-1] if events and "interview.cancelled" not in (events[-1].signals or []) else None
 
     if request is not None:
         replied = any(m.direction == "outgoing" and m.internal_date > request.internal_date for m in messages)
-        state = "needs_action" if not replied else "reply_sent" if request.action == "task" else "waiting_for_employer"
+        state = "needs_action" if not replied else "reply_sent" if _action(request) == "task" else "waiting_for_employer"
     elif messages[-1].direction == "outgoing":
         state = "waiting_for_employer"
     elif category == "uncertain":
@@ -549,7 +559,7 @@ def track(session: Session, thread_ids: Any, now: datetime) -> None:
             continue
         r = thread_state(messages, thread.decision, thread.decided_at, now)
         for m in messages:
-            if m.category != r.effective[m.id]:
+            if m.category != r.effective[m.id] and not m.manual_category:  # a correction keeps the automatic one
                 m.category = r.effective[m.id]
         thread.message_count, thread.first_message_at = len(messages), messages[0].internal_date
         thread.last_message_at = messages[-1].internal_date
@@ -563,7 +573,11 @@ def track(session: Session, thread_ids: Any, now: datetime) -> None:
 
 
 def decide(session: Session, thread_id: Any, action: str, now: datetime) -> str:
-    """The applicant marks a conversation handled or dismissed, or reopens it. Returns the new state."""
+    """The applicant sets a conversation's state (handled, dismissed or a corrected one: needs_action, reply_sent,
+    waiting_for_employer, informational), or reopens it (automatic again). It holds until a newer incoming message.
+    Returns the new state."""
+    if action != "reopen" and action not in DECISIONS:
+        raise ValueError("Unknown state.")
     thread = session.execute(select(GmailThread).where(GmailThread.id == thread_id).with_for_update()).scalar_one_or_none()
     if thread is None:
         raise LookupError("No such conversation.")
@@ -577,11 +591,30 @@ def decide(session: Session, thread_id: Any, action: str, now: datetime) -> str:
 
 
 def purge(session: Session, now: datetime, days: int) -> int:
-    """Retention: informational or dismissed conversations whose latest message is older than `days` (never under 31).
-    shortcut: every conversation is unlinked until Phase 4 adds links; linked ones must be exempted then."""
+    """Retention: informational or dismissed conversations whose latest message is older than `days` (never under 31),
+    unless linked to a job or application (kept until Gmail data is deleted)."""
     cutoff = now - timedelta(days=max(31, days))
+    linked = select(GmailThreadLink.id).where(GmailThreadLink.thread_id == GmailThread.id,
+                                              GmailThreadLink.status == "linked").exists()
     return session.execute(delete(GmailThread).where(GmailThread.action_state.in_(("informational", "dismissed")),
-                                                     GmailThread.last_message_at < cutoff)).rowcount
+                                                     GmailThread.last_message_at < cutoff, ~linked)).rowcount
+
+
+def correct_message(session: Session, message_id: Any, category: str | None, action: str | None, now: datetime) -> None:
+    """The applicant corrects a received message's classification (None = automatic again); the conversation's state
+    follows from it. Kept across reclassification."""
+    m = session.get(GmailMessage, message_id)
+    if m is None:
+        raise LookupError("No such message.")
+    if m.direction != "incoming":
+        raise ValueError("Only messages you received can be corrected.")
+    if category is not None and category not in MANUAL_CATEGORIES or action not in (None, "reply", "task"):
+        raise ValueError("Unknown category or action.")
+    session.execute(select(GmailThread.id).where(GmailThread.id == m.thread_id).with_for_update())
+    session.refresh(m)
+    m.manual_category, m.manual_action = category, action if category else None
+    session.flush()
+    track(session, [m.thread_id], now)
 
 
 def counts(session: Session) -> dict[str, Any]:
@@ -597,17 +630,48 @@ def gmail_url(account_email: str | None, gmail_id: str, in_spam: bool) -> str:
     return f"https://mail.google.com/mail/u/{user}#{'spam' if in_spam else 'all'}/{gmail_id}"
 
 
+def _read(sealer: encryption.Sealer | None, m: GmailMessage | None) -> dict[str, Any] | None:
+    if m is None or sealer is None:
+        return None
+    try:
+        return json.loads(sealer.open(m.content, f"message:{m.gmail_id}"))
+    except (encryption.Unreadable, ValueError):
+        return None
+
+
+def messages(session: Session, sealer: encryption.Sealer | None, account_email: str | None,
+             thread_id: Any) -> list[dict[str, Any]]:
+    """Every message of a conversation, oldest first, each as it was classified (and corrected)."""
+    out = []
+    for m in session.scalars(select(GmailMessage).where(GmailMessage.thread_id == thread_id)
+                             .order_by(GmailMessage.internal_date, GmailMessage.gmail_id)):
+        c = _read(sealer, m)
+        who = (c.get("from") if m.direction == "incoming" else (c.get("to") or [None])[0]) if c else None
+        out.append({
+            "id": str(m.id), "internal_date": m.internal_date.isoformat(), "direction": m.direction,
+            "in_spam": m.in_spam, "category": m.manual_category or m.category, "automatic_category": m.category,
+            "action": _action(m), "corrected": m.manual_category is not None,
+            "subject": c.get("subject") if c else None, "counterpart": who, "excerpt": c.get("excerpt") if c else None,
+            "deadline_on": m.deadline_on.isoformat() if m.deadline_on else None,
+            "deadline_text": c.get("deadline_text") if c else None,
+            "interview_text": c.get("interview_text") if c else None,
+            "gmail_url": gmail_url(account_email, m.gmail_id, m.in_spam), "unreadable": c is None})
+    return out
+
+
 STATE_ORDER = {s: i for i, s in enumerate(("needs_action", "reply_sent", "upcoming", "uncertain", "waiting_for_employer",
                                            "informational", "handled", "dismissed"))}
 
 
 def conversations(session: Session, sealer: encryption.Sealer | None, account_email: str | None,
-                  states: list[str] | None, limit: int) -> list[dict[str, Any]]:
+                  states: list[str] | None, limit: int, thread_id: Any = None) -> list[dict[str, Any]]:
     """Conversations for display, most urgent first (deadlines and interviews soonest), decrypted (untrusted text,
     shown as text only)."""
     query = select(GmailThread)
     if states:
         query = query.where(GmailThread.action_state.in_(states))
+    if thread_id is not None:
+        query = query.where(GmailThread.id == thread_id)
     far = date.max
 
     def key(t: GmailThread) -> tuple[Any, ...]:
@@ -620,12 +684,7 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
         by_thread[m.thread_id].append(m)
 
     def read(m: GmailMessage | None) -> dict[str, Any] | None:
-        if m is None or sealer is None:
-            return None
-        try:
-            return json.loads(sealer.open(m.content, f"message:{m.gmail_id}"))
-        except (encryption.Unreadable, ValueError):
-            return None
+        return _read(sealer, m)
     out = []
     for t in threads:
         messages = by_thread[t.id]

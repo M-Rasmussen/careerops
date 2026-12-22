@@ -366,6 +366,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
           categories: { offer: 0, interview: 0, assessment: 0, request: 0, rejection: 0, confirmation: 0, outreach: 0,
                         follow_up: 0, reply: 0, uncertain: 0 },
           open: 0,
+          links: { linked_auto: 0, linked_manual: 0, suggested: 0, unmatched: 0 },
         },
       } as const;
     },
@@ -394,6 +395,30 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return [];
     },
     async decideGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async getGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async searchGmailLinkTargets() {
+      return [];
+    },
+    async linkGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async unlinkGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async rejectGmailSuggestion(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async saveGmailLead(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async setGmailConversationState(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async correctGmailMessage(): Promise<never> {
       throw new Error("The demo can't connect Gmail.");
     },
     // The demo has no assistant: nothing is sent to an AI provider.

@@ -1374,6 +1374,8 @@ GMAIL_SKIPPED = ("unrelated", "digest", "trash", "draft", "chat", "too_old", "se
 # or uncertain for an incoming message nothing recognisable was found in) and conversation states
 GMAIL_CATEGORIES = ("offer", "interview", "assessment", "request", "rejection", "confirmation", "outreach", "follow_up",
                     "reply", "uncertain")
+GMAIL_MANUAL_CATEGORIES = tuple(c for c in GMAIL_CATEGORIES if c != "reply")  # "reply" = the applicant's own
+GMAIL_DECISIONS = ("needs_action", "reply_sent", "waiting_for_employer", "informational", "handled", "dismissed")
 GMAIL_STATES = ("needs_action", "reply_sent", "waiting_for_employer", "upcoming", "informational", "uncertain", "handled",
                 "dismissed")
 
@@ -1440,7 +1442,7 @@ class GmailThread(Base):
         Index("ix_gmail_threads_action_state", "action_state"),
         CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_threads_category"),
         CheckConstraint(f"action_state IS NULL OR action_state IN {GMAIL_STATES}", name="ck_gmail_threads_action_state"),
-        CheckConstraint("decision IS NULL OR decision IN ('handled', 'dismissed')", name="ck_gmail_threads_decision"),
+        CheckConstraint(f"decision IS NULL OR decision IN {GMAIL_DECISIONS}", name="ck_gmail_threads_decision"),
         CheckConstraint("(decision IS NULL) = (decided_at IS NULL)", name="ck_gmail_threads_decided"),
     )
 
@@ -1472,6 +1474,9 @@ class GmailMessage(Base):
     interview_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     interview_on: Mapped[date | None] = mapped_column(Date)
     rule_version: Mapped[int | None] = mapped_column(Integer)
+    # the applicant's correction of a received message (kept across reclassification; NULL = the automatic one)
+    manual_category: Mapped[str | None] = mapped_column(Text)
+    manual_action: Mapped[str | None] = mapped_column(Text)
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -1480,9 +1485,46 @@ class GmailMessage(Base):
         CheckConstraint(f"relevance IN {GMAIL_RELEVANCE}", name="ck_gmail_messages_relevance"),
         CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_messages_category"),
         CheckConstraint("action IS NULL OR action IN ('reply', 'task')", name="ck_gmail_messages_action"),
+        CheckConstraint(f"manual_category IS NULL OR manual_category IN {GMAIL_MANUAL_CATEGORIES}",
+                        name="ck_gmail_messages_manual_category"),
+        CheckConstraint("manual_action IS NULL OR (manual_action IN ('reply', 'task') AND manual_category IS NOT NULL)",
+                        name="ck_gmail_messages_manual_action"),
         Index("ix_gmail_messages_thread", "thread_id"),
         Index("ix_gmail_messages_internal_date", "internal_date"),
         Index("ix_gmail_messages_party_hashes", "party_hashes", postgresql_using="gin"),
+    )
+
+
+class GmailThreadLink(Base):
+    """A conversation's link to a saved job (its application, if any, follows from the job) or a discovered posting
+    (job_id is filled in once that posting is saved). linked: at most one per conversation; suggested: automatic only;
+    rejected: the applicant's "not this one" (never suggested or linked again automatically). `evidence` holds rule
+    codes only (url, requisition, employer, title, correspondent), never email content (gmail_matching)."""
+
+    __tablename__ = "gmail_thread_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("gmail_threads.id", ondelete="CASCADE"))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("job_id IS NOT NULL OR discovered_job_id IS NOT NULL", name="ck_gmail_thread_links_target"),
+        CheckConstraint("status IN ('linked', 'suggested', 'rejected')", name="ck_gmail_thread_links_status"),
+        CheckConstraint("source IN ('auto', 'manual')", name="ck_gmail_thread_links_source"),
+        CheckConstraint("status <> 'suggested' OR source = 'auto'", name="ck_gmail_thread_links_suggested_auto"),
+        CheckConstraint("status <> 'rejected' OR source = 'manual'", name="ck_gmail_thread_links_rejected_manual"),
+        Index("uq_gmail_thread_links_linked", "thread_id", unique=True, postgresql_where=text("status = 'linked'")),
+        Index("uq_gmail_thread_links_job", "thread_id", "job_id", unique=True,
+              postgresql_where=text("job_id IS NOT NULL")),
+        Index("uq_gmail_thread_links_discovered", "thread_id", "discovered_job_id", unique=True,
+              postgresql_where=text("job_id IS NULL")),
+        Index("ix_gmail_thread_links_job_id", "job_id"),
     )
 
 

@@ -29,6 +29,7 @@ SUBJECT_CHARS = 500
 SNIPPET_CHARS = 300
 NAME_CHARS = 200
 MAX_RECIPIENTS = 20
+MAX_LINKS = 200
 
 RECRUITING_SYSTEMS = (
     "greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "smartrecruiters.com", "workable.com",
@@ -168,9 +169,14 @@ class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
+        self.links: list[str] = []
         self._skip = 0
 
     def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag == "a" and len(self.links) < MAX_LINKS:
+            href = dict(attrs).get("href")
+            if href and href.lower().startswith(("http://", "https://")):
+                self.links.append(href[:2048])
         if tag in ("script", "style", "head", "title"):
             self._skip += 1
         elif tag in self.BLOCK:
@@ -187,11 +193,11 @@ class _Text(HTMLParser):
             self.parts.append(data)
 
 
-def html_text(markup: str) -> str:
+def _parse(markup: str) -> _Text:
     parser = _Text()
     parser.feed(markup)
     parser.close()
-    return "".join(parser.parts)
+    return parser
 
 
 def _tidy(text: str) -> str:
@@ -233,7 +239,8 @@ def stored_content(message: dict) -> tuple[dict[str, Any], bool]:
             text = _inline(part)
             if text:
                 (plain if mime == "text/plain" else markup if mime == "text/html" else calendar).append(text)
-    body = _tidy("\n\n".join(plain) if plain else html_text("\n".join(markup)))
+    parsed = _parse("\n".join(markup))
+    body = _tidy("\n\n".join(plain) if plain else "".join(parsed.parts))
     sender = (addresses(h.get("from")) or [("", "")])[0]
     record = {
         "from": {"name": sender[0], "address": sender[1]},
@@ -243,5 +250,6 @@ def stored_content(message: dict) -> tuple[dict[str, Any], bool]:
         "snippet": html.unescape(str(message.get("snippet") or ""))[:SNIPPET_CHARS],
         "body": body[:BODY_CHARS],
         "calendar": "\n".join(calendar)[:CALENDAR_CHARS] or None,
+        "links": parsed.links,  # link targets of the HTML part, in memory only (gmail_matching keeps posting URLs)
     }
     return record, len(body) > BODY_CHARS

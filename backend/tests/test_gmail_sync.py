@@ -7,19 +7,20 @@ import json
 import re
 import urllib.error
 import urllib.parse
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, func, select, text
+from sqlalchemy import Connection, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.agent.gmail_api import Budget, GmailClient
 from app.api.gmail import account_for
 from app.config import GmailSettings
 from app.main import app
-from app.models import Application, GmailMessage, GmailSkipped, GmailSyncState, GmailThread
+from app.models import Application, GmailMessage, GmailThreadLink, Job, GmailSkipped, GmailSyncState, GmailThread
 from app.services import gmail_content, gmail_sync, gmail_tracking
 from app.services.gmail_account import GmailAccount
 
@@ -294,7 +295,7 @@ def test_initial_import_keeps_employment_mail_from_the_last_30_days_encrypted(en
     for m in stored.values():  # nothing personal in readable form
         assert b"Example Corp" not in m.content and b"talentpartners" not in m.content and b"SDET" not in m.content
     html = env.content("m-html")  # minimized: no body, calendar text or snippet
-    assert set(html) == {"from", "to", "cc", "subject", "excerpt", "deadline_text", "interview_text"}
+    assert set(html) == {"from", "to", "cc", "subject", "excerpt", "deadline_text", "interview_text", "refs"}
     assert html["excerpt"] == "Hello, Your interview is set." and html["interview_text"] == "Calendar invitation: Interview"
     assert stored["m-html"].interview_at == datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
     assert env.content("m-outreach")["from"] == {"name": "Jane Recruiter", "address": "jane@talentpartners.example"}
@@ -716,7 +717,7 @@ def test_conversations_are_classified_and_tracked(env: Env) -> None:
     }
     stored = env.stored()
     assert stored["m-reply"].category == "reply" and stored["m-outreach"].action == "reply"
-    assert all(m.rule_version == 1 for m in stored.values())
+    assert all(m.rule_version == gmail_tracking.RULE_VERSION for m in stored.values())
     assert t["t-html"].interview_at == datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
     assert t["t-html"].event_message_id == stored["m-html"].id
     env.clock.now = datetime(2026, 12, 11, tzinfo=timezone.utc)  # the interview has passed
@@ -737,15 +738,43 @@ def test_messages_stored_before_classification_are_reclassified_and_minimized(en
         m.rule_version, m.category, m.signals, m.action = None, None, [], None
         s.commit()
     env.clock.now += timedelta(minutes=15)
+    calls = len(env.box.calls)
+    env.box.fail = lambda path, q: 404 if path == "/messages/m-ats" else None  # gone from Gmail: what was kept
     assert env.run() == "done"
     m = env.stored()["m-ats"]
-    assert (m.category, m.action, m.deadline_on, m.rule_version) == ("assessment", "task", date(2026, 12, 5), 1)
+    assert (m.category, m.action, m.deadline_on, m.rule_version) == \
+        ("assessment", "task", date(2026, 12, 5), gmail_tracking.RULE_VERSION)
     content = env.content("m-ats")
     assert "body" not in content and "snippet" not in content
     assert content["deadline_text"] == "Please complete the HackerRank assessment by December 5."
     t = threads(env)["t-ats"]
     assert (t.action_state, t.deadline_on) == ("needs_action", date(2026, 12, 5))
-    assert env.state().progress["classified"] == 1
+    assert env.state().progress["classified"] == 1 and "reread" not in env.state().progress
+    assert ("/messages/m-ats", {"format": ["full"]}) in env.box.calls[calls:]
+
+
+def test_a_rule_change_reads_messages_inside_the_window_again(env: Env) -> None:
+    fill(env.box)
+    env.box.add("m-old", "t-old", START - days(29), sender="Acme Talent <talent@acme.example>",
+                subject="Your application for QA Engineer", body="Thank you for applying to Acme.")
+    env.start()
+    env.run()
+    with env.factory() as s:  # as if stored by earlier rules: minimized, no posting references
+        s.execute(update(GmailMessage).values(rule_version=1))
+        s.commit()
+    env.box.messages["m-ats"]["payload"]["parts"] = [
+        {"mimeType": "text/plain", "body": {"data": _b64("Thank you for applying. Job ID: R-55501")}},
+        {"mimeType": "text/html", "body": {"data": _b64(
+            '<a href="https://boards.greenhouse.io/x/jobs/7000001?utm_source=mail">View the job</a> '
+            '<a href="https://careers.example.com/jobs/status?token=SECRET">Your status</a>')}}]
+    env.clock.now += days(2)  # m-old is now outside the 30-day window
+    calls = len(env.box.calls)
+    assert env.run() == "done"
+    reread = [p for p, q in env.box.calls[calls:] if q.get("format") == ["full"]]
+    assert "/messages/m-ats" in reread and "/messages/m-old" not in reread  # never past the window
+    assert env.content("m-ats")["refs"] == {"urls": ["boards.greenhouse.io/x/jobs/7000001"], "ids": ["R55501"]}
+    assert env.content("m-old")["refs"] == {"urls": [], "ids": []}
+    assert all(m.rule_version == gmail_tracking.RULE_VERSION for m in env.stored().values())
 
 
 def test_decisions_and_reopening(api: TestClient, env: Env) -> None:
@@ -860,3 +889,25 @@ def test_a_waiting_request_stops_once_the_sync_is_stopped(env: Env, action: str)
     assert env.waits == [2] and len([p for p, q in env.box.calls if q.get("format") == ["metadata"]]) == 1
     assert env.stored() == {} and env.state().lease_owner is None
 
+
+def test_every_completed_run_matches_and_linked_conversations_outlive_retention(env: Env) -> None:
+    fill(env.box)
+    with env.factory() as s:
+        job = Job(id=uuid.uuid4(), company="Example Corp", title="QA Engineer")
+        s.add(job)
+        s.flush()
+        s.add(Application(id=uuid.uuid4(), job_id=job.id, status="applied", applied_date=date(2026, 11, 20)))
+        s.commit()
+    env.start()
+    env.run()
+    progress = env.state().progress
+    # "Example Corp" + "QA Engineer" in t-ats; "Example Labs" (t-inmail) is another employer
+    assert (progress["linked_auto"], progress["suggested"]) == (1, 0)
+    with env.factory() as s:
+        links = list(s.scalars(select(GmailThreadLink)))
+        assert [(l.thread_id, l.job_id, l.status, sorted(l.evidence)) for l in links] == \
+            [(threads(env)["t-ats"].id, job.id, "linked", ["employer", "title"])]
+        assert s.scalar(select(Application.status)) == "applied"  # never changed
+    env.clock.now += days(100)
+    env.run()
+    assert "t-ats" in threads(env) and "t-html" not in threads(env)  # linked: kept; unlinked informational: deleted
