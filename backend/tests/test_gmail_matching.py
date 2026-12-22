@@ -299,6 +299,7 @@ def test_api_links_leads_and_corrections(api: TestClient, db_session: Session) -
     db_session.commit()
     detail = api.get(f"/api/gmail/conversations/{outreach.id}").json()
     assert [m["direction"] for m in detail["messages"]] == ["incoming", "outgoing"]  # distinct messages kept
+    assert detail["replied_at"] == detail["messages"][1]["internal_date"]  # the applicant's latest message
     assert detail["link"] is None and detail["suggestions"] == []
     assert api.get(f"/api/gmail/conversations/{uuid.uuid4()}").status_code == 404
 

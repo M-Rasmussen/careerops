@@ -27,7 +27,7 @@ const SENT: SubmittedDocuments = {
 };
 const conversation = (over: Partial<GmailConversation>): GmailConversation => ({
   id: "c", category: "assessment", state: "needs_action", decision: null, message_count: 1, last_message_at: AT,
-  last_direction: "incoming", in_spam: false, subject: "S", counterpart: { name: "Acme Talent", address: "talent@acme.example" },
+  last_direction: "incoming", in_spam: false, replied_at: null, subject: "S", counterpart: { name: "Acme Talent", address: "talent@acme.example" },
   excerpt: null, deadline_on: null, deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null,
   interview_text: null, gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, link: null, suggestions: [],
   rejected: [], ...over,

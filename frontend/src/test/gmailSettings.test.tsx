@@ -139,7 +139,7 @@ describe("Gmail settings", () => {
   it("lists conversations by action state with deadlines, interviews and Spam warnings", async () => {
     const conversation = (over: Partial<GmailConversation>): GmailConversation => ({
       id: "c", category: "outreach", state: "needs_action", decision: null, message_count: 1,
-      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, subject: "S",
+      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, replied_at: null, subject: "S",
       counterpart: { name: "Jane Recruiter", address: "jane@talentpartners.example" }, excerpt: null, deadline_on: null,
       deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null, interview_text: null,
       gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, link: null, suggestions: [], rejected: [],
@@ -195,7 +195,7 @@ describe("Gmail settings", () => {
       application_id: "app1", application_status: "applied" });
     const base: GmailConversation = {
       id: "t1", category: "outreach", state: "needs_action", decision: null, message_count: 2,
-      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, subject: "Contract role",
+      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, replied_at: null, subject: "Contract role",
       counterpart: { name: "Sam", address: "sam@staffing.example" }, excerpt: null, deadline_on: null,
       deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null, interview_text: null,
       gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, link: null,

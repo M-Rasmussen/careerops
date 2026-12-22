@@ -1183,7 +1183,7 @@ submitted-application view, Dashboard: not started):
   `test_gmail_sync.py` (re-reading inside the window only, 404 fallback, matching in a run, linked kept by retention),
   `test_gmail_tracking.py` (corrections), `frontend/src/test/gmailSettings.test.tsx`.
 
-**Phase 5 — submitted-application tracking** (migration 0043; Phase 6 = Dashboard: not started):
+**Phase 5 — submitted-application tracking** (migration 0043):
 - **Documents sent** (`application_submitted_documents`, `services/submitted_documents.py`): per (application, kind)
   the exact version the applicant confirms was sent (`document_id` + `version_id`; both NULL = confirmed none of that
   kind), `recorded` at_submission / later, `confirmed_at`. Same integrity as selections (version ∈ document, document
@@ -1219,6 +1219,30 @@ submitted-application view, Dashboard: not started):
   proposal order, confirm/correct, refusals and rollback, submission without documents), the job/text filters in
   `test_gmail_matching.py`, `frontend/src/test/submittedApplication.test.tsx`, updated links in
   `applicationWorkflow.test.tsx` / `gmailSettings.test.tsx`.
+
+**Phase 6 — action-oriented Dashboard** (no migration; completes the Gmail plan):
+- **Order** (`pages/DashboardPage.tsx`): Needs your attention · Upcoming interviews and follow-ups · Waiting for employer ·
+  Recruiter outreach · Recent application activity · To review · Job search and preparation (the former next steps:
+  résumé states, learned details, saved jobs not started, new preference matches, totals, Add job / Discover jobs).
+  Empty email sections are hidden (attention and upcoming say so instead); lists show 5, then "Show all N".
+- **One section per conversation** (`pages/dashboardSections.ts`, fixed rules on the stored state/category, your
+  corrections included): handled / dismissed = none; uncertain = To review; outreach with no linked application (a
+  saved lead may be linked) = Recruiter outreach; needs_action = attention (offers, interviews, assessments, requests,
+  follow-ups first, then soonest deadline); reply_sent = upcoming when dated, else attention; upcoming = upcoming;
+  waiting_for_employer = waiting (longest first); informational = activity when its last message is within 30 days.
+  Upcoming also holds the follow-up dates you set on active submitted applications (overdue flagged), soonest first;
+  they're no longer repeated under job search.
+- **Each item:** employer and position from its link (else "From <sender>"), the required action in words, the date
+  (interview time or "time not stated", deadline "as stated" or "computed from the message date", "Deadline passed",
+  waiting N days since your latest message = `replied_at`, new on conversation reads), subject, excerpt (clipped), the
+  deadline wording as written, Spam warning, Open application (tracking page / workspace / saved lead) and Open in Gmail.
+  **Review** expands the shared `components/GmailConversation.tsx` (link / unlink / suggestions, save as job lead,
+  state and message corrections, mark handled / dismiss). A note says the sorting is rule-based: open the email to
+  confirm. Gmail not connected or not started: one notice with a link to Gmail settings; the rest of the page works.
+- Reads `GET /api/gmail/conversations` (open states, `limit` 200, most urgent first) once per visit; no polling, no
+  sending, no model calls, no status or document changes. Demo: no Gmail.
+- Tests: `frontend/src/test/dashboard.test.tsx` (section rules, every section, long lists, not connected), updated
+  `pages.test.tsx`; `replied_at` in `test_gmail_matching.py`.
 
 - Do not start Stage 2D or implement assisted autofill, AI resume generation, cover letters, browser extensions/automation, or automatic application submission without an explicit new phase prompt.
 

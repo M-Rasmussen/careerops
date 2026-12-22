@@ -181,6 +181,7 @@ export const liveAdapter: DataAdapter = {
     const params = new URLSearchParams({ state: states.join(",") });
     if (filter.jobId) params.set("job_id", filter.jobId);
     if (filter.q) params.set("q", filter.q);
+    if (filter.limit) params.set("limit", String(filter.limit));
     return json(`/api/gmail/conversations?${params}`);
   },
   decideGmailConversation: (id, action) =>

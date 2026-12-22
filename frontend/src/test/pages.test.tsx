@@ -4,7 +4,7 @@ import { renderAt, spiedAdapter } from "./render";
 import { today } from "../dates";
 
 const strip = () => screen.getByRole("list", { name: "Totals" });
-const nextSteps = () => screen.getByRole("region", { name: "Next steps" });
+const nextSteps = () => screen.getByRole("region", { name: "Job search and preparation" });
 
 describe("Dashboard", () => {
   it("lists what to do next, each linked to its workflow, with follow-ups and compact totals", async () => {
@@ -18,7 +18,7 @@ describe("Dashboard", () => {
     expect(within(steps).getByRole("link", { name: "Review new jobs" })).toHaveAttribute("href", "/discovery");
     expect(within(steps).getByText(/new jobs? matching your preferences/)).toBeInTheDocument();
     expect(within(steps).getByRole("link", { name: /1 application in preparation/ })).toHaveAttribute("href", "/applications");
-    const upcoming = screen.getByRole("region", { name: "Upcoming follow-ups" });
+    const upcoming = screen.getByRole("region", { name: "Upcoming interviews and follow-ups" });
     // Soonest follow-up first (offer at +1 day).
     expect(within(upcoming).getAllByRole("listitem")[0]).toHaveTextContent("Tidewater Robotics");
   });
@@ -32,14 +32,16 @@ describe("Dashboard", () => {
         return f.status === "preparing" ? rows : rows.map((a, i) => (i === 0 ? { ...a, status: "applied", follow_up_date: yesterday } : a));
       },
     }));
-    const item = (await screen.findByText(/follow-up overdue/)).closest("li")!;
+    const item = (await screen.findByText("Follow-up overdue")).closest("li")!;
     expect(item).toHaveTextContent(/1 day overdue/);
-    expect(within(nextSteps()).getAllByRole("listitem")[0]).toBe(item);
+    const upcoming = screen.getByRole("region", { name: "Upcoming interviews and follow-ups" });
+    expect(within(upcoming).getAllByRole("listitem")[0]).toBe(item);  // the earliest date comes first
+    expect(within(item).getByRole("link", { name: "Open application" })).toHaveAttribute("href", expect.stringMatching(/^\/applications\/(?!drafts)/));
   });
 
   it("shows zero counts and the next step when there is no data", async () => {
     renderAt("/", spiedAdapter({ listJobs: async () => [], listApplications: async () => [] }));
-    expect(await screen.findByText("No upcoming follow-ups.")).toBeInTheDocument();
+    expect(await screen.findByText("No upcoming interviews or follow-ups.")).toBeInTheDocument();
     expect(strip()).toHaveTextContent("0 saved jobs");
     expect(strip()).toHaveTextContent("0 submitted");
     expect(within(nextSteps()).queryByText(/saved jobs? not started/)).not.toBeInTheDocument();

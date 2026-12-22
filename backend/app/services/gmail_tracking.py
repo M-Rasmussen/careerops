@@ -702,6 +702,7 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
             "id": str(t.id), "category": t.category, "state": t.action_state, "decision": t.decision,
             "message_count": t.message_count, "last_message_at": t.last_message_at.isoformat(),
             "last_direction": latest.direction, "in_spam": any(m.in_spam for m in messages),
+            "replied_at": next((m.internal_date.isoformat() for m in reversed(messages) if m.direction == "outgoing"), None),
             "subject": content.get("subject") if content else None, "counterpart": who,
             "excerpt": (action or content or {}).get("excerpt"),
             "deadline_on": t.deadline_on.isoformat() if t.deadline_on else None, "deadline_relative": t.deadline_relative,

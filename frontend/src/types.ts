@@ -1170,6 +1170,8 @@ export interface GmailConversation {
   last_message_at: string;
   last_direction: "incoming" | "outgoing";
   in_spam: boolean;
+  /** Your latest message in the conversation, if any. */
+  replied_at: string | null;
   subject: string | null;
   counterpart: { name: string; address: string } | null;
   excerpt: string | null;
@@ -1471,7 +1473,7 @@ export interface DataAdapter {
   pauseGmailSync(): Promise<GmailStatus>;
   dismissGmailWarning(): Promise<GmailStatus>;
   /** `jobId`: conversations linked to or suggested for that saved job / application. `q`: text search. */
-  listGmailConversations(states?: GmailState[], filter?: { jobId?: string; q?: string }): Promise<GmailConversation[]>;
+  listGmailConversations(states?: GmailState[], filter?: { jobId?: string; q?: string; limit?: number }): Promise<GmailConversation[]>;
   /** Marks a conversation handled or dismissed, or reopens it. Applications are never changed. */
   decideGmailConversation(id: string, action: "handled" | "dismiss" | "reopen"): Promise<{ state: GmailState }>;
   getGmailConversation(id: string): Promise<GmailConversationDetail>;
