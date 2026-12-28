@@ -58,12 +58,13 @@ competitive résumé. This procedure compares `resume-draft-v10` / `resume-revis
 
 ## Result (2026-12-17)
 
-One run of this procedure, on two real applications (a frontend role and a backend role), with the configured writer.
+One run of this procedure, on two application cases (one frontend, one backend role) in a scratch copy, with the
+configured writer.
 Limits were enforced before every provider request by a benchmark-only wrapper around the generation provider, kept
 outside the repository: 12 requests and $3.00 of reservations at most.
 - 8 operations completed (4 initial generations, 4 revisions); 12 provider requests, all successful; about $0.67
   reported cost ($2.09 reserved). Previous strategy: 5 requests; interview-first: 7.
-- The applicant's blind review of the A/B PDFs found the interview-first résumés stronger in all four comparisons:
+- A blind human review of the A/B PDFs found the interview-first résumés stronger in all four comparisons:
   positioning, technical specificity, accomplishment preservation and revision preservation.
 - Two of the four interview-first documents (both for the frontend role) ran two or three lines onto a second page; the
   existing single shortening attempt wasn't shorter and was discarded. The previous strategy's documents all fit one

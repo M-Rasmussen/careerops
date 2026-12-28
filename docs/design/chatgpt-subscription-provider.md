@@ -1,9 +1,9 @@
 # ChatGPT subscription provider (Sign in with ChatGPT)
 
-Status: account connection, provider adapter and safeguards implemented, and enabled for résumé writing and the Career
-assistant on the applicant's own installation (they authorized sending ordinary professional experience, project
-information and job descriptions through their ChatGPT plan, with the limits below, once). The committed default stays
-**off** (`CHATGPT_APPLICANT_DATA_ENABLED=false` in `.env.example` and compose).
+Status: account connection, provider adapter and safeguards implemented. The committed default is **off**
+(`CHATGPT_APPLICANT_DATA_ENABLED=false` in `.env.example` and compose). Turning it on is the operator's one-time
+authorization to send professional experience, project information and job descriptions through their ChatGPT plan,
+within the limits below; the application doesn't ask again.
 
 Reference: OpenAI's Sign in with ChatGPT documentation for open-source / locally hosted apps (sign-in, accounts and
 sessions, token reference, errors and recovery, UI guidelines), and the Phase 0 proof of concept (December 2026:
@@ -190,7 +190,9 @@ diagnostics record `cancelled: local` and `provider_cancellation: unconfirmed`, 
 have finished the response and that it may count toward the plan's usage. CareerOps never claims a closed connection
 stopped remote generation. The request still counts toward CareerOps' daily ceiling, like every attempt.
 
-## Configuration in use (this installation)
+## Reference configuration
+
+The configuration the provider was developed and evaluated with (an example, not the committed default):
 
 - `GENERATION_MODELS` keeps the OpenRouter models and adds `chatgpt:gpt-6.2-sol` and `chatgpt:gpt-6-luna`.
 - `GENERATION_WRITER_MODEL=chatgpt:gpt-6.2-sol`: generation, revisions and the one automatic correction (and the
@@ -206,7 +208,7 @@ stopped remote generation. The request still counts toward CareerOps' daily ceil
 
 ## Remaining work
 
-- **Privacy is still undocumented by OpenAI** (see above): the applicant accepted it for ordinary professional data.
+- **Privacy is still undocumented by OpenAI** (see above): each operator has to accept that before enabling it.
 - **Untested against the real service:** error paths (usage limit, refresh failure, interrupted streams), long
   revision prompts, and how long the writer takes at medium reasoning (a 240 s deadline that is too short would fail
   as `deadline`, never retried).
