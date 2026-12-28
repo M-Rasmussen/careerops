@@ -1,7 +1,8 @@
 # Phase 5 — independent hiring review: evaluation procedure and result
 
-Paid evaluation needs explicit authorization (operations, provider attempts and a reservation cap). Nothing here has
-been run. Synthetic or restored-copy data only; never the live database or the live applications.
+Paid evaluation needs explicit authorization (operations, provider attempts and a reservation cap). Synthetic or
+restored-copy data only; never the live database or the live applications. Results are reported without employer names,
+personal details or résumé content.
 
 ## What is compared
 
@@ -76,18 +77,19 @@ From Phase 4's measured usage: Sonnet at about $2/M input and $10/M output, writ
 4. Record the result here, anonymized: no employer names, no personal details. Report request counts and the
    reported cost.
 
-## Known input-data issues to note in the evaluation
+## Input-data issues to look for
 
-These are in My Profile and are not fixed by Phase 5. The reviewer sees the same evidence as the writer:
+The reviewer sees the same evidence as the writer, so a flaw in the stored profile reaches both. The examples are
+**fictional**:
 
-- Two differently worded descriptions of the same 50+ migration accomplishment. The reviewer may treat them as two
-  results, or recommend "consolidating" them.
-- Statement fragments that are only a percentage ("30%.", "50%."). They can be cited and pass the number checks
-  while meaning nothing on their own.
-- An outdated CareerOps statement about immutable approvals. Still active evidence, so neither the reviewer nor the
-  writer can know it's outdated.
+- **One accomplishment described twice.** "Moved 20 reporting jobs to a new scheduler" and "Migrated the reporting
+  workload (20 jobs)" may be read as two results, or trigger a "consolidate" recommendation.
+- **Fragments that are only a number.** A statement such as "25%." can be cited and passes the number checks while
+  meaning nothing on its own.
+- **Outdated statements that are still active.** Neither the writer nor the reviewer can know that a statement no
+  longer holds.
 
-The review can't detect active-but-outdated statements; only correcting My Profile fixes them.
+The review can't detect these reliably; only correcting the profile fixes them.
 
 ## Result (2026-12-17, first run)
 
@@ -106,7 +108,7 @@ Four operations (two applications × initial + revision) on a restored scratch c
   - Two were refused as invalid output: a consolidated bullet exceeded the 300-character limit, which the prompt
     didn't state.
   - One was rightly rejected: it added content and grew the overflow from 3 to 7 lines.
-  - One was wrongly rejected: protection treated a version number ("Java 17") as a measured result. It had reduced
+  - One was wrongly rejected: protection treated a language version number as a measured result. It had reduced
     the overflow from 7 to 3 lines.
 - **Pages:** three of the four final résumés were still two pages, 3-7 lines over.
 - **Accuracy:** no blocking findings and no invented experience in any final résumé.
@@ -121,8 +123,8 @@ would now be kept (still two pages). One sample per case: this says nothing abou
 Deterministic diagnosis of the six stored candidates (four initial, two corrections) and the eight Phase 4 PDFs,
 rendered with resume-render-v4, the template unchanged:
 
-- **Capacity was overstated.** v11 said one page holds "roughly 400-450 words". These résumés have two jobs (one with
-  three client headings), two or three projects and one degree, and one page held about 335-345 words of summary,
+- **Capacity was overstated.** v11 said one page holds "roughly 400-450 words". For a layout with two jobs (one with
+  three client headings), two or three projects and one degree, one page held about 335-345 words of summary,
   skills and bullets: 337 fit (11 pt free), 346 was 2 pt over, 349 about 2.5 lines over, 380 about 6 lines over.
   Measured as all PDF text, headings included, about 400 words fit and 407 or more spilled, in Phase 4 too. The old
   figure came from synthetic résumés with fewer headings.
@@ -133,9 +135,8 @@ rendered with resume-render-v4, the template unchanged:
 - **Short last lines cost whole lines.** Each résumé had 2-4 bullets whose last line held 1-3 words, a full 12.5 pt line
   each: 25-50 pt, about the size of the 3-line overflows.
 - **Other factors.** Bullets averaged 140-153 characters (two lines each, rarely three). The summary took 3 lines.
-  Skills took 3-4 rows. Three projects appeared in both overflowing cases with that application. Two profile
-  statements describing the same piece of work were both cited as separate results. The rejected correction of one
-  initial case grew the summary from 3 to 4 lines and the overflow from 3 to 7 lines.
+  Skills took 3-4 rows. A third project and duplicate evidence for one accomplishment also cost space. The rejected
+  correction of one initial case grew the summary from 3 to 4 lines and the overflow from 3 to 7 lines.
 
 Changes (prompt text and inputs only; their effect on a real model is untested):
 
@@ -166,11 +167,9 @@ Selection replay on the stored drafts (current code):
   protected fact.
 - One initial case is still rejected, rightly: its correction grew the overflow from 3 to 7 lines.
 - The other revision's correction would now be kept: it reduced the overflow from 7 to 3 lines, still two pages, with no
-  more blocking findings or withdrawn statements, and every requested change kept. It dropped a personal project: the
-  reviewer's material layout recommendation offered "drop or fold … into one line or the skills section", and the
-  posting names that project's main language only among technologies the company uses. Under the new correction prompt a relevant
-  project should be shortened rather than removed. That's a prompt instruction, not a guard, so it needs a real-model
-  check.
+  more blocking findings or withdrawn statements, and every requested change kept. It dropped a whole
+  project, following a layout recommendation. Under the new correction prompt a relevant project should be shortened
+  rather than removed. That's a prompt instruction, not a guard, so it needs a real-model check.
 - Both refused corrections (over 300 characters) left the candidate as the current résumé.
 - Limits of deterministic selection: it compares counts (pages, overflow, findings, withdrawn statements, request
   results) and the identity of protected facts. It can't judge whether a shorter résumé is more persuasive, whether a
@@ -203,4 +202,4 @@ A deterministic replay shows:
 - the revision's correction is kept (one page, all protected facts).
 
 That correction was written with review input, so the quality of corrections without it is not yet measured. Further
-real-model validation happens through actual applications.
+real-model validation happens in normal use.

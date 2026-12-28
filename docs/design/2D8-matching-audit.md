@@ -12,8 +12,7 @@ This is the audit as it stood at commit `473d2a1`, before Stage 2D.8C changed an
    No. Both depended on `candidate_profiles.resume_text`, a separate pasted résumé, one row, edited only on the AI
    Matching page.
 3. **Is `candidate_profiles` a separate source of information?**
-   Yes. It was independent of My Profile, its detailed entries and the résumé evidence. In the development database
-   it holds one pasted profile, and there are 0 assessments.
+   Yes. It was independent of My Profile, its detailed entries and the résumé evidence.
 4. **Are AI match results cached or persisted?**
    They're persisted in `job_matches`, one per successful `agent_runs` row with kind `job_match`. An identical
    `input_hash` reuses the existing assessment without a model call. The hash covers:
