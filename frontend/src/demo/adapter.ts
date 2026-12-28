@@ -9,6 +9,7 @@ import seed from "./seed.json";
 import matching from "./matching.json";
 import { discoveryMethods, seedDiscovery, type DiscoveryState } from "./discovery";
 import { profileMethods, seedApplicant, type ApplicantState } from "./profile";
+import { statementMethods } from "./statements";
 import { resumeMethods } from "./resume";
 import { applicantInfoMethods, newInfo, type StoredInfo } from "./applicantInfo";
 import { demoDocuments } from "./documents";
@@ -314,6 +315,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return { ...app, posting, experience_required: posting?.experience_required ?? [] };
     },
     ...applicantMethods,
+    ...statementMethods(() => state.applicant, setApplicant),
     ...applicantInfoMethods(() => state, (applicantInfo) => {
       state = { ...state, applicantInfo };
       commit();
@@ -327,6 +329,109 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
           estimated_spent_usd: "0", reserved_usd: "0", remaining_usd: "0" },
         privacy: { data_collection: "deny", zdr_required: false, disclosure: "The demo doesn't send anything to an AI provider." },
       };
+    },
+    // The demo never connects a ChatGPT account (no backend, no AI provider).
+    async getChatGPTStatus() {
+      return {
+        state: "not_connected", account: null, registered: false, plan_usage_authorized: false, paused: false,
+        paused_reason: null, last_error: null, pending_sign_in: false, sign_in_error: null, models: [], models_error: null,
+        configured_models: [], applicant_data_enabled: false, requests_today: 0, max_requests_per_day: 0,
+        deadline_seconds: 0, max_output_chars: 0, manage_usage_url: "https://chatgpt.com/settings/usage", redirect_uri: "",
+        privacy: "The demo doesn't connect to ChatGPT or send anything to an AI provider.",
+      };
+    },
+    async connectChatGPT(): Promise<{ authorization_url: string }> {
+      throw new Error("The demo can't connect a ChatGPT account.");
+    },
+    async disconnectChatGPT() {
+      return { revocation: "not_needed" as const };
+    },
+    async resumeChatGPT() {},
+    // The demo never connects Gmail (no backend; nothing is read).
+    async getGmailStatus() {
+      return {
+        state: "not_configured", configured: false, problem: "The demo doesn't connect to Gmail.", account: null,
+        connected_at: null, checked_at: null, last_error: null, error: null, pending_sign_in: false, sign_in_error: null,
+        access: "read_only", redirect_uri: "", manage_access_url: "https://myaccount.google.com/connections",
+        privacy: "The demo doesn't connect to Gmail or read any email.",
+        sync: {
+          enabled: false, running: false, requested: false, initial_import_done: false, last_success_at: null, last_attempt_at: null,
+          next_run_at: null, retry_at: null, last_error: null, warning: null, scan: null, progress: null,
+          counts: { threads: 0, messages: 0, incoming: 0, outgoing: 0, spam: 0 }, skipped: { digest: 0, unrelated: 0 },
+          interval_minutes: 15, lookback_days: 30,
+        },
+        tracking: {
+          states: { needs_action: 0, reply_sent: 0, waiting_for_employer: 0, upcoming: 0, informational: 0, uncertain: 0,
+                    handled: 0, dismissed: 0 },
+          categories: { offer: 0, interview: 0, assessment: 0, request: 0, rejection: 0, confirmation: 0, outreach: 0,
+                        follow_up: 0, reply: 0, uncertain: 0 },
+          open: 0,
+          links: { linked_auto: 0, linked_manual: 0, suggested: 0, unmatched: 0 },
+        },
+      } as const;
+    },
+    async connectGmail(): Promise<{ authorization_url: string }> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async checkGmail(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async disconnectGmail() {
+      return { revocation: "not_needed" as const, deleted: false };
+    },
+    async startGmailSync(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async syncGmail(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async pauseGmailSync(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async dismissGmailWarning(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async listGmailConversations() {
+      return [];
+    },
+    async decideGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    // The demo doesn't record what was sent: nothing confirmed, nothing proposed.
+    async getSubmittedDocuments(id) {
+      const app = getApp(id);
+      return {
+        application_id: id, submitted: app.status !== "preparing", choices: { resume: [], cover_letter: [] },
+        items: (["resume", "cover_letter"] as const).map((kind) => ({ kind, state: "unconfirmed" as const, basis: null,
+          recorded: null, confirmed_at: null, document: null, version: null })),
+      };
+    },
+    async confirmSubmittedDocument(): Promise<never> {
+      throw new Error("The demo doesn't record submitted documents.");
+    },
+    async getGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async searchGmailLinkTargets() {
+      return [];
+    },
+    async linkGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async unlinkGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async rejectGmailSuggestion(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async saveGmailLead(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async setGmailConversationState(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async correctGmailMessage(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
     },
     // The demo has no assistant: nothing is sent to an AI provider.
     async getConversation(id) {
@@ -346,6 +451,16 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return [];
     },
     async getDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
+    async getCoverLetter(id) {
+      getApp(id);
+      return { current: null, restored: false, generating: null, failed: null, history: [], requests: [], preparing: true };
+    },
+    async writeCoverLetter() { throw new ApiError(422, "The demo doesn't write cover letters: no AI provider is contacted."); },
+    async editCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
+    async restoreCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
+    async removeCoverLetterRequest() { throw new ApiError(404, "Cover letter or application not found"); },
+    async previewCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
+    async downloadCoverLetter() { throw new ApiError(404, "Cover letter or application not found"); },
     async createDocumentDraft() { throw new ApiError(422, "The demo doesn't generate resumes."); },
     async updateDocumentDraft() { throw new ApiError(404, "Draft or application not found"); },
     async estimateDraftPages() { throw new ApiError(404, "Draft or application not found"); },

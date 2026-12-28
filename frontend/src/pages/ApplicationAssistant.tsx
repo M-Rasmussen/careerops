@@ -7,13 +7,15 @@ import { dayLabel, formatDateTime, formatTime, localDay } from "../dates";
 import { Link } from "react-router";
 import { useData } from "../api/context";
 import { useAsync } from "../hooks/useAsync";
-import { startPreparation } from "./resumePreparation";
+import { progressText, startPreparation } from "./resumePreparation";
+import { modelLabel, providerLabel, taskModel } from "./aiModel";
 import type { Conversation, ConversationMessage, GroupBody, LearnedItem, ResumePreparation } from "../types";
 
 const POLL_MS = 4000;
 
-export function ApplicationAssistant({ applicationId, onPreparation }: {
+export function ApplicationAssistant({ applicationId, onPreparation, onMessages }: {
   applicationId: string; onPreparation?: (p: ResumePreparation) => void;
+  onMessages?: (count: number) => void; // the conversation changed (a reply may have recorded a cover letter change)
 }) {
   const data = useData();
   const generation = useAsync(() => data.getGenerationStatus(), [data]);
@@ -27,7 +29,6 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const [model, setModel] = useState("");
   const [waiting, setWaiting] = useState<string | null>(null); // the message being answered
   const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
   const log = useRef<HTMLDivElement>(null);
 
   const show = (c: Conversation) => {
@@ -37,6 +38,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
     setProjects(c.projects ?? []);
     setJobs(c.jobs ?? []);
     onPreparation?.(c.preparation);
+    onMessages?.(c.messages.length);
   };
   useEffect(() => { if (loaded.data) show(loaded.data); }, [loaded.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = preparation?.status === "queued" || preparation?.status === "preparing";
@@ -49,19 +51,14 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
 
   const status = generation.data;
   const available = status?.models.filter((m) => m.available) ?? [];
-  // A configured assistant model (consultation and conversation) is the one used; otherwise the applicant picks.
-  const fixed = status?.assistant_model ? available.find((m) => m.id === status.assistant_model) ?? null : null;
-  const chosen = fixed ?? available.find((m) => m.id === (model || status?.default_model)) ?? available[0] ?? null;
+  // A configured assistant model (the conversation) is the one used, available or not; otherwise the applicant picks.
+  const fixed = !!status?.assistant_model;
+  const chosen = taskModel(status, "assistant", model);
   const multiDay = new Set(messages.map((m) => localDay(m.created_at))).size > 1; // date separators only when needed
   const unanswered = messages.length > 0 && messages[messages.length - 1].role === "user";
 
   const ask = async (content: string | null) => {
     if (!chosen || waiting !== null) return;
-    if (!chosen.local && !confirmed) {
-      if (!window.confirm(`Chat with ${chosen.model}? Each reply sends this job posting, your original resume, My Profile ` +
-        `(no contact details) and the conversation to OpenRouter, and may cost money.\n\n${status?.privacy.disclosure ?? ""}`)) return;
-      setConfirmed(true);
-    }
     setError(null);
     setWaiting(content ?? "");
     if (content !== null) setText("");
@@ -101,8 +98,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
   const writeNow = async () => {
     setError(null);
     try {
-      const p = await startPreparation(data, status, applicationId, "generate");
-      if (!p) return;
+      const p = await startPreparation(data, applicationId, "generate");
       setPreparation(p);
       onPreparation?.(p);
     } catch (e) {
@@ -127,7 +123,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
     body = <p className="notice notice-warn">Couldn't check whether an AI model is set up: {generation.error}</p>;
   } else if (!status || loaded.loading) {
     body = <p className="muted">Loading…</p>;
-  } else if (available.length === 0) {
+  } else if (!chosen) {
     body = (
       <p className="notice" role="note">
         The assistant needs a generation model configured on the server (<code>GENERATION_MODELS</code>). Nothing is
@@ -174,22 +170,15 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
             </>
           )}
         </div>
-        {preparation?.status === "needs_attention" && (
-          <p className="notice notice-warn" role="note">
-            Consulting: answer the questions above (in one message or several). Nothing is written until you're ready, or{" "}
-            <button type="button" className="btn btn-small" onClick={() => void writeNow()}>Skip and generate résumé</button>
-          </p>
-        )}
         {preparation?.status === "ready_to_generate" && (
           <p className="notice" role="note">
-            Ready to generate: the assistant has what it needs.{" "}
+            No résumé yet: your requests are included when it's written.{" "}
             <button type="button" className="btn btn-small btn-primary" onClick={() => void writeNow()}>Generate résumé</button>
           </p>
         )}
         {busy && (
           <p className="muted small" role="status">
-            {preparation?.task === "revise" ? "Revising your résumé…" : preparation?.task === "prepare"
-              ? "Reviewing the job and your experience…" : "Generating your résumé…"} You can keep chatting or leave this
+            {progressText(preparation)} You can keep chatting or leave this
             page; it continues in the background.
           </p>
         )}
@@ -216,7 +205,7 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
               <label>
                 <span>Model</span>
                 <select value={chosen?.id ?? ""} onChange={(e) => setModel(e.target.value)}>
-                  {available.map((m) => <option key={m.id} value={m.id}>{m.model} ({m.local ? "local" : "cloud, paid"})</option>)}
+                  {available.map((m) => <option key={m.id} value={m.id}>{m.model} ({providerLabel(m.provider)})</option>)}
                 </select>
               </label>
             )}
@@ -226,11 +215,15 @@ export function ApplicationAssistant({ applicationId, onPreparation }: {
           </div>
         </form>
         <p className="muted small">
-          {chosen?.local ? `Replies come from ${chosen.model}, running locally.` :
-            `Replies come from ${chosen?.model} through OpenRouter.`}{" "}
+          {!chosen.available ? <span className="warn-text">The assistant uses {modelLabel(chosen.id)}, which isn't available
+            right now (see <Link to="/settings/ai">AI settings</Link>); no other provider is used instead.</span> :
+            chosen.provider === "chatgpt" ? `Replies come from ${chosen.model} through your ChatGPT plan.` :
+            chosen.local ? `Replies come from ${chosen.model}, running locally.` :
+            `Replies come from ${chosen.model} through OpenRouter (metered).`}{" "}
           The assistant sees this job, your original resume and <Link to="/profile">My Profile</Link> (no contact
           details). Experience you describe is saved to My Profile for every application (shown under your message,
-          with Undo); corrections and anything unclear wait for you to confirm.
+          with Undo), and so is a correction that clearly names what is no longer true; anything unclear waits for you
+          to confirm.
         </p>
       </>
     );
@@ -345,7 +338,7 @@ const NEW = "__new__";
 
 /** Waiting details of one message. Any that has no job or project yet gets one inline choice (My Profile's jobs and
  * projects, or a new project), so Save always works. */
-function PendingCard({ items, projects, jobs, onGroup }: {
+export function PendingCard({ items, projects, jobs, onGroup }: {
   items: LearnedItem[]; projects: Ref[]; jobs: Ref[];
   onGroup: (body: GroupBody) => void;
 }) {

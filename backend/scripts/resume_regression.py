@@ -10,6 +10,9 @@ CASES.json (kept outside the repository: it names the applicant's applications):
      {"name": "K-rev", "application_id": "...", "task": "revise", "base_draft_id": "...",
       "requests": [{"message_id": "...", "checklist": [{"action": "add", "where": "...", "old": "", "new": "..."}]}]}]
 A revision request's verbatim text is read from its conversation message, so it's exactly what the applicant wrote.
+--prompts v10,v11 runs every case with each prompt set (generation / revision versions, PROMPT_SETS) for a side-by-side
+comparison; by default the current defaults are used. Each line records its prompt_version and, for v11, the writer's
+hiring_analysis.
 
 Isolation: one instance at a time (a PostgreSQL advisory lock held for the whole run; a second instance exits at once),
 refused while any preparation is queued or running, and before every case the preparation row is reset and messages
@@ -30,10 +33,11 @@ from typing import Any
 
 from sqlalchemy import delete, func, select, text, update
 
+from app.agent import resume_versions
 from app.config import get_generation_settings
 from app.db import get_session_factory
 from app.models import AgentRun, Application, ConversationMessage, DocumentDraft, ResumePreparation
-from app.services import conversations, resume_documents
+from app.services import conversations, document_drafts, resume_documents
 from app.services import resume_preparation as prep
 from app.services.document_drafts import view
 
@@ -80,7 +84,7 @@ def reset(factory, case: dict[str, Any], since: datetime) -> None:
         else:
             row.status, row.task, row.draft_id, row.requests, row.error, row.instruction = "ready", "generate", base, [], None, None
             row.runner = row.claimed_at = None
-            row.attempts, row.questions_asked = 0, case["task"] != "prepare"  # prepare: consult first
+            row.attempts = 0
 
 
 def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str, Any]:
@@ -100,14 +104,6 @@ def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str
         s.commit()
     while prep.run_next(factory, settings):
         pass
-    consulted = None
-    with factory() as s:
-        if s.get(ResumePreparation, app_id).status == "needs_attention":  # it asked: record the questions, then Skip
-            conversation = conversations.find(s, app_id)
-            consulted = conversations.messages(s, conversation)[-1].content
-            prep.request(s, settings, app_id, task="generate", model_id=model_id)
-    while prep.run_next(factory, settings):
-        pass
     seconds = round(time.monotonic() - t0, 1)
     with factory() as s:
         row = s.get(ResumePreparation, app_id)
@@ -121,7 +117,6 @@ def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str
             "error": row.error, "pending_requests": len(row.requests or []), "seconds": seconds,
             "kept_base": str(row.draft_id) == case.get("base_draft_id") if case.get("base_draft_id") else None,
             "cost_usd": round(sum(float(r.reported_cost_usd or r.estimated_cost_usd or 0) for r in runs), 6),
-            "questions": consulted,
             "calls": [{"kind": r.kind, "model": r.model, "status": r.status, "error_type": r.error_type, "input_tokens": r.input_tokens,
                        "output_tokens": r.output_tokens,
                        "seconds": round((r.finished_at - r.started_at).total_seconds(), 1) if r.finished_at else None,
@@ -136,8 +131,20 @@ def run_case(factory, settings, case: dict[str, Any], model_id: str) -> dict[str
                     "pages": resume_documents.estimate_pages(s, app_id, final.id).pages,
                     "findings": sorted(f"{i.severity}:{i.code}@{i.location}" for i in v["report"].issues)
                     if v["report"] else [],
-                    "verification": final.verification, "resume": resume_lines(v["resume"])}
+                    "verification": final.verification, "resume": resume_lines(v["resume"]),
+                    "hiring_analysis": (final.generated or {}).get("hiring_analysis")}
     return out
+
+
+# Prompt sets for comparisons: (initial generation, revision). Both render with resume-render-v4.
+PROMPT_SETS = {"v10": ("resume-draft-v10", "resume-revise-v4"), "v11": ("resume-draft-v11", "resume-revise-v5")}
+DEFAULT_PROMPTS = (resume_versions.PROMPT_VERSION, resume_versions.REVISE_PROMPT_VERSION)
+
+
+def use_prompts(name: str | None) -> None:
+    generate, revise = PROMPT_SETS[name] if name else DEFAULT_PROMPTS
+    document_drafts.PROMPT_VERSION = generate  # what a new draft records
+    resume_versions.REVISE_PROMPT_VERSION = revise
 
 
 def main() -> int:
@@ -146,7 +153,12 @@ def main() -> int:
     parser.add_argument("out")
     parser.add_argument("--models", required=True, help="comma-separated allowlisted model ids")
     parser.add_argument("--only", default="", help="comma-separated case names (default: all)")
+    parser.add_argument("--prompts", default="", help=f"comma-separated prompt sets {sorted(PROMPT_SETS)} (default: current)")
     args = parser.parse_args()
+    prompt_sets: list[str | None] = [p.strip() for p in args.prompts.split(",") if p.strip()] or [None]
+    if unknown_sets := [p for p in prompt_sets if p not in PROMPT_SETS and p is not None]:
+        print(f"Unknown prompt sets: {unknown_sets}", file=sys.stderr)
+        return 2
     factory = get_session_factory()
     settings = get_generation_settings()
     models = [m.strip() for m in args.models.split(",") if m.strip()]
@@ -171,7 +183,8 @@ def main() -> int:
         return 3
     since = datetime.now(UTC)
     with open(args.out, "a", encoding="utf-8") as out:
-        for model_id in models:
+        for model_id, prompt_set in [(m, p) for p in prompt_sets for m in models]:
+            use_prompts(prompt_set)
             for case in cases:
                 reset(factory, case, since)
                 print(f"{datetime.now(UTC):%H:%M:%S} {case['name']} {model_id} ...", flush=True)

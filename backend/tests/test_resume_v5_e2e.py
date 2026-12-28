@@ -52,7 +52,7 @@ def save(client: TestClient, app_id: str, draft: dict, content: dict) -> dict:
 def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tuple[str, dict]) -> None:
     app_id, draft = e_draft
     # The real default (no override): new drafts are v7 (v5's schema and checks; interview-focused instructions).
-    assert draft["prompt_version"] == "resume-draft-v9" and draft["status"] == "ready" and draft["report"] == {"issues": []}
+    assert draft["prompt_version"] == "resume-draft-v12" and draft["status"] == "ready" and draft["report"] == {"issues": []}
     assert [s["name"] for s in draft["resume"]["experience"]] == ["Example Labs", "Fictional Consulting Group", "Example Library"]
     assert draft["fact_kinds"]["X2.2"] == "heading" and draft["fact_kinds"]["X2.9"] == "accomplishment"
 
@@ -92,7 +92,7 @@ def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tupl
     files = {}
     for fmt in ("pdf", "docx"):  # 12. download straight from the draft (no separate approval step)
         made = ok(client.post(url(app_id, f"/{draft['id']}/download"), json={"version": 3, "format": fmt}), 201)
-        assert made["renderer_version"] == "resume-render-v3"
+        assert made["renderer_version"] == "resume-render-v4"  # new drafts use the PDF template
         got = client.get(f"/api/documents/versions/{made['version_id']}/content")  # 13. the file
         assert got.status_code == 200
         files[fmt] = got.content
@@ -106,7 +106,7 @@ def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tupl
     order = ["SUMMARY", "TECHNICAL SKILLS", "Platforms & Tools: Express", "PROFESSIONAL EXPERIENCE", "Example Labs — AI Trainer",
              "Fictional Consulting Group", "Client: Northwind Telecom", "Built Spring Boot REST APIs",
              "Cut order-status lookup time", "Client: Harbor Retirement", "Migrated 40 batch reports", "Client: Juniper Cosmetics",
-             "Example Library", "PROJECTS", "Incident Tracker", "GitHub: github.com/example-dev/incident-tracker", "EDUCATION",
+             "Example Library", "PROJECTS", "Incident Tracker | github.com/example-dev/incident-tracker", "EDUCATION",
              "Fictional State University — B.S., Computer Science May 2021"]
     pos = [text.find(t) for t in order]
     assert -1 not in pos and pos == sorted(pos), dict(zip(order, pos))
@@ -117,7 +117,7 @@ def test_full_v5_workflow(client: TestClient, db_session: Session, e_draft: tupl
     rows = db_session.scalars(select(RenderedDocumentVersion).where(RenderedDocumentVersion.approval_id == uuid.UUID(approval["id"]))).all()
     stored = db_session.get(DocumentDraftApproval, uuid.UUID(approval["id"]))
     assert {(r.format, r.renderer_version, r.prompt_version, r.draft_version) for r in rows} == {  # 14. provenance
-        ("pdf", "resume-render-v3", "resume-draft-v9", 3), ("docx", "resume-render-v3", "resume-draft-v9", 3)}
+        ("pdf", "resume-render-v4", "resume-draft-v12", 3), ("docx", "resume-render-v4", "resume-draft-v12", 3)}
     assert {r.approval_sha256 for r in rows} == {approval_fingerprint(stored.resume, stored.contact)}
     assert db_session.scalar(select(func.count()).select_from(ApplicationDocumentSelection)) == 0  # 15. nothing selected
 
@@ -175,5 +175,5 @@ def test_a_stale_version_is_refused(client: TestClient, e_draft: tuple[str, dict
 def test_the_server_says_how_to_show_a_draft(client: TestClient, e_draft: tuple[str, dict]) -> None:
     """The client keeps no list of prompt versions: the read tells it the structure (any v5-family version)."""
     _, draft = e_draft
-    assert draft["prompt_version"] == "resume-draft-v9"
+    assert draft["prompt_version"] == "resume-draft-v12"
     assert draft["layout"] == "sections" and draft["groups_follow_bullets"] is True

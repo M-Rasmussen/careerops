@@ -1,4 +1,5 @@
-"""Backup/restore verification helper (run by scripts/verify_backup.sh; synthetic data only).
+"""Backup/restore verification helper (run by scripts/verify_backup.sh; synthetic data only). Also proves that Gmail
+data stays out of backups: synthetic gmail_* rows are seeded, and the restored copy must have the tables, empty.
 
     python -m scripts.backup_check seed <db>     # migrate an EMPTY scratch database, fill it, print its manifest (JSON)
     python -m scripts.backup_check verify <db>   # compare <db> with the manifest on stdin, then use the documents
@@ -86,6 +87,29 @@ def seed(c: TestClient) -> None:
     _ok(c.put(f"/api/applications/{submitted}/documents/selection/resume", json={"version_id": v2["id"]}))
     job_id = _ok(c.get(f"/api/applications/{submitted}"))["job_id"]
     _ok(c.post("/api/applications", json={"job_id": job_id, "applied_date": "2026-11-20", "submission_confirmed": True}), 201)
+
+
+GMAIL_TABLES = ("gmail_sync_state", "gmail_threads", "gmail_messages", "gmail_skipped", "gmail_thread_links")
+
+
+def seed_gmail(engine: Engine) -> None:
+    """Synthetic Gmail rows (opaque bytes, no real content): they must not survive a backup."""
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO gmail_sync_state (id, enabled, history_id) VALUES (1, true, '12345')"))
+        thread = conn.execute(text("INSERT INTO gmail_threads (id, gmail_thread_id, first_message_at, last_message_at, "
+                                   "message_count) VALUES (gen_random_uuid(), 't-synthetic', now(), now(), 1) "
+                                   "RETURNING id")).scalar()
+        conn.execute(text("INSERT INTO gmail_messages (id, gmail_id, thread_id, internal_date, direction, relevance, "
+                          "content) VALUES (gen_random_uuid(), 'm-synthetic', :t, now(), 'incoming', 'content', "
+                          "'\\x00'::bytea)"), {"t": thread})
+        conn.execute(text("INSERT INTO gmail_skipped (gmail_id, reason) VALUES ('s-synthetic', 'unrelated')"))
+        conn.execute(text("INSERT INTO gmail_thread_links (id, thread_id, job_id, status, source) SELECT gen_random_uuid(), "
+                          ":t, id, 'linked', 'manual' FROM jobs LIMIT 1"), {"t": thread})
+
+
+def gmail_rows(engine: Engine) -> list[list[Any]]:
+    with engine.connect() as conn:
+        return [[t, conn.execute(text(f"SELECT count(*) FROM {t}")).scalar()] for t in GMAIL_TABLES]
 
 
 def manifest(engine: Engine, c: TestClient) -> dict[str, Any]:
@@ -177,10 +201,13 @@ def main() -> None:
         cfg.attributes["database_name"] = db
         command.upgrade(cfg, "head")
         seed(c)
-        print(json.dumps(manifest(engine, c)))
+        seed_gmail(engine)
+        if any(n == 0 for _, n in gmail_rows(engine)):
+            sys.exit("Seeding Gmail rows failed.")
+        print(json.dumps({**manifest(engine, c), "gmail": [[t, 0] for t in GMAIL_TABLES]}))  # expected after restore
     elif mode == "verify":
         expected = json.load(sys.stdin)
-        actual = manifest(engine, c)
+        actual = {**manifest(engine, c), "gmail": gmail_rows(engine)}  # tables present (else this fails), rows absent
         differences = [k for k in expected if expected[k] != actual.get(k)]
         if differences:  # synthetic data only, so the differing rows can be shown
             for k in differences:
@@ -191,7 +218,7 @@ def main() -> None:
         print(f"Restored data identical: {len(actual['documents'])} documents, {len(actual['versions'])} versions, "
               f"{len(actual['files'])} unique files (bytes re-hashed), {len(actual['selections'])} selections, "
               f"{len(actual['downloads'])} downloads byte-identical, {len(actual['constraints'])} constraints, "
-              f"{len(actual['triggers'])} triggers.")
+              f"{len(actual['triggers'])} triggers. Gmail tables restored empty (data excluded from backups).")
         failures = use_restored(engine, c, actual)
         if failures:
             sys.exit("RESTORED DATABASE MISBEHAVES: " + "; ".join(failures))

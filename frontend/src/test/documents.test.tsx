@@ -11,7 +11,7 @@ const file = (name: string, size = 2048) => {
   return f;
 };
 // The visible title (buttons repeat it as screen-reader text).
-const row = (title: string) => screen.getByText(title, { selector: "strong" }).closest("tr")!;
+const row = (title: string) => screen.getByText(title, { selector: "td strong" }).closest("tr")!;
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -22,6 +22,9 @@ describe("Documents page", () => {
     expect(await screen.findByRole("heading", { name: "Documents" })).toBeInTheDocument();
     const master = row("Jordan Sample — Resume");
     expect(within(master).getByText("Master")).toBeInTheDocument();
+    expect(master).toHaveClass("row-master");
+    expect(screen.getByText("Master resume:").parentElement).toHaveTextContent("Master resume: Jordan Sample — Resume");
+    expect(within(screen.getByRole("main")).getByRole("link", { name: "Applications" })).toHaveAttribute("href", "/applications");
     expect(within(master).getByText("Resume")).toBeInTheDocument();
     expect(within(master).getByText("Version 2")).toBeInTheDocument();
     expect(within(master).getByText("PDF")).toBeInTheDocument();

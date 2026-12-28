@@ -9,8 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.schemas import ApplicationDocuments, DocumentCopyRequest, DocumentDetail, DocumentKind, DocumentSelectionUpdate
+from app.schemas import (ApplicationDocuments, DocumentCopyRequest, DocumentDetail, DocumentKind, DocumentSelectionUpdate,
+                         SubmittedDocuments, SubmittedDocumentUpdate)
 from app.services import application_documents as service
+from app.services import submitted_documents
 from app.services.documents import DocumentConflictError, DocumentNotFoundError
 
 router = APIRouter(prefix="/api/applications/{application_id}/documents", tags=["applications"])
@@ -41,6 +43,21 @@ def copy_document(application_id: uuid.UUID, payload: DocumentCopyRequest, sessi
     bytes, provenance recorded). It isn't selected automatically, and the library document is unchanged. 409 for a
     submitted application or a source that isn't a library document."""
     return _call(lambda: service.copy_version(session, application_id, payload.source_version_id))
+
+
+@router.get("/submitted", response_model=SubmittedDocuments)
+def get_submitted(application_id: uuid.UUID, session: Session = Depends(get_db)) -> SubmittedDocuments:
+    """What was sent, per kind: the confirmed version (or confirmed none), else the latest available one, unconfirmed;
+    and the versions that can be chosen. Also answers for a Preparing application (what Mark as applied proposes)."""
+    return _call(lambda: submitted_documents.read(session, application_id))
+
+
+@router.put("/submitted/{kind}", response_model=SubmittedDocuments)
+def confirm_submitted(application_id: uuid.UUID, kind: DocumentKind, payload: SubmittedDocumentUpdate,
+                      session: Session = Depends(get_db)) -> SubmittedDocuments:
+    """Confirms or corrects which exact version was sent (null = none of this kind). Submitted applications only (409
+    while preparing); the status never changes, and later versions or revisions never replace it."""
+    return _call(lambda: submitted_documents.confirm(session, application_id, kind, payload.version_id))
 
 
 @router.put("/selection/{kind}", response_model=ApplicationDocuments)

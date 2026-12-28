@@ -20,7 +20,7 @@ const DISCOVERY_LABELS: Record<Company["discovery_status"], string> = {
 const IDENTITY_LABELS: Record<Company["verification_status"], string> = {
   verified: "Verified domain", provider_reported: "Reported by job feed", unresolved: "Unresolved (name only)",
 };
-const DEFAULT_QUERY: CompanyQuery = { q: "", ats_status: "", origin: "", sort: "name" };
+const DEFAULT_QUERY: CompanyQuery = { q: "", ats_status: "", origin: "", sort: "useful" };
 
 export function CompaniesPage() {
   const data = useData();
@@ -53,8 +53,9 @@ export function CompaniesPage() {
     <>
       <div className="page-head">
         <div>
-          <h1>Company directory</h1>
-          <p className="page-sub">Employers you watch or that discovery found, and their job boards. Every employer is treated the same; a verified board means its official job API answered.</p>
+          <Link className="btn btn-small btn-ghost" to="/discovery">← Discover jobs</Link>
+          <h1>Manage sources</h1>
+          <p className="page-sub">Employers and their official job boards. Watched employers, verified boards and employers with jobs are listed first; a verified board means its official job API answered.</p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => setShowForm((v) => !v)} aria-expanded={showForm}>
           {showForm ? "Close form" : "Add company"}
@@ -82,7 +83,7 @@ export function CompaniesPage() {
           </label>
           <label>Sort
             <select value={query.sort} onChange={(e) => set({ sort: e.target.value as CompanyQuery["sort"] })}>
-              <option value="name">Name</option><option value="jobs">Most jobs</option><option value="last_seen">Recently seen</option>
+              <option value="useful">Watched and verified first</option><option value="name">Name</option><option value="jobs">Most jobs</option><option value="last_seen">Recently seen</option>
             </select>
           </label>
         </div>
@@ -243,7 +244,7 @@ function CompanyDetails({ company: c, onChanged }: { company: Company; onChanged
             onClick={() => run(() => data.discoverCompany(c.id, true))}>Deep scan</button>
         </div>
       </form>
-      <p className="muted small">Reads the official website (or the careers URL you enter) for Greenhouse, Lever, or Ashby links, checks each board with the provider's official API, and imports its jobs. Domains are never guessed from the name.</p>
+      <p className="muted small">Reads the official website (or the careers URL you enter) for Greenhouse, Lever, Ashby, SmartRecruiters or Workable links, checks each board with the provider's official API, and imports its jobs. Domains are never guessed from the name.</p>
       <h3>ATS boards</h3>
       {c.boards.length === 0 ? <p className="muted small">No verified board yet.</p> : (
         <ul className="list">
@@ -285,7 +286,7 @@ function CompanyDetails({ company: c, onChanged }: { company: Company; onChanged
         </ul>
       )}
       <form className="form-grid add-source" onSubmit={verify} aria-label={`Verify a job board for ${c.name}`} noValidate>
-        <label>Greenhouse, Lever, or Ashby URL
+        <label>Greenhouse, Lever, Ashby, SmartRecruiters or Workable URL
           <input type="url" maxLength={2048} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://jobs.lever.co/company/…" />
         </label>
         <div className="form-actions"><button type="submit" className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? "Verifying…" : "Verify board"}</button></div>

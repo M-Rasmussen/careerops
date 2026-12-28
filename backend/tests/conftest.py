@@ -6,7 +6,9 @@ transaction that is rolled back, so no data persists between tests.
 """
 
 import os
+import tempfile
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from alembic import command
@@ -19,6 +21,13 @@ os.environ["DISCOVERY_WORKER_ENABLED"] = "false"  # before app import: the backg
 os.environ["AI_PROVIDER"] = ""  # AI is off unless a test configures it (never the developer's own .env model)
 for _name in ("GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL", "GENERATION_REASONING_EFFORT"):
     os.environ.pop(_name, None)  # the developer's .env task models never apply to tests (they configure their own)
+for _name in [n for n in os.environ if n.startswith("CHATGPT_")]:
+    os.environ.pop(_name)  # the developer's ChatGPT settings never apply to tests
+for _name in [n for n in os.environ if n.startswith("GMAIL_")]:
+    os.environ.pop(_name)  # the developer's Gmail client and key never apply to tests
+os.environ["GMAIL_STATE_DIR"] = tempfile.mkdtemp(prefix="careerops-gmail-test-")  # never the real credentials
+os.environ["GMAIL_SYNC_WORKER_ENABLED"] = "false"  # tests run gmail_sync.run_next inline
+os.environ["CHATGPT_STATE_DIR"] = tempfile.mkdtemp(prefix="careerops-chatgpt-test-")  # never the real credentials
 os.environ["MATCHING_WORKER_ENABLED"] = "false"  # tests run the matching queue inline (match_queue.run_next)
 os.environ["RESUME_WORKER_ENABLED"] = "false"  # tests run resume_preparation.run_next inline
 os.environ["DISCOVERY_MIN_RESYNC_MINUTES"] = "0"  # tests re-run discovery back to back (the gap has its own tests)
@@ -33,6 +42,19 @@ from app.services.career_discovery import SiteFetcher, run_tasks  # noqa: E402
 def drain_runs(factory, client, env) -> None:  # type: ignore[no-untyped-def]
     """Processes a queued run inline, exactly as the background worker would (same task code)."""
     run_tasks(factory, client, SiteFetcher(), max_tasks=10_000, kinds=("sync", "feeds"), run_only=True, env=env)
+
+@pytest.fixture(autouse=True)
+def _no_real_openai(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ChatGPT transport may only reach local test servers: a test can never send a request to OpenAI."""
+    from app.agent import bounded_http
+    real = bounded_http._connect
+
+    def local_only(host: str, port: int, deadline: bounded_http.Deadline) -> Any:
+        if host not in ("127.0.0.1", "localhost"):
+            raise AssertionError(f"A test tried to reach {host}")
+        return real(host, port, deadline)
+    monkeypatch.setattr(bounded_http, "_connect", local_only)
+
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEST_DB_NAME = os.environ.get("TEST_POSTGRES_DB", "careerops_test")

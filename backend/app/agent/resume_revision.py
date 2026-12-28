@@ -12,13 +12,10 @@ from app.agent.resume_draft_v5 import GeneratedResumeV5
 from app.agent.resume_facts import ResumeEvidence
 
 
-def remap(old: ResumeEvidence, new: ResumeEvidence, content: dict[str, Any],
-          successors: dict[str, str | None] | None = None, authored: set[str] | frozenset[str] = frozenset(),
-          mark: bool = False) -> dict[str, Any]:
-    """`content` (v5-family output, as stored) with every fact id and record ref of `old` replaced by `new`'s.
-    `successors` (v8): a cited statement that was corrected maps to its current statement, and a withdrawn one is
-    dropped; with `mark`, such bullets carry "outdated": true and "now" (the current wording), and lines in `authored`
-    carry "written_by_applicant": true, for the writer."""
+def fact_map(old: ResumeEvidence, new: ResumeEvidence,
+             successors: dict[str, str | None] | None = None) -> tuple[dict[str, str], set[str]]:
+    """Each fact id of `old` -> the same fact's id in `new` (by statement source, else record + text), and the old ids
+    whose statement was corrected or withdrawn since (`successors`; a withdrawn one has no target)."""
     by_source = {f.source: f.id for f in new.facts.values() if f.source}
     by_text = {(new.record(f.record).name, f.text): f.id for f in new.facts.values()}  # type: ignore[union-attr]
     facts: dict[str, str] = {}
@@ -32,7 +29,17 @@ def remap(old: ResumeEvidence, new: ResumeEvidence, content: dict[str, Any],
             if target is None and nxt is None:
                 continue  # withdrawn: the citation goes
         facts[f.id] = target or by_text.get((old.record(f.record).name, f.text), "")  # type: ignore[union-attr]
-    facts = {k: v for k, v in facts.items() if v}
+    return {k: v for k, v in facts.items() if v}, changed
+
+
+def remap(old: ResumeEvidence, new: ResumeEvidence, content: dict[str, Any],
+          successors: dict[str, str | None] | None = None, authored: set[str] | frozenset[str] = frozenset(),
+          mark: bool = False) -> dict[str, Any]:
+    """`content` (v5-family output, as stored) with every fact id and record ref of `old` replaced by `new`'s.
+    `successors` (v8): a cited statement that was corrected maps to its current statement, and a withdrawn one is
+    dropped; with `mark`, such bullets carry "outdated": true and "now" (the current wording), and lines in `authored`
+    carry "written_by_applicant": true, for the writer."""
+    facts, changed = fact_map(old, new, successors)
 
     refs: dict[str, str] = {}
     for kind, olds, news in (("X", old.experience, new.experience), ("P", old.projects, new.projects)):

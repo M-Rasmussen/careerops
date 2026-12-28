@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from collections.abc import AsyncIterator
@@ -9,23 +10,28 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.api import ai_generation, applicant_info, applicant_profile, application_documents, applications, companies, conversations, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
+from app.agent import google_auth
+from app.agent.chatgpt_auth import CALLBACK_PATH
+from app.api import ai_generation, applicant_info, chatgpt, gmail, applicant_profile, application_documents, applications, companies, conversations, cover_letters, discovery, document_drafts, documents, health, jobs, match_queue, matching, resume_import, resume_preparation
 from app.config import get_discovery_env, get_matching_queue_env
 from app.db import SessionLocal
-from app.services.worker import MatchWorker, ResumeWorker, SyncWorker
+from app.services.worker import GmailWorker, MatchWorker, ResumeWorker, SyncWorker
 
 worker = SyncWorker(SessionLocal, get_discovery_env())
 match_worker = MatchWorker(SessionLocal, get_matching_queue_env())
 resume_worker = ResumeWorker(SessionLocal, os.environ.get("RESUME_WORKER_ENABLED", "true").lower() != "false",
                              max(1, min(int(os.environ.get("RESUME_CONCURRENCY", "2")), 4)))
+gmail_worker = GmailWorker(SessionLocal, os.environ.get("GMAIL_SYNC_WORKER_ENABLED", "true").lower() != "false")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     worker.start()  # no-op when DISCOVERY_WORKER_ENABLED=false (tests)
     resume_worker.start()
-    match_worker.start()  # processes queued assessments only; enqueues nothing (MATCHING_WORKER_ENABLED=false in tests)
+    match_worker.start()  # legacy AI matching: a no-op unless MATCHING_WORKER_ENABLED=true; never enqueues
+    gmail_worker.start()  # syncs only after the applicant started the Gmail import
     yield
+    gmail_worker.stop()
     resume_worker.stop()
     match_worker.stop()
     worker.stop()
@@ -56,7 +62,9 @@ class TrustedHostMiddleware:
         await self.app(scope, receive, send)
 
 
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}  # read-only: no GET route changes data
+# read-only, except the OAuth callback (chatgpt.callback): it acts only with the single-use state of a sign-in this API
+# started from a POST that passed the checks below
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 REQUEST_HEADER = "x-careerops-request"  # every state-changing request must send `X-CareerOps-Request: 1`
 
 
@@ -90,6 +98,24 @@ class CrossSiteRequestMiddleware:
         await self.app(scope, receive, send)
 
 
+CALLBACK_PATHS = (CALLBACK_PATH, google_auth.CALLBACK_PATH)  # ChatGPT's and Google's OAuth callbacks
+
+
+class RedactCallbackQuery(logging.Filter):
+    """The OAuth callbacks' query strings (authorization code, state) never reach the access log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
+            path = args[2].split("?", 1)[0]
+            if path in CALLBACK_PATHS:
+                record.args = (*args[:2], path + "?[redacted]", *args[3:])
+        return True
+
+
+# uvicorn configures its loggers before importing the app and doesn't remove filters, so this one stays in place
+logging.getLogger("uvicorn.access").addFilter(RedactCallbackQuery())
+
 app = FastAPI(title="CareerOps API", version="0.6.0", lifespan=lifespan)
 app.add_middleware(CrossSiteRequestMiddleware)
 app.add_middleware(TrustedHostMiddleware)  # added last = runs first: Host is trusted before Origin is compared to it
@@ -99,13 +125,17 @@ app.include_router(applications.router)
 app.include_router(match_queue.router)
 app.include_router(matching.router)
 app.include_router(ai_generation.router)
+app.include_router(chatgpt.router)
+app.include_router(gmail.router)
 app.include_router(discovery.router)
 app.include_router(companies.router)
 app.include_router(applicant_profile.router)
 app.include_router(applicant_info.router)
 app.include_router(application_documents.router)
 app.include_router(document_drafts.router)
+app.include_router(cover_letters.router)
 app.include_router(conversations.router)
+app.include_router(conversations.pending_router)
 app.include_router(resume_preparation.router)
 app.include_router(resume_import.router)
 app.include_router(documents.router)

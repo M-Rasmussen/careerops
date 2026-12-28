@@ -32,7 +32,7 @@ def list_companies(
     ats_status: Literal["verified", "unverified", "needs_review", "failed", "none"] | None = None,
     origin: Literal["curated_seed", "manual", "discovered"] | None = None,
     watchlist: bool | None = None,
-    sort: Literal["name", "jobs", "last_seen"] = "name",
+    sort: Literal["name", "useful", "jobs", "last_seen"] = "name",
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     session: Session = Depends(get_db),
@@ -64,7 +64,7 @@ def verify_board_url(
     session: Session = Depends(get_db),
     client: HttpClient = Depends(get_http_client),
 ) -> JobSourceRead:
-    """Detects a Greenhouse/Lever/Ashby board from a pasted URL and verifies it with one read-only request to the
+    """Detects a Greenhouse/Lever/Ashby/SmartRecruiters/Workable board from a pasted URL and verifies it with one read-only request to the
     provider's official API. The pasted URL itself is never fetched. Returns the board with its outcome."""
     return JobSourceRead.model_validate(_handle(lambda: service.verify_url(session, client, company_id, payload.url)))
 

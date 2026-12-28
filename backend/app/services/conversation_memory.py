@@ -2,9 +2,15 @@
 deterministic checks decide what happens to each one. The model never decides what is saved:
 - saved at once (`auto`): clear, additive, in the applicant's own words, attributed to one of their jobs/projects/
   education or general knowledge, no duplicate or conflict;
-- left for the applicant to confirm in the conversation (pending, with the reason): corrections of a statement,
-  facts that conflict with a similar statement, uncertain wording, an unknown record or client group;
+- corrections and withdrawals of a statement (Phase 3): saved at once only when `unambiguous` (the message says it
+  isn't true, names that statement and no other, points to no other job/project/client, and isn't about this one
+  résumé or job); a withdrawal also never when the message offers a replacement (that's a correction); else left to
+  confirm. A correction may keep the old statement's own words and numbers (the unchanged part is already confirmed);
+- left for the applicant to confirm in the conversation (pending, with the reason): other corrections, facts that
+  conflict with a similar statement, uncertain wording, an unknown record or client group;
 - dropped: duplicates, and anything with numbers or wording the applicant didn't say (never an AI assumption).
+  Wording is compared after a narrow normalization (`_canon`: number words up to twenty and "1,200" as digits,
+  hyphens as spaces, crude stems), so "two concurrent jobs" and "2 concurrent jobs" are the same fact.
 Saved facts are profile_statements (source "conversation", the message quoted in source_detail): they outlive the
 conversation and its application and reach every application at once. Undo retracts them (a correction: the old
 statement comes back).
@@ -27,7 +33,8 @@ from sqlalchemy.orm import Session
 
 from pydantic import ValidationError
 
-from app.agent.assistant_chat import Fact, ProjectInfo
+from app.agent.assistant_chat import Fact, ProjectInfo, Withdrawal
+from app.agent.revision_check import stem
 from app.models import ApplicantExperience, ApplicantProject, ConversationMessage, ProfileProposal, ProfileStatement
 from app.schemas import ApplicantProjectCreate
 from app.services.applicant_profile import PROFILE_ID
@@ -46,6 +53,24 @@ DUPLICATE, SIMILAR = 0.9, 0.6
 DENIAL = re.compile(r"\b(did not|didn't|do not|don't|does not|doesn't|never|have not|haven't|has not|hasn't|"
                     r"was not|wasn't|no (?:\w+ ){0,2}experience|not (?:used|worked|confirmed))\b", re.IGNORECASE)
 PERSONAL = re.compile(r"\b(personal|side|hobby) projects?\b", re.IGNORECASE)
+# The applicant says a statement isn't true (anymore): needed before a correction or withdrawal is saved without asking.
+# "Don't mention X" alone isn't enough: that may be about one résumé only.
+TRUTH = re.compile(r"\b(wrong|incorrect|inaccurate|untrue|not (?:true|accurate|correct|right)|no longer|not anymore|"
+                   r"outdated|obsolete|out of date|(?:was|were|has been|have been|got) (?:removed|dropped|deleted|"
+                   r"taken out|replaced)|(?:doesn't|does not|don't|do not) exist|never (?:did|had|used|built)|mistake|"
+                   r"correction)\b|, not \$?\d", re.IGNORECASE)
+# About this one résumé / job, not about what's true: never changes My Profile without the applicant confirming.
+SCOPE = re.compile(r"\b(this|the target|the current) (?:r[ée]sum[ée]|cv|job|role|position|posting|employer|version)\b|"
+                   r"\b(?:not |ir)relevant\b|\b(?:in|not )appropriate\b|\bonly (?:on|for|from) this\b", re.IGNORECASE)
+# The message gives a replacement ("it was GitLab CI, not GitHub Actions"): a correction, never a whole withdrawal.
+REPLACES = re.compile(r"\b(instead|rather than|actually|should (?:be|say|read)|replaced (?:it )?with|changed (?:it )?to)\b|"
+                      r",\s*not\b|\bnot\s+\w+(?:\s+\w+)?,\s*but\b|\b(?:part|rest) (?:is|was) (?:right|correct|true|accurate)\b|"
+                      r"\bit (?:was|is)\s+(?!(?:removed|dropped|deleted|replaced|taken|never|not|no|wrong|incorrect|"
+                      r"inaccurate|outdated|obsolete|untrue)\b)\w+", re.IGNORECASE)
+NAMED = 0.5  # share of a statement's words the applicant's message must contain to name it
+_NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split())}
 
 
 class ProposalError(Exception):
@@ -61,6 +86,18 @@ def _words(text: str) -> set[str]:
             if len(w) > 2 and w not in STOPWORDS}
 
 
+def _canon(text: str) -> str:
+    """Harmless differences of representation removed (for comparing the applicant's words with a proposed fact only):
+    number words up to twenty as digits, thousands separators dropped ("1,200" = "1200"), hyphens as spaces."""
+    text = re.sub(r"\b(\w+)\b", lambda m: _NUMBER_WORDS.get(m.group(1).casefold(), m.group(1)), text)
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    return re.sub(r"(?<=\w)-(?=\w)", " ", text)
+
+
+def _terms(text: str) -> set[str]:
+    return {stem(w) for w in _words(_canon(text))}
+
+
 def unsure(text: str, message: str) -> bool:
     """Uncertainty in the sentences this fact comes from ("not sure how many" next to another fact doesn't count)."""
     words = _words(text)
@@ -70,7 +107,7 @@ def unsure(text: str, message: str) -> bool:
 
 
 def _norm(text: str) -> str:
-    return " ".join(re.findall(r"\w+", text.casefold()))
+    return " ".join(re.findall(r"\w+", _canon(text).casefold()))
 
 
 def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict[str, Any]],
@@ -79,11 +116,15 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
     message's project keys -> project record ids (existing or about to be created); `default_project`: the one project
     a fact of a personal project goes to when it names none."""
     text = " ".join(fact.text.split())
-    # Numbers and wording must come from the applicant's message: the assistant's inferences are never facts.
-    if any(n not in NUMBER.findall(message) for n in NUMBER.findall(text)):
+    corrected = refs.get(fact.corrects) if fact.corrects else None
+    old = next((s for s in statements if corrected is not None and s["id"] == corrected), None)
+    # Numbers and wording must come from the applicant's message (a correction may keep the corrected statement's own
+    # unchanged words and numbers): the assistant's inferences are never facts.
+    support = f"{message}\n{old['text']}" if old else message
+    if any(n not in NUMBER.findall(_canon(support)) for n in NUMBER.findall(_canon(text))):
         return None
-    words = _words(text)
-    if not words or len(words & _words(message)) < 0.7 * len(words):
+    words = _terms(text)
+    if not words or len(words & _terms(support)) < 0.7 * len(words) or (old and not words & _terms(message)):
         return None
     reasons: list[str] = []
     owner: tuple[str, Any] | None = None
@@ -122,10 +163,13 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
         if _norm(s["text"]) == _norm(text):
             return None
     for s in same_owner:
+        if corrected is not None and s["id"] == corrected:
+            continue  # the statement being corrected is what it replaces, not a duplicate of it
         ratio = SequenceMatcher(None, _norm(s["text"]), _norm(text)).ratio()
-        if ratio >= DUPLICATE:
+        same_numbers = NUMBER.findall(_canon(s["text"])) == NUMBER.findall(_canon(text))
+        if ratio >= DUPLICATE and same_numbers:
             return None
-        if ratio >= SIMILAR and NUMBER.findall(s["text"]) != NUMBER.findall(text):
+        if ratio >= SIMILAR and not same_numbers:  # "2 concurrent jobs" vs "4 concurrent jobs": a conflict, never dropped
             reasons.append(f"It differs from what's saved: “{s['text']}”.")
     if expected and owner is None:
         kind = "accomplishment"  # waits for the applicant to choose the job or project
@@ -136,22 +180,74 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
         payload["needs_record"] = expected
     action = "add"
     if fact.corrects:
-        target = refs.get(fact.corrects)
-        old = next((s for s in statements if s["id"] == target), None)
         if old is None:
             reasons.append("It seems to correct something, but I couldn't tell what.")
         elif DENIAL.search(text):  # "I didn't use SQL at TIAA": the old statement is taken back, nothing replaces it
             action = "correct"
             payload |= {"corrects": str(old["id"]), "old_text": old["text"], "retract": True}
-            reasons.append(f"This removes “{old['text']}”.")
+            if not unambiguous(old, message, statements) or REPLACES.search(message):
+                reasons.append(f"This removes “{old['text']}”.")
         else:
             action = "correct"
             payload |= {"corrects": str(old["id"]), "old_text": old["text"]}
-            reasons.append(f"This replaces “{old['text']}”.")
+            if not unambiguous(old, message, statements):
+                reasons.append(f"This replaces “{old['text']}”.")
     elif fact.corrects is None and DENIAL.search(text):
         return None
     return {"action": action, "auto": not reasons, "reason": " ".join(dict.fromkeys(reasons))[:300] or None,
             "payload": payload}
+
+
+def _share(text: str, message: str) -> float:
+    words = _terms(text)
+    return len(words & _terms(message)) / len(words) if words else 0.0
+
+
+def _names(s: dict[str, Any]) -> set[str]:
+    """The job/project and client group a statement belongs to, as the applicant would name them."""
+    return {_norm(n) for n in ((s.get("owner") or {}).get("name"), (s.get("context") or {}).get("name")) if n and _norm(n)}
+
+
+def unambiguous(old: dict[str, Any], message: str, statements: list[dict[str, Any]]) -> bool:
+    """Whether a correction / withdrawal of `old` may be saved without asking: the message says something isn't true
+    (`TRUTH`) and isn't about one résumé or job (`SCOPE`); it names `old` (≥ NAMED of its words); no other statement is
+    named as well (≥ NAMED, or every word it matched in `old`), unless the message names `old`'s job/project/client and not the other's; and it names no other
+    job/project/client instead of `old`'s. Deterministic: anything else waits for the applicant."""
+    if TRUTH.search(message) is None or SCOPE.search(message) or _share(old["text"], message) < NAMED:
+        return False
+    said = f" {_norm(message)} "
+    named = {n for s in statements for n in _names(s) if f" {n} " in said}  # whole words: "Data" isn't in "database"
+    if named and not (_names(old) & named):
+        return False  # the message points to another job, project or client
+    hit = _terms(old["text"]) & _terms(message)  # what the message says about `old`
+    rivals = [s for s in statements if s["id"] != old["id"]  # another statement it describes just as well
+              and (_share(s["text"], message) >= NAMED or hit <= _terms(s["text"]) & _terms(message))]
+    return all(_names(old) & named and not _names(s) & named for s in rivals)
+
+
+def assess_withdrawal(item: Withdrawal, message: str, refs: dict[str, Any],
+                      statements: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A statement the applicant says is no longer true, with nothing replacing it: taken back (retracted; Undo brings
+    it back). None = drop: an unknown statement, or a message that never says anything isn't true (a request to leave
+    something off one résumé is a résumé change, not a withdrawal). Saved at once only when the message clearly names
+    it; otherwise it waits for the applicant to confirm. Pure."""
+    target = refs.get(item.statement)
+    old = next((s for s in statements if target is not None and s["id"] == target), None)
+    if old is None or TRUTH.search(message) is None:
+        return None
+    if SCOPE.search(message) and not re.search(r"\b(no longer|not anymore|never|was removed|wrong|incorrect)\b",
+                                               message, re.IGNORECASE):
+        return None  # "not right for this job": about this résumé (a résumé change), not about what's true
+    source, record_id = old["owner"].get("source"), old["owner"].get("record_id")
+    owned = record_id is not None and source in ("experience", "projects", "education")
+    payload = {"text": old["text"], "kind": old.get("kind", "accomplishment"),
+               "nature": {"experience": "experience", "projects": "project"}.get(source, "learning"),
+               "context": old["context"]["name"] if old.get("context") else None,
+               "owner": [source, str(record_id)] if owned else None,
+               "technologies": [], "corrects": str(old["id"]), "old_text": old["text"], "retract": True}
+    clear = unambiguous(old, message, statements) and not REPLACES.search(message)
+    return {"action": "correct", "auto": clear, "payload": payload,
+            "reason": None if clear else f"Should this be removed from My Profile: “{old['text'][:200]}”?"}
 
 
 def mentioned(names: list[str], text: str) -> list[str]:
@@ -272,7 +368,8 @@ def _apply(session: Session, proposal: ProfileProposal, quote: str, application_
 def capture(session: Session, *, conversation_id: uuid.UUID, message_id: uuid.UUID, message: str,
             application_id: uuid.UUID | None, facts: list[Fact], refs: dict[str, Any],
             statements: list[dict[str, Any]], projects: list[ProjectInfo] | None = None,
-            existing_projects: list[dict[str, Any]] | None = None, known: str = "") -> list[ProfileProposal]:
+            existing_projects: list[dict[str, Any]] | None = None, known: str = "",
+            withdraw: list[Withdrawal] | None = None) -> list[ProfileProposal]:
     """Records the proposals for one applicant message and saves the ones the checks allow. Takes the profile lock.
     `known`: the applicant's own messages in this conversation (for project names, links, years and technologies)."""
     lock_profile(session)
@@ -336,6 +433,20 @@ def capture(session: Session, *, conversation_id: uuid.UUID, message_id: uuid.UU
                 proposal.reason = "It couldn't be saved automatically."
         statements = [*statements, {"id": None, "text": decision["payload"]["text"], "context": None,
                                     "owner": {"record_id": uuid.UUID(owner[1]) if owner else None}}]
+    handled = {p.payload.get("corrects") for p in out if p.action == "correct"}
+    for item in withdraw or []:
+        decision = assess_withdrawal(item, message, refs, statements)
+        if decision is None or decision["payload"]["corrects"] in handled:
+            continue
+        handled.add(decision["payload"]["corrects"])
+        proposal = record("correct", decision, decision["payload"])
+        if decision["auto"]:
+            try:
+                with session.begin_nested():
+                    _apply(session, proposal, message, application_id)
+            except profile_statements.StatementError:
+                proposal.status, proposal.auto = "pending", False
+                proposal.reason = "It couldn't be saved automatically."
     return out
 
 

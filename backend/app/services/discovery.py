@@ -45,7 +45,7 @@ from app.schemas import (
 from app.services import matching, role_eligibility
 from app.services.aggregators import BudgetExceeded, fetch_himalayas, fetch_jsearch, jsearch_queries, query_key
 from app.services.companies import ConflictError, NotFoundError, Resolver, known_board, needs_verification, record_verification, touch_companies
-from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate
+from app.services.discovery_filters import ROLE_FAMILIES, ROLE_FAMILY_KEYS, SENIORITY_WORDS, evaluate, location_fit
 from app.services.job_insights import (
     experience_requirements,
     non_vacancy_reason,
@@ -466,7 +466,7 @@ def list_runs(session: Session, limit: int, offset: int) -> list[DiscoveryRunRea
 
 # --- Discovered jobs ----------------------------------------------------------------------------
 
-ATS_PROVIDERS = ("greenhouse", "lever", "lever_eu", "ashby")
+ATS_PROVIDERS = ("greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable")
 
 
 @dataclass(frozen=True)
@@ -474,7 +474,7 @@ class JobQuery:
     """Inbox filters. Missing optional data (salary, posting date, seniority) never hides a job unless the
     filter asks for exactly that value."""
 
-    filter_result: str | None = None
+    filter_results: tuple[str, ...] = ()  # preference results (match / unknown / rejected); empty = any
     review_status: str | None = None
     provider: str | None = None
     q: str | None = None
@@ -522,8 +522,8 @@ def _conditions(q: JobQuery, include_result: bool = True) -> list[Any]:
     d = DiscoveredJob
     # Archived generations, non-vacancies, and postings the employer no longer lists never show.
     out: list[Any] = [d.generation == ACTIVE_GENERATION, d.non_vacancy_reason.is_(None), d.closed_at.is_(None)]
-    if include_result and q.filter_result:
-        out.append(d.filter_result == q.filter_result)
+    if include_result and q.filter_results:
+        out.append(d.filter_result.in_(q.filter_results))
     if q.review_status:
         out.append(d.review_status == q.review_status)
     if q.provider:
@@ -698,6 +698,7 @@ def _enrich(session: Session, jobs: list[DiscoveredJob], read: type[DiscoveredJo
             "experience_requirements": experience_requirements(j.description),
             "posting_link": link,
             "experience_match": experience.get(j.id, ExperienceMatch(status="not_evaluated")),
+            "location_fit": location_fit(j),
         })
         if j.company_ref is not None:
             c = j.company_ref

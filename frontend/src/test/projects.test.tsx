@@ -28,7 +28,7 @@ afterEach(() => {
 describe("Projects in My Profile", () => {
   it("shows projects with their own technologies, and they don't change completeness", async () => {
     await openProfile();
-    const projects = region("Projects");
+    const projects = region("Personal projects");
     expect(within(projects).getByText(SEEDED, { selector: "strong" })).toBeInTheDocument();
     expect(within(projects).getByText(/Apr 2023 – Ongoing/)).toBeInTheDocument();
     expect(within(within(projects).getByRole("list", { name: "Technologies used" })).getByText("Leaflet")).toBeInTheDocument();
@@ -37,7 +37,7 @@ describe("Projects in My Profile", () => {
 
   it("adds a project with only a name, then edits it with dates and technologies", async () => {
     const adapter = await openProfile();
-    const projects = region("Projects");
+    const projects = region("Personal projects");
     await userEvent.click(within(projects).getByRole("button", { name: "Add project" }));
     const form = within(projects).getByRole("form", { name: "Add project" });
     await userEvent.click(within(form).getByRole("button", { name: "Add project" }));
@@ -67,7 +67,7 @@ describe("Projects in My Profile", () => {
 
   it("keeps a GitHub repository and a live demo as separately labelled links", async () => {
     const adapter = await openProfile();
-    const projects = region("Projects");
+    const projects = region("Personal projects");
     expect(within(projects).getByText(/GitHub repository:/)).toHaveTextContent("https://github.com/jordan-sample-demo/trails");
     await expect(adapter.createProfileRecord("projects", { name: "X", repository_url: "https://gitlab.com/a/b" }))
       .rejects.toThrow(/GitHub repository link/);
@@ -86,7 +86,7 @@ describe("Projects in My Profile", () => {
   it("refuses unsafe links and removes projects after confirming", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const adapter = await openProfile();
-    const projects = region("Projects");
+    const projects = region("Personal projects");
     await expect(adapter.createProfileRecord("projects", { name: "X", url: "javascript:alert(1)" })).rejects.toThrow(/valid URL/);
     await userEvent.click(within(projects).getByRole("button", { name: `Remove ${SEEDED}` }));
     await waitFor(() => expect(within(projects).getByText("No projects added yet.")).toBeInTheDocument());

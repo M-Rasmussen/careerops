@@ -17,7 +17,7 @@ from tests.test_ai_usage import CHEAP, factory  # noqa: F401 (fixture)
 from tests.test_applicant_info import PROFILE, fill_profile, new_draft, ok
 from tests.test_conversations import answer, send, url
 from tests.test_document_drafts import model, reply  # noqa: F401 (fixture)
-from tests.test_resume_assistant import V5, prep_url, questions, work
+from tests.test_resume_assistant import V5, prep_url, work
 
 FIRST = ("In April and May 2026, I developed a personal Java Test Automation Framework using Selenium WebDriver, TestNG, "
          "Maven, Cucumber for BDD, REST Assured for API testing, and Allure for test reporting. I implemented parallel "
@@ -68,7 +68,7 @@ def test_the_java_framework_conversation_builds_one_project(
                  "invalid credentials, error-message validation and secure-area verification", about="general"),
             fact("Implemented REST API tests against JSONPlaceholder, validating HTTP status codes and response data",
                  about="general")]),
-        questions(), reply(V5))
+        reply(V5))
 
     ok(send(client, app_id, FIRST))
     items = learned(client, app_id)

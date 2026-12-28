@@ -5,7 +5,13 @@ import { useAsync } from "../hooks/useAsync";
 import { ErrorBox, Loading } from "../components/ui";
 import { CONTACT_FIELDS, FieldsForm, QUESTION_FIELDS, SECTION_LABELS, type Payload } from "../components/ProfileFields";
 import { CompletenessList, RecordSection, SPECS, useUnsavedWarning } from "../components/ProfileSections";
-import type { ApplicantProfile, ProfileCollection, ProfileRecord, ResumeImportResult } from "../types";
+import { OtherKnowledge, PendingDecisions, RecordStatements, type StatementsState } from "../components/ProfileKnowledge";
+import type { ApplicantProfile, ProfileCollection, ProfileRecord, ProfileStatement, ResumeImportResult } from "../types";
+
+const SECTIONS: [string, string][] = [
+  ["experience-h", "Experience"], ["projects-h", "Projects"], ["skills-h", "Skills"], ["education-h", "Education"],
+  ["contact-h", "Contact and links"], ["questions-h", "Application questions"], ["resume-prefs-h", "Résumé preferences"],
+];
 
 export function ProfilePage() {
   const data = useData();
@@ -16,7 +22,17 @@ export function ProfilePage() {
   useUnsavedWarning(Object.values(dirty).some(Boolean), "My Profile");
   useEffect(() => { if (initial.data) setProfile(initial.data); }, [initial.data]);
   // Refreshing replaces only the data; open forms keep their unsaved edits.
-  const refresh = useCallback(async () => setProfile(await data.getApplicantProfile()), [data]);
+  const [statements, setStatements] = useState<ProfileStatement[]>([]);
+  const loadStatements = useCallback(() => data.listStatements(true).then(setStatements).catch(() => undefined), [data]);
+  useEffect(() => { void loadStatements(); }, [loadStatements]);
+  const knowledge: StatementsState = {
+    list: statements,
+    set: (list) => { setStatements(list); void data.getApplicantProfile().then(setProfile); }, // descriptions follow statements
+  };
+  const refresh = useCallback(async () => {
+    setProfile(await data.getApplicantProfile());
+    void loadStatements(); // editing a description changes its statements
+  }, [data, loadStatements]);
 
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<string | null>(null);
@@ -40,7 +56,7 @@ export function ProfilePage() {
     <div className="page-head">
       <div>
         <h1>My profile</h1>
-        <p className="page-sub">Details you enter once and reuse when preparing applications. Nothing is filled in unless you enter it or confirm an import, and nothing is sent anywhere.</p>
+        <p className="page-sub">Your professional knowledge, reused for every application. Nothing is added unless you enter it, confirm an import or save what the career assistant learned.</p>
       </div>
       {profile && !importing && (
         <button type="button" className="btn btn-primary" onClick={() => { setImported(null); setImporting(true); }}>Import resume</button>
@@ -68,35 +84,51 @@ export function ProfilePage() {
   return (
     <>
       {head}
-      {data.mode === "live" && <p className="muted small">CareerOps has no sign-in: anyone who can open this app on your computer can see this page.</p>}
       {imported && <p className="notice" role="status">{imported}</p>}
       {importing && <ResumeImport onImported={onImported} onClose={() => setImporting(false)} onDirty={onDirty} otherDirty={otherDirty} />}
 
-      <section className="card" aria-labelledby="completeness-h">
-        <h2 id="completeness-h">Profile completeness</h2>
-        <p>Your profile has {c.completed} of {c.total} sections completed.</p>
-        <CompletenessList completeness={c} />
-        <p className="muted small">Informational only. Incomplete sections never block saving.</p>
-      </section>
+      {data.mode === "live" && (
+        <p className="muted small">
+          Stored on this computer. When you ask for AI help (résumé writing or the career assistant), the relevant parts of
+          this profile are sent to the AI provider configured for that task, which may be a cloud service; contact details
+          and application answers are not. CareerOps has no sign-in: anyone who can open this app on your computer can see
+          this page.
+        </p>
+      )}
+      <nav className="jump-links small" aria-label="Profile sections">
+        {SECTIONS.map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}
+      </nav>
+
+      <PendingDecisions onResolved={() => void refresh()} />
+
+      <RecordSection {...SPECS.experience} items={profile.experience} {...ops("experience")}
+        details={(r) => <RecordStatements recordId={r.id} state={knowledge} />} />
+      <RecordSection {...SPECS.projects} items={profile.projects} {...ops("projects")}
+        details={(r) => <RecordStatements recordId={r.id} state={knowledge} />} />
+      <RecordSection {...SPECS.skills} items={profile.skills} {...ops("skills")} chips />
+      <RecordSection {...SPECS.education} items={profile.education} {...ops("education")} />
+      <OtherKnowledge state={knowledge} />
 
       <section className="card" aria-labelledby="contact-h">
         <h2 id="contact-h">{SECTION_LABELS.contact}</h2>
         <FieldsForm key={formsVersion} id="contact" label="Contact information" fields={CONTACT_FIELDS} initial={profile as unknown as Payload} onSave={saveFields} onDirty={onDirty} />
       </section>
-
       <RecordSection {...SPECS.links} items={profile.links} {...ops("links")} />
-      <RecordSection {...SPECS.education} items={profile.education} {...ops("education")} />
-      <RecordSection {...SPECS.experience} items={profile.experience} {...ops("experience")} />
-      <RecordSection {...SPECS.projects} items={profile.projects} {...ops("projects")} />
-      <RecordSection {...SPECS.skills} items={profile.skills} {...ops("skills")} />
-
-      <ResumePreferences onDirty={onDirty} />
 
       <section className="card" aria-labelledby="questions-h">
         <h2 id="questions-h">{SECTION_LABELS.questions}</h2>
         <p className="muted small">Answers employers often ask for. Nothing is assumed: leave a question as “Not answered” until you decide.</p>
         <FieldsForm key={formsVersion} id="questions" label="Common application questions" fields={QUESTION_FIELDS} initial={profile as unknown as Payload} onSave={saveFields} onDirty={onDirty} />
       </section>
+
+      <ResumePreferences onDirty={onDirty} />
+
+      <details className="card" aria-labelledby="completeness-h">
+        <summary><h2 id="completeness-h">Profile completeness: {c.completed} of {c.total}</h2></summary>
+        <p>Your profile has {c.completed} of {c.total} sections completed.</p>
+        <CompletenessList completeness={c} />
+        <p className="muted small">Informational only. Incomplete sections never block saving.</p>
+      </details>
     </>
   );
 }

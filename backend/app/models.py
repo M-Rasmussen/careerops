@@ -9,9 +9,9 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, Numeric, String,
-    Text, UniqueConstraint, event, func, text,
+    SmallInteger, Text, UniqueConstraint, event, func, text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, Session, mapped_column, object_session, relationship
 
 from app.db import Base
@@ -245,12 +245,14 @@ EMPLOYMENT_TYPE_CHECK = (
     "employment_type IS NULL OR employment_type IN "
     "('Full-time', 'Part-time', 'Contract', 'Contract-to-hire', 'Temporary', 'Internship')"
 )
-BOARD_PROVIDER_CHECK = "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'workday')"  # workday: ownership only, no import yet
+BOARD_PROVIDER_CHECK = "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'smartrecruiters', 'workable', 'workday')"  # workday: ownership only, no import yet
 WORKDAY_SITE_CHECK = (
     "provider <> 'workday' OR (ats_host ~ '^[a-z0-9-]+\\.wd[0-9]+\\.myworkdayjobs\\.com$' AND career_site ~ '^[A-Za-z0-9_-]{1,100}$')"
 )
 DISCOVERY_STATUSES = "('not_checked', 'discovering', 'verified', 'needs_review', 'unsupported_ats', 'not_found', 'failed')"
-JOB_PROVIDER_CHECK = "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'himalayas', 'jsearch')"
+JOB_PROVIDER_CHECK = (
+    "provider IN ('greenhouse', 'lever', 'lever_eu', 'ashby', 'smartrecruiters', 'workable', 'himalayas', 'jsearch')"
+)
 
 
 class Company(Base):
@@ -1099,7 +1101,34 @@ class ApplicationDocumentSelection(Base):
     )
 
 
-DRAFT_KINDS = ("resume",)  # cover letters later
+class ApplicationSubmittedDocument(Base):
+    """The exact version the applicant confirms was sent with a submitted application, per kind (Phase 5). Both ids NULL
+    = confirmed that none of this kind was sent; no row = not confirmed. Written only by the applicant's confirmation
+    (at Mark as applied or later); never moved by newer versions, masters or résumé revisions. Same integrity rules as
+    selections (owner trigger in migration 0043)."""
+
+    __tablename__ = "application_submitted_documents"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    document_id: Mapped[uuid.UUID | None] = mapped_column()
+    version_id: Mapped[uuid.UUID | None] = mapped_column()
+    recorded: Mapped[str] = mapped_column(String(20))  # 'at_submission' | 'later'
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        ForeignKeyConstraint(["version_id", "document_id"], ["document_versions.id", "document_versions.document_id"],
+                             name="fk_submitted_version", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["document_id", "kind"], ["documents.id", "documents.kind"],
+                             name="fk_submitted_document_kind", ondelete="RESTRICT"),
+        CheckConstraint("kind IN ('resume', 'cover_letter')", name="ck_submitted_documents_kind"),
+        CheckConstraint("recorded IN ('at_submission', 'later')", name="ck_submitted_documents_recorded"),
+        CheckConstraint("(document_id IS NULL) = (version_id IS NULL)", name="ck_submitted_documents_both"),
+        Index("ix_application_submitted_documents_version", "version_id"),
+    )
+
+
+DRAFT_KINDS = ("resume", "cover_letter")
 DRAFT_STATUSES = ("generating", "ready", "failed", "discarded")
 
 
@@ -1108,7 +1137,9 @@ class DocumentDraft(Base):
     written once and never changed; `content` is the user's editable copy; `report` the checks of `content`.
     `evidence` is exactly what the draft was generated and is checked against (no contact details). Model, tokens and
     cost live on the agent_runs row (`run_id`). Identity, evidence and `generated` are immutable (trigger); nothing
-    returns to generating, failed can only become discarded, discarded is final. One generating draft per application."""
+    returns to generating, failed can only become discarded, discarded is final. One generating draft per application
+    and kind. Every résumé query filters kind = 'resume' (a cover letter is never a résumé revision or the current
+    résumé); cover letters are `services/cover_letters`."""
 
     __tablename__ = "document_drafts"
 
@@ -1139,7 +1170,7 @@ class DocumentDraft(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
-        CheckConstraint("kind IN ('resume')", name="ck_document_drafts_kind"),  # DRAFT_KINDS
+        CheckConstraint("kind IN ('resume', 'cover_letter')", name="ck_document_drafts_kind"),  # DRAFT_KINDS
         CheckConstraint(f"status IN {DRAFT_STATUSES}", name="ck_document_drafts_status"),
         CheckConstraint("version >= 1", name="ck_document_drafts_version"),
         CheckConstraint("status <> 'generating' OR generated IS NULL", name="ck_document_drafts_generating"),
@@ -1148,7 +1179,7 @@ class DocumentDraft(Base):
         CheckConstraint("status <> 'failed' OR error_type IS NOT NULL", name="ck_document_drafts_failed"),
         UniqueConstraint("idempotency_key", name="uq_document_drafts_idempotency_key"),
         Index("ix_document_drafts_application", "application_id"),
-        Index("uq_document_drafts_one_generating", "application_id", unique=True,
+        Index("uq_document_drafts_one_generating", "application_id", "kind", unique=True,
               postgresql_where=text("status = 'generating'")),
     )
 
@@ -1157,7 +1188,8 @@ class DocumentDraftApproval(Base):
     """An explicit approval of one exact draft revision (Stage 2D.4B): a frozen, self-contained copy of what was
     approved, so a later rendering never depends on the editable draft, My Profile, the application's (still editable)
     applicant information or a model call. `content` is the approved draft content, `evidence` the facts it was checked
-    against, `resume` the content placed under those records' employers/titles/dates/schools, `contact` the résumé
+    against, `resume` the content placed under those records' employers/titles/dates/schools (for a cover letter draft:
+    the letter as rendered, `cover_letter.assemble`: date, company, position, paragraphs), `contact` the résumé
     header fields from the application's applicant information at approval, `report` the checks re-run at approval.
     Insert-only: any UPDATE is refused (trigger). One approval per draft revision (unique), so a repeated request returns
     the same approval. Rows go only with their application/draft (CASCADE), i.e. when a Preparing draft is deleted."""
@@ -1274,13 +1306,31 @@ class ConversationMessage(Base):
     )
 
 
+class CoverLetter(Base):
+    """An application's cover letter work (no row = none yet). `draft_id` = the current cover letter (a ready
+    document_drafts row of kind cover_letter; Restore points it at an earlier revision). `requests` = cover letter
+    changes from the conversation, oldest first, waiting for the applicant's Update cover letter: removed only when a
+    letter including them is written. Writing happens only on the applicant's explicit action (never with a résumé)."""
+
+    __tablename__ = "cover_letters"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True)
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
+    requests: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 PREPARATION_STATUSES = ("queued", "preparing", "needs_attention", "ready_to_generate", "ready", "failed")
 PREPARATION_TASKS = ("prepare", "generate", "revise")
 
 
+MAX_OPERATION_CALLS = 4  # Phase 5: provider requests of one preparation operation, at most (also a DB CHECK)
+
+
 class ResumePreparation(Base):
     """The AI's résumé work for one application (no row = not started). `task` is what the worker does when the row is
-    queued: prepare (ask questions once if they'd materially help, else generate), generate, or revise the current
+    queued: prepare or generate (written at once; Phase 3 removed the questions step), or revise the current
     draft with `instruction`. `draft_id` = the current résumé (restoring an earlier revision points here). Separate from
     the application's own status; never submits anything."""
 
@@ -1296,6 +1346,10 @@ class ResumePreparation(Base):
     draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("document_drafts.id", ondelete="SET NULL"))
     questions_asked: Mapped[bool] = mapped_column(Boolean, default=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # Phase 5: outbound model requests consumed by the current operation (reserved before each one; never reset by a
+    # retry, lease expiry or restart, only by a new operation the applicant starts) and its persisted progress.
+    provider_calls: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    operation: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     error: Mapped[str | None] = mapped_column(String(500))  # safe, user-facing
     runner: Mapped[str | None] = mapped_column(String(36))
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1306,6 +1360,7 @@ class ResumePreparation(Base):
         CheckConstraint(f"status IN {PREPARATION_STATUSES}", name="ck_resume_preparations_status"),
         CheckConstraint(f"task IN {PREPARATION_TASKS}", name="ck_resume_preparations_task"),
         CheckConstraint("task <> 'revise' OR instruction IS NOT NULL", name="ck_resume_preparations_instruction"),
+        CheckConstraint(f"provider_calls BETWEEN 0 AND {MAX_OPERATION_CALLS}", name="ck_resume_preparations_provider_calls"),
         Index("ix_resume_preparations_queue", "status", "updated_at"),
     )
 
@@ -1338,3 +1393,176 @@ class ProfileProposal(Base):
         CheckConstraint(f"status IN {PROPOSAL_STATUSES}", name="ck_profile_proposals_status"),
         Index("ix_profile_proposals_conversation", "conversation_id"),
     )
+
+
+GMAIL_RELEVANCE = ("recruiting_system", "job_board", "employer", "content", "known_correspondent", "thread")
+GMAIL_SKIPPED = ("unrelated", "digest", "trash", "draft", "chat", "too_old", "self")
+# Phase 3 (services/gmail_tracking): message categories (reply / follow_up for the applicant's own messages, follow_up
+# or uncertain for an incoming message nothing recognisable was found in) and conversation states
+GMAIL_CATEGORIES = ("offer", "interview", "assessment", "request", "rejection", "confirmation", "outreach", "follow_up",
+                    "reply", "uncertain")
+GMAIL_MANUAL_CATEGORIES = tuple(c for c in GMAIL_CATEGORIES if c != "reply")  # "reply" = the applicant's own
+GMAIL_DECISIONS = ("needs_action", "reply_sent", "waiting_for_employer", "informational", "handled", "dismissed")
+GMAIL_STATES = ("needs_action", "reply_sent", "waiting_for_employer", "upcoming", "informational", "uncertain", "handled",
+                "dismissed")
+
+
+class GmailSyncState(Base):
+    """The Gmail sync (one row, id = 1, created on demand: a database restored without Gmail data starts over). Written
+    only with this row locked; a worker writes only while `generation` and its lease are unchanged (services/gmail_sync).
+    `last_success_at` = when the last complete sync started (everything before it is covered); `scan` = a time scan in
+    progress ({after, page_token, history_id, started_at, reason}); `warning` = a downtime gap the 30-day limit left."""
+
+    __tablename__ = "gmail_sync_state"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    generation: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    account_hash: Mapped[str | None] = mapped_column(Text)
+    history_id: Mapped[str | None] = mapped_column(Text)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_owner: Mapped[str | None] = mapped_column(Text)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    progress: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    failures: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    warning: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_gmail_sync_state_single_row"),
+        CheckConstraint("(lease_owner IS NULL) = (lease_until IS NULL)", name="ck_gmail_sync_state_lease"),
+    )
+
+
+class GmailThread(Base):
+    """A Gmail conversation with at least one stored message."""
+
+    __tablename__ = "gmail_threads"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    gmail_thread_id: Mapped[str] = mapped_column(Text, unique=True)
+    first_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    message_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # computed from the messages (gmail_tracking.track); decision/decided_at only by the applicant
+    category: Mapped[str | None] = mapped_column(Text)
+    action_state: Mapped[str | None] = mapped_column(Text)
+    deadline_on: Mapped[date | None] = mapped_column(Date)
+    deadline_relative: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    interview_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    interview_on: Mapped[date | None] = mapped_column(Date)
+    action_message_id: Mapped[uuid.UUID | None] = mapped_column()  # the open request (its deadline wording)
+    event_message_id: Mapped[uuid.UUID | None] = mapped_column()  # the confirmed interview (its wording)
+    decision: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        Index("ix_gmail_threads_last_message_at", "last_message_at"),
+        Index("ix_gmail_threads_action_state", "action_state"),
+        CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_threads_category"),
+        CheckConstraint(f"action_state IS NULL OR action_state IN {GMAIL_STATES}", name="ck_gmail_threads_action_state"),
+        CheckConstraint(f"decision IS NULL OR decision IN {GMAIL_DECISIONS}", name="ck_gmail_threads_decision"),
+        CheckConstraint("(decision IS NULL) = (decided_at IS NULL)", name="ck_gmail_threads_decided"),
+    )
+
+
+class GmailMessage(Base):
+    """One stored employment-related message (stored once: Gmail id unique). `content` = sealed JSON, minimized once
+    classified (from, to, cc, subject, a 500-character excerpt of the new text, the verbatim deadline and interview
+    wording; rows not yet classified, rule_version NULL, still hold the Phase 2 body); `party_hashes` = keyed hashes of
+    the other side's addresses (sender of an incoming message, recipients of a sent one), for equality lookups only.
+    The classification columns are readable (gmail_tracking.classify)."""
+
+    __tablename__ = "gmail_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    gmail_id: Mapped[str] = mapped_column(Text, unique=True)
+    thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("gmail_threads.id", ondelete="CASCADE"))
+    internal_date: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    direction: Mapped[str] = mapped_column(Text)
+    in_spam: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    relevance: Mapped[str] = mapped_column(Text)
+    party_hashes: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    body_truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    category: Mapped[str | None] = mapped_column(Text)
+    action: Mapped[str | None] = mapped_column(Text)  # what it asks of the applicant: 'reply' | 'task'
+    signals: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    deadline_on: Mapped[date | None] = mapped_column(Date)
+    deadline_relative: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    interview_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    interview_on: Mapped[date | None] = mapped_column(Date)
+    rule_version: Mapped[int | None] = mapped_column(Integer)
+    # the applicant's correction of a received message (kept across reclassification; NULL = the automatic one)
+    manual_category: Mapped[str | None] = mapped_column(Text)
+    manual_action: Mapped[str | None] = mapped_column(Text)
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("direction IN ('incoming', 'outgoing')", name="ck_gmail_messages_direction"),
+        CheckConstraint(f"relevance IN {GMAIL_RELEVANCE}", name="ck_gmail_messages_relevance"),
+        CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_messages_category"),
+        CheckConstraint("action IS NULL OR action IN ('reply', 'task')", name="ck_gmail_messages_action"),
+        CheckConstraint(f"manual_category IS NULL OR manual_category IN {GMAIL_MANUAL_CATEGORIES}",
+                        name="ck_gmail_messages_manual_category"),
+        CheckConstraint("manual_action IS NULL OR (manual_action IN ('reply', 'task') AND manual_category IS NOT NULL)",
+                        name="ck_gmail_messages_manual_action"),
+        Index("ix_gmail_messages_thread", "thread_id"),
+        Index("ix_gmail_messages_internal_date", "internal_date"),
+        Index("ix_gmail_messages_party_hashes", "party_hashes", postgresql_using="gin"),
+    )
+
+
+class GmailThreadLink(Base):
+    """A conversation's link to a saved job (its application, if any, follows from the job) or a discovered posting
+    (job_id is filled in once that posting is saved). linked: at most one per conversation; suggested: automatic only;
+    rejected: the applicant's "not this one" (never suggested or linked again automatically). `evidence` holds rule
+    codes only (url, requisition, employer, title, correspondent), never email content (gmail_matching)."""
+
+    __tablename__ = "gmail_thread_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("gmail_threads.id", ondelete="CASCADE"))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    discovered_job_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("discovered_jobs.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        CheckConstraint("job_id IS NOT NULL OR discovered_job_id IS NOT NULL", name="ck_gmail_thread_links_target"),
+        CheckConstraint("status IN ('linked', 'suggested', 'rejected')", name="ck_gmail_thread_links_status"),
+        CheckConstraint("source IN ('auto', 'manual')", name="ck_gmail_thread_links_source"),
+        CheckConstraint("status <> 'suggested' OR source = 'auto'", name="ck_gmail_thread_links_suggested_auto"),
+        CheckConstraint("status <> 'rejected' OR source = 'manual'", name="ck_gmail_thread_links_rejected_manual"),
+        Index("uq_gmail_thread_links_linked", "thread_id", unique=True, postgresql_where=text("status = 'linked'")),
+        Index("uq_gmail_thread_links_job", "thread_id", "job_id", unique=True,
+              postgresql_where=text("job_id IS NOT NULL")),
+        Index("uq_gmail_thread_links_discovered", "thread_id", "discovered_job_id", unique=True,
+              postgresql_where=text("job_id IS NULL")),
+        Index("ix_gmail_thread_links_job_id", "job_id"),
+    )
+
+
+class GmailSkipped(Base):
+    """A Gmail id examined and not kept (no content), so a replayed sync doesn't fetch it again. Purged after 35 days."""
+
+    __tablename__ = "gmail_skipped"
+
+    gmail_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    skipped_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (CheckConstraint(f"reason IN {GMAIL_SKIPPED}", name="ck_gmail_skipped_reason"),
+                      Index("ix_gmail_skipped_skipped_at", "skipped_at"))

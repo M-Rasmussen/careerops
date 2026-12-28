@@ -247,8 +247,8 @@ export const SKILL_FIELDS: Field[] = [
 ];
 
 export const SECTION_LABELS: Record<ProfileSection, string> = {
-  contact: "Personal and contact information", links: "Professional links", education: "Education",
-  experience: "Employment history", skills: "Technical skills", questions: "Common application questions",
+  contact: "Contact information", links: "Professional links", education: "Education and qualifications",
+  experience: "Professional experience", skills: "Technical skills", questions: "Common application questions",
 };
 
 const ym = (y: number | null, m: number | null) => (y == null ? null : m ? `${MONTH_NAMES[m - 1]} ${y}` : String(y));

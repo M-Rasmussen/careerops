@@ -75,8 +75,8 @@ export const liveAdapter: DataAdapter = {
   listApplications: (filters, limit, offset) => json(`/api/applications${query(filters, { limit, offset })}`),
   createApplication: (payload) => json("/api/applications", send("POST", payload)),
   updateApplication: (id, payload) => json(`/api/applications/${encodeURIComponent(id)}`, send("PATCH", payload)),
-  deleteApplication: async (id) => {
-    await request(`/api/applications/${encodeURIComponent(id)}`, { method: "DELETE" });
+  deleteApplication: async (id, documents) => {
+    await request(`/api/applications/${encodeURIComponent(id)}${documents ? `?documents=${documents}` : ""}`, { method: "DELETE" });
   },
   getAIStatus: () => json("/api/ai/status"),
   getProfile: () => json("/api/profile"),
@@ -118,6 +118,11 @@ export const liveAdapter: DataAdapter = {
   compareApplicantInfo: (id) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/compare`),
   refreshApplicantInfo: (id, req) => json(`/api/applications/${encodeURIComponent(id)}/applicant-info/refresh`, send("POST", req)),
   getApplicantProfile: () => json("/api/applicant-profile"),
+  listStatements: (history) => json(`/api/applicant-profile/statements${history ? "?history=true" : ""}`),
+  correctStatement: (id, text) => json(`/api/applicant-profile/statements/${encodeURIComponent(id)}/correct`, send("POST", { text })),
+  retractStatement: (id) => json(`/api/applicant-profile/statements/${encodeURIComponent(id)}/retract`, { method: "POST" }),
+  restoreStatement: (id) => json(`/api/applicant-profile/statements/${encodeURIComponent(id)}/restore`, { method: "POST" }),
+  getPendingKnowledge: () => json("/api/learned/pending"),
   getResumePreferences: () => json("/api/applicant-profile/resume-preferences"),
   saveResumePreferences: (text) => json("/api/applicant-profile/resume-preferences", send("PUT", { text })),
   updateApplicantProfile: (patch) => json("/api/applicant-profile", send("PATCH", patch)),
@@ -149,6 +154,9 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/documents/versions/${encodeURIComponent(versionId)}`, { method: "DELETE" });
   },
   getApplicationDocuments: (id) => json(`/api/applications/${encodeURIComponent(id)}/documents`),
+  getSubmittedDocuments: (id) => json(`/api/applications/${encodeURIComponent(id)}/documents/submitted`),
+  confirmSubmittedDocument: (id, kind, versionId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/documents/submitted/${kind}`, send("PUT", { version_id: versionId })),
   selectApplicationDocument: (id, kind, versionId) =>
     json(`/api/applications/${encodeURIComponent(id)}/documents/selection/${kind}`, send("PUT", { version_id: versionId })),
   copyApplicationDocument: (id, sourceVersionId) =>
@@ -157,6 +165,38 @@ export const liveAdapter: DataAdapter = {
     await request(`/api/applications/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
   },
   getGenerationStatus: () => json("/api/ai/generation"),
+  getChatGPTStatus: () => json("/api/ai/chatgpt"),
+  connectChatGPT: () => json("/api/ai/chatgpt/connect", { method: "POST" }),
+  disconnectChatGPT: (forget = false) => json("/api/ai/chatgpt/disconnect", send("POST", { forget })),
+  resumeChatGPT: async () => { await request("/api/ai/chatgpt/resume", { method: "POST" }); },
+  getGmailStatus: () => json("/api/gmail"),
+  connectGmail: () => json("/api/gmail/connect", { method: "POST" }),
+  checkGmail: () => json("/api/gmail/check", { method: "POST" }),
+  disconnectGmail: (deleteData = false) => json("/api/gmail/disconnect", send("POST", { delete_data: deleteData })),
+  startGmailSync: () => json("/api/gmail/sync/start", { method: "POST" }),
+  syncGmail: () => json("/api/gmail/sync", { method: "POST" }),
+  pauseGmailSync: () => json("/api/gmail/sync/pause", { method: "POST" }),
+  dismissGmailWarning: () => json("/api/gmail/sync/warning/dismiss", { method: "POST" }),
+  listGmailConversations: (states = [], filter = {}) => {
+    const params = new URLSearchParams({ state: states.join(",") });
+    if (filter.jobId) params.set("job_id", filter.jobId);
+    if (filter.q) params.set("q", filter.q);
+    if (filter.limit) params.set("limit", String(filter.limit));
+    return json(`/api/gmail/conversations?${params}`);
+  },
+  decideGmailConversation: (id, action) =>
+    json(`/api/gmail/conversations/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+  getGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}`),
+  searchGmailLinkTargets: (q) => json(`/api/gmail/link-targets?q=${encodeURIComponent(q)}`),
+  linkGmailConversation: (id, target) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/link`, send("PUT", target)),
+  unlinkGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/link`, { method: "DELETE" }),
+  rejectGmailSuggestion: (id, target) =>
+    json(`/api/gmail/conversations/${encodeURIComponent(id)}/reject`, send("POST", target)),
+  saveGmailLead: (id, lead) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/lead`, send("POST", lead)),
+  setGmailConversationState: (id, state) =>
+    json(`/api/gmail/conversations/${encodeURIComponent(id)}/state`, send("POST", { state })),
+  correctGmailMessage: (id, category, action = null) =>
+    json(`/api/gmail/messages/${encodeURIComponent(id)}/classification`, send("POST", { category, action })),
   getConversation: (id) => json(`/api/applications/${encodeURIComponent(id)}/conversation`),
   sendConversationMessage: (id, model, content) =>
     json(`/api/applications/${encodeURIComponent(id)}/conversation/messages`,
@@ -178,6 +218,27 @@ export const liveAdapter: DataAdapter = {
     json(`/api/applications/${encodeURIComponent(id)}/resume-preparation/requests/${encodeURIComponent(requestId)}`,
       { method: "DELETE" }),
   listDocumentDrafts: (id) => json(`/api/applications/${encodeURIComponent(id)}/document-drafts`),
+  getCoverLetter: (id) => json(`/api/applications/${encodeURIComponent(id)}/cover-letter`),
+  writeCoverLetter: (id, task, idempotencyKey) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter`, send("POST", { task, idempotency_key: idempotencyKey })),
+  editCoverLetter: (id, draftId, version, text) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter/drafts/${encodeURIComponent(draftId)}`,
+      send("PATCH", { version, text })),
+  restoreCoverLetter: (id, draftId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter/restore`, send("POST", { draft_id: draftId })),
+  removeCoverLetterRequest: (id, requestId) =>
+    json(`/api/applications/${encodeURIComponent(id)}/cover-letter/requests/${encodeURIComponent(requestId)}`,
+      { method: "DELETE" }),
+  previewCoverLetter: async (id, draftId, date) => {
+    const res = await request(`/api/applications/${encodeURIComponent(id)}/cover-letter/drafts/${encodeURIComponent(draftId)}/preview?date=${encodeURIComponent(date)}`);
+    return { blob: await res.blob(), pages: Number(res.headers.get("X-Pages") ?? 0) };
+  },
+  downloadCoverLetter: async (id, draftId, version, date) => {
+    const made = await json<RenderedDocument>(
+      `/api/applications/${encodeURIComponent(id)}/cover-letter/drafts/${encodeURIComponent(draftId)}/download`,
+      send("POST", { version, date }));
+    return download(`/api/documents/versions/${encodeURIComponent(made.version_id)}/content`, "cover-letter.pdf");
+  },
   getDocumentDraft: (id, draftId) =>
     json(`/api/applications/${encodeURIComponent(id)}/document-drafts/${encodeURIComponent(draftId)}`),
   createDocumentDraft: (id, model, idempotencyKey) =>

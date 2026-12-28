@@ -1,6 +1,6 @@
 """Curated employer seed (private app only; never bundled into the public demo).
 
-All 90 employers are treated equally: there is no ranking. No ATS identifiers are included: boards are added
+All employers are treated equally: there is no ranking. No ATS identifiers are included: boards are added
 only after verification through the official APIs.
 """
 
@@ -95,4 +95,68 @@ SEED: tuple[tuple[str, str], ...] = (
     ('Amazon', 'amazon.jobs'),
     ('Adobe', 'adobe.com'),
     ('Disney', 'thewaltdisneycompany.com'),
+    # --- Discovery expansion (2026-12): candidates across sectors with NYC / NJ / US-remote engineering. Boards are
+    # found and ownership verified only through each official site (or by the user); nothing here names an ATS.
+    # Fintech and financial services
+    ('Betterment', 'betterment.com'), ('Addepar', 'addepar.com'), ('Carta', 'carta.com'), ('Mercury', 'mercury.com'),
+    ('Modern Treasury', 'moderntreasury.com'), ('Clear Street', 'clearstreet.io'),
+    ('Hudson River Trading', 'hudsonrivertrading.com'), ('Paxos', 'paxos.com'), ('Chainalysis', 'chainalysis.com'),
+    ('Valon', 'valon.com'), ('Justworks', 'justworks.com'), ('Public.com', 'public.com'), ('Kalshi', 'kalshi.com'),
+    ('MoneyLion', 'moneylion.com'), ('Ocrolus', 'ocrolus.com'), ('Alloy', 'alloy.com'), ('Unit', 'unit.co'),
+    ('iCapital', 'icapital.com'), ('Socure', 'socure.com'), ('Marqeta', 'marqeta.com'), ('SoFi', 'sofi.com'),
+    ('Bilt Rewards', 'biltrewards.com'), ('Lemonade', 'lemonade.com'), ('Stash', 'stash.com'), ('Current', 'current.com'),
+    ('Payoneer', 'payoneer.com'), ('Wealthfront', 'wealthfront.com'), ('Yieldstreet', 'yieldstreet.com'),
+    ('Pagaya', 'pagaya.com'), ('Ladder', 'ladderlife.com'), ('Figure', 'figure.com'), ('Ripple', 'ripple.com'),
+    ('Gemini', 'gemini.com'), ('Circle', 'circle.com'), ('Galaxy Digital', 'galaxy.com'), ('Rho', 'rho.co'),
+    ('Navan', 'navan.com'), ('Dave', 'dave.com'), ('Upgrade', 'upgrade.com'), ('Trumid', 'trumid.com'),
+    ('Imprint', 'imprint.co'), ('Point72', 'point72.com'), ('Two Sigma', 'twosigma.com'),
+    # Enterprise software
+    ('Asana', 'asana.com'), ('Airtable', 'airtable.com'), ('Dropbox', 'dropbox.com'), ('Twilio', 'twilio.com'),
+    ('Amplitude', 'amplitude.com'), ('Mixpanel', 'mixpanel.com'), ('Contentful', 'contentful.com'), ('Yext', 'yext.com'),
+    ('Dataiku', 'dataiku.com'), ('Movable Ink', 'movableink.com'), ('Attentive', 'attentive.com'),
+    ('Iterable', 'iterable.com'), ('Postman', 'postman.com'), ('Samsara', 'samsara.com'), ('Rippling', 'rippling.com'),
+    ('Hebbia', 'hebbia.ai'), ('Ironclad', 'ironcladapp.com'), ('Clay', 'clay.com'), ('Retool', 'retool.com'),
+    ('Linear', 'linear.app'), ('Zapier', 'zapier.com'), ('Webflow', 'webflow.com'), ('Calendly', 'calendly.com'),
+    ('Grammarly', 'grammarly.com'), ('Lattice', 'lattice.com'), ('Greenhouse', 'greenhouse.com'),
+    ('DoubleVerify', 'doubleverify.com'), ('Integral Ad Science', 'integralads.com'), ('Vimeo', 'vimeo.com'),
+    ('Pendo', 'pendo.io'), ('Sigma Computing', 'sigmacomputing.com'), ('Fivetran', 'fivetran.com'),
+    ('dbt Labs', 'getdbt.com'), ('Hex', 'hex.tech'), ('Algolia', 'algolia.com'), ('Intercom', 'intercom.com'),
+    ('Miro', 'miro.com'), ('Gong', 'gong.io'), ('Procore', 'procore.com'), ('Bitly', 'bitly.com'),
+    ('NerdWallet', 'nerdwallet.com'), ('Thumbtack', 'thumbtack.com'), ('Freshworks', 'freshworks.com'),
+    # AI and developer tooling
+    ('Anthropic', 'anthropic.com'), ('OpenAI', 'openai.com'), ('Hugging Face', 'huggingface.co'),
+    ('Runway', 'runwayml.com'), ('Scale AI', 'scale.com'), ('Cohere', 'cohere.com'), ('Perplexity', 'perplexity.ai'),
+    ('Mistral AI', 'mistral.ai'), ('Modal', 'modal.com'), ('Replit', 'replit.com'), ('Sourcegraph', 'sourcegraph.com'),
+    ('Supabase', 'supabase.com'), ('Temporal Technologies', 'temporal.io'), ('PlanetScale', 'planetscale.com'),
+    ('Netlify', 'netlify.com'), ('Sentry', 'sentry.io'), ('PagerDuty', 'pagerduty.com'),
+    ('LaunchDarkly', 'launchdarkly.com'), ('CircleCI', 'circleci.com'), ('Harness', 'harness.io'), ('Snyk', 'snyk.io'),
+    ('Docker', 'docker.com'), ('Pinecone', 'pinecone.io'), ('Glean', 'glean.com'), ('Writer', 'writer.com'),
+    ('Harvey', 'harvey.ai'), ('Cursor', 'cursor.com'), ('Together AI', 'together.ai'), ('Astronomer', 'astronomer.io'),
+    ('Chronosphere', 'chronosphere.io'), ('Honeycomb', 'honeycomb.io'), ('Redis', 'redis.io'), ('LangChain', 'langchain.com'),
+    ('ElevenLabs', 'elevenlabs.io'), ('Clerk', 'clerk.com'), ('Warp', 'warp.dev'), ('Graphite', 'graphite.dev'),
+    ('Airbyte', 'airbyte.com'), ('ClickHouse', 'clickhouse.com'),
+    # Cybersecurity and infrastructure
+    ('Arctic Wolf', 'arcticwolf.com'), ('Huntress', 'huntress.com'), ('1Password', '1password.com'),
+    ('Bitwarden', 'bitwarden.com'), ('Tailscale', 'tailscale.com'), ('Axonius', 'axonius.com'), ('Vanta', 'vanta.com'),
+    ('Drata', 'drata.com'), ('Chainguard', 'chainguard.dev'), ('BlueVoyant', 'bluevoyant.com'), ('Dragos', 'dragos.com'),
+    ('Coalition', 'coalitioninc.com'), ('Fastly', 'fastly.com'), ('Teleport', 'goteleport.com'), ('Expel', 'expel.com'),
+    ('SentinelOne', 'sentinelone.com'), ('Wiz', 'wiz.io'), ('Cyera', 'cyera.io'), ('Island', 'island.io'),
+    ('Semgrep', 'semgrep.dev'), ('Persona', 'withpersona.com'), ('Fly.io', 'fly.io'), ('Render', 'render.com'),
+    ('Abnormal Security', 'abnormalsecurity.com'),
+    # Healthcare technology
+    ('Oscar Health', 'hioscar.com'), ('Headway', 'headway.co'), ('Ro', 'ro.co'), ('Cityblock Health', 'cityblock.com'),
+    ('Spring Health', 'springhealth.com'), ('Talkspace', 'talkspace.com'), ('Garner Health', 'getgarner.com'),
+    ('Komodo Health', 'komodohealth.com'), ('Tempus', 'tempus.com'), ('Abridge', 'abridge.com'),
+    ('Datavant', 'datavant.com'), ('Hinge Health', 'hingehealth.com'), ('Included Health', 'includedhealth.com'),
+    ('Devoted Health', 'devoted.com'), ('Sword Health', 'swordhealth.com'), ('Capsule', 'capsule.com'),
+    ('Thirty Madison', 'thirtymadison.com'), ('Commure', 'commure.com'), ('Healthie', 'gethealthie.com'),
+    ('Alma', 'helloalma.com'), ('Maven Clinic', 'mavenclinic.com'), ('Nayya', 'nayya.com'),
+    ('Candid Health', 'joincandidhealth.com'), ('SimplePractice', 'simplepractice.com'), ('Color Health', 'color.com'),
+    # Established companies with internal engineering teams
+    ('The New York Times Company', 'nytco.com'), ('Thoughtworks', 'thoughtworks.com'), ('Spotify', 'spotify.com'),
+    ('Peloton', 'onepeloton.com'), ('Warby Parker', 'warbyparker.com'), ('Compass', 'compass.com'),
+    ('Wayfair', 'wayfair.com'), ('Airbnb', 'airbnb.com'), ('Reddit', 'redditinc.com'), ('Discord', 'discord.com'),
+    ('Instacart', 'instacart.com'), ('Lyft', 'lyft.com'), ('Pinterest', 'pinterest.com'), ('Roblox', 'roblox.com'),
+    ('Avis Budget Group', 'avisbudgetgroup.com'), ('Equinox', 'equinox.com'), ('Western Union', 'westernunion.com'),
+    ('Publicis Sapient', 'publicissapient.com'), ('Noom', 'noom.com'),
 )

@@ -102,14 +102,14 @@ def _bool_env(name: str, default: bool) -> bool:
 # of the AI_* job-matching settings above.
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-GENERATION_PROVIDERS = ("ollama", "openrouter")
+GENERATION_PROVIDERS = ("ollama", "openrouter", "chatgpt")  # chatgpt: the user's ChatGPT plan (Sign in with ChatGPT)
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
 
 
 @dataclass(frozen=True)
 class GenerationModel:
-    provider: str  # "ollama" (local, no cost) or "openrouter" (cloud, metered)
-    model: str  # the provider's model id, e.g. "qwen3:8b-q4_K_M" or "vendor/model-name"
+    provider: str  # "ollama" (local, no cost), "openrouter" (cloud, metered) or "chatgpt" (cloud, the ChatGPT plan)
+    model: str  # the provider's model id, e.g. "qwen3:8b-q4_K_M", "vendor/model-name" or a ChatGPT model slug
 
     @property
     def id(self) -> str:
@@ -118,6 +118,35 @@ class GenerationModel:
     @property
     def local(self) -> bool:
         return self.provider == "ollama"
+
+    @property
+    def subscription(self) -> bool:
+        """Uses the connected ChatGPT plan: no USD cost, but a limited allowance (never treated as unlimited)."""
+        return self.provider == "chatgpt"
+
+
+@dataclass(frozen=True)
+class ChatGPTSettings:
+    """Sign in with ChatGPT (plan usage). Credentials live in `state_dir` (a dedicated Docker volume: never the
+    database, its backups, logs or the frontend). Inference with applicant data stays off until explicitly enabled
+    (CHATGPT_APPLICANT_DATA_ENABLED) after reviewing the privacy implications: OpenAI doesn't document retention or
+    training for plan usage, and store=false is not zero retention."""
+
+    state_dir: str = "/var/lib/careerops/chatgpt"
+    callback_port: int = 8000  # the API's published host port: redirect http://127.0.0.1:<port>/auth/callback
+    applicant_data_enabled: bool = False
+    deadline_seconds: int = 240  # total wall-clock time of one request, stream included
+    max_output_chars: int = 60_000  # streamed answer cap (the route accepts no max_output_tokens)
+    max_requests_per_day: int = 40  # CareerOps' own ceiling per UTC day (the plan's allowance is shared and unreported)
+    # Reasoning effort per task for ChatGPT models ("" = GENERATION_REASONING_EFFORT); sent only when the model
+    # advertises that level, else the model's default is used.
+    writer_reasoning_effort: str = ""  # résumé generation, revision and correction
+    assistant_reasoning_effort: str = ""  # the Career assistant
+
+    def effort_for(self, kind: str, fallback: str) -> str:
+        """The reasoning effort for a metered call of `kind` (assistant_chat = the assistant; anything else is résumé
+        writing)."""
+        return (self.assistant_reasoning_effort if kind == "assistant_chat" else self.writer_reasoning_effort) or fallback
 
 
 @dataclass(frozen=True)
@@ -134,6 +163,7 @@ class GenerationSettings:
     reasoning_effort: str = ""  # "" = cap reasoning at half the output limit; else OpenRouter reasoning.effort
     writer_model: str | None = None  # résumé generation, revision and page fitting (GENERATION_WRITER_MODEL)
     assistant_model: str | None = None  # consultation questions and the conversation (GENERATION_ASSISTANT_MODEL)
+    chatgpt: ChatGPTSettings = field(default_factory=ChatGPTSettings)
 
     @property
     def cloud_configured(self) -> bool:
@@ -183,7 +213,8 @@ def parse_generation_models(raw: str) -> tuple[GenerationModel, ...]:
             continue
         provider, _, model = entry.partition(":")
         if provider not in GENERATION_PROVIDERS or not _MODEL_ID.match(model) or "//" in model:  # an id, never a URL
-            raise RuntimeError("GENERATION_MODELS entries must look like ollama:<model> or openrouter:<vendor/model>")
+            raise RuntimeError("GENERATION_MODELS entries must look like ollama:<model>, openrouter:<vendor/model> or "
+                               "chatgpt:<model>")
         if all(m.id != entry for m in models):
             models.append(GenerationModel(provider, model))
     return tuple(models)
@@ -214,6 +245,52 @@ def get_generation_settings() -> GenerationSettings:
         reasoning_effort=_effort(os.environ.get("GENERATION_REASONING_EFFORT", "")),
         writer_model=tasks["GENERATION_WRITER_MODEL"],
         assistant_model=tasks["GENERATION_ASSISTANT_MODEL"],
+        chatgpt=get_chatgpt_settings(),
+    )
+
+
+def get_chatgpt_settings() -> ChatGPTSettings:
+    return ChatGPTSettings(
+        state_dir=os.environ.get("CHATGPT_STATE_DIR", "").strip() or "/var/lib/careerops/chatgpt",
+        callback_port=_int_env("CHATGPT_CALLBACK_PORT", 8000),
+        applicant_data_enabled=_bool_env("CHATGPT_APPLICANT_DATA_ENABLED", False),
+        deadline_seconds=_int_env("CHATGPT_DEADLINE_SECONDS", 240),
+        max_output_chars=_int_env("CHATGPT_MAX_OUTPUT_CHARS", 60_000, minimum=1_000),
+        max_requests_per_day=_int_env("CHATGPT_MAX_REQUESTS_PER_DAY", 40, minimum=0),
+        writer_reasoning_effort=_chatgpt_effort("CHATGPT_WRITER_REASONING_EFFORT"),
+        assistant_reasoning_effort=_chatgpt_effort("CHATGPT_ASSISTANT_REASONING_EFFORT"),
+    )
+
+
+def _chatgpt_effort(name: str) -> str:
+    value = os.environ.get(name, "").strip().lower()
+    if value and not re.fullmatch(r"[a-z]{1,20}", value):
+        raise RuntimeError(f"{name} must be a reasoning level such as low, medium or high (or empty)")
+    return value
+
+
+@dataclass(frozen=True)
+class GmailSettings:
+    """The Gmail connection (read-only, Google's OAuth for a Personal mode project). The client secret and the
+    encryption key never leave the server; tokens are stored encrypted in `state_dir` (a dedicated Docker volume:
+    never the database, its backups, logs or the browser)."""
+
+    client_id: str = ""
+    client_secret: str = field(default="", repr=False)
+    encryption_key: str = field(default="", repr=False)  # 32 random bytes, base64 (GMAIL_ENCRYPTION_KEY)
+    state_dir: str = "/var/lib/careerops/gmail"
+    callback_port: int = 8000  # the API's published host port: redirect http://localhost:<port>/auth/google/callback
+    retention_days: int = 90  # unlinked informational / dismissed conversations (GMAIL_RETENTION_DAYS, at least 31)
+
+
+def get_gmail_settings() -> GmailSettings:
+    return GmailSettings(
+        client_id=os.environ.get("GMAIL_CLIENT_ID", "").strip(),
+        client_secret=os.environ.get("GMAIL_CLIENT_SECRET", "").strip(),
+        encryption_key=os.environ.get("GMAIL_ENCRYPTION_KEY", "").strip(),
+        state_dir=os.environ.get("GMAIL_STATE_DIR", "").strip() or "/var/lib/careerops/gmail",
+        callback_port=_int_env("GMAIL_CALLBACK_PORT", 8000),
+        retention_days=max(31, _int_env("GMAIL_RETENTION_DAYS", 90)),
     )
 
 
@@ -263,7 +340,7 @@ def get_discovery_env() -> DiscoverySettingsEnv:
 class MatchingQueueEnv:
     """Automatic AI matching queue (Stage 2D.9B). The model, its timeout and the daily limit are the AI_* settings."""
 
-    worker_enabled: bool = True  # off = queued assessments wait (tests)
+    worker_enabled: bool = False  # legacy AI matching: off unless MATCHING_WORKER_ENABLED=true (queued assessments wait)
     concurrency: int = 1  # model calls at the same time, across every API process (enforced at claim)
     max_attempts: int = 3  # per task; provider outages don't count (they pause the whole queue instead)
     max_enqueue: int = 5000  # jobs queued by one action; the rest are queued by the next one
@@ -274,7 +351,7 @@ class MatchingQueueEnv:
 
 def get_matching_queue_env() -> MatchingQueueEnv:
     return MatchingQueueEnv(
-        worker_enabled=_bool_env("MATCHING_WORKER_ENABLED", True),
+        worker_enabled=_bool_env("MATCHING_WORKER_ENABLED", False),
         concurrency=min(_int_env("MATCHING_CONCURRENCY", 1), 4),
         max_attempts=_int_env("MATCHING_MAX_ATTEMPTS", 3),
         max_enqueue=_int_env("MATCHING_MAX_ENQUEUE", 5000),

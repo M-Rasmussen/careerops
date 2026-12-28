@@ -14,12 +14,12 @@ describe("the Preparation page uses My Profile (Stage 2D.6B)", () => {
     const adapter = spiedAdapter();
     const [app] = await adapter.listApplications({ status: "preparing" }, 50, 0);
     renderAt(`/applications/drafts/${app.id}`, adapter);
-    const card = await screen.findByRole("region", { name: "Applicant profile" });
-    expect(card).toHaveTextContent("Using your latest saved My Profile information.");
-    expect(within(card).queryByRole("textbox")).not.toBeInTheDocument();
+    await screen.findByRole("region", { name: "Résumé workspace" });
+    // No second profile editor or card: every new résumé reads the saved My Profile.
+    expect(screen.queryByRole("region", { name: "Applicant profile" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: /Applicant information/i })).not.toBeInTheDocument();
     expect(adapter.getApplicantInfo).not.toHaveBeenCalled(); // the application's own copy isn't read or edited here
-    await userEvent.click(within(card).getByRole("link", { name: "View My Profile" }));
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "My profile" }));
     expect(await screen.findByRole("form", { name: "Contact information" })).toBeInTheDocument();
   });
 });

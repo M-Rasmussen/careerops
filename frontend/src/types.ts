@@ -62,6 +62,8 @@ export interface ApplicationCreate {
   applied_date: string;
   follow_up_date: string | null;
   notes: string | null;
+  /** What was sent, as you confirm it: an exact version id, or null = none of that kind. Left out = unconfirmed. */
+  documents?: Partial<Record<DocumentKind, string | null>>;
 }
 
 export interface ApplicationUpdate {
@@ -192,21 +194,24 @@ export interface AIStatus {
 
 // --- Job discovery (Phase 4B) ---
 
-export const PROVIDERS = ["greenhouse", "lever", "lever_eu", "ashby"] as const;
+export const PROVIDERS = ["greenhouse", "lever", "lever_eu", "ashby", "smartrecruiters", "workable"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 export const JOB_PROVIDERS = [...PROVIDERS, "himalayas", "jsearch"] as const;
 export type JobProvider = (typeof JOB_PROVIDERS)[number];
 /** Boards can also be Workday: ownership is recorded, but jobs can't be imported yet. */
 export type BoardProvider = Provider | "workday";
 export const PROVIDER_LABELS: Record<JobProvider | "workday", string> = {
-  greenhouse: "Greenhouse", lever: "Lever", lever_eu: "Lever (EU)", ashby: "Ashby", himalayas: "Himalayas", jsearch: "JSearch", workday: "Workday",
+  greenhouse: "Greenhouse", lever: "Lever", lever_eu: "Lever (EU)", ashby: "Ashby", smartrecruiters: "SmartRecruiters",
+  workable: "Workable", himalayas: "Himalayas", jsearch: "JSearch", workday: "Workday",
 };
 export const ROLE_FAMILIES = {
   backend: "Backend", software: "Software engineering / SWE II", fullstack: "Full-stack", platform: "Platform",
   devops: "DevOps / infrastructure", support: "Production / application support", sdet: "SDET / QA automation",
 } as const;
 export type RoleFamily = keyof typeof ROLE_FAMILIES;
-export const GEOGRAPHIES = { nj: "New Jersey", nyc: "New York City area", remote_us: "US-eligible remote" } as const;
+export const GEOGRAPHIES = {
+  nj: "New Jersey", nyc: "New York City area", remote_us: "US-eligible remote", us_relocation: "Anywhere in the US (relocation)",
+} as const;
 export type Geography = keyof typeof GEOGRAPHIES;
 
 export type FilterResult = "match" | "unknown" | "rejected";
@@ -357,6 +362,9 @@ export interface DiscoveredJob {
   posting_link: PostingLink | null;
   experience_match: ExperienceMatch;
   /** Career-role eligibility (no AI): eligible / unclear / excluded; null = not classified yet. */
+  /** Local (NJ/NYC), remote, or another US place (relocation), from what the posting states. Never means the
+   *  employer offers relocation help. */
+  location_fit?: "local" | "remote" | "relocation" | null;
   role_eligibility?: "eligible" | "excluded" | "unclear" | null;
   role_family?: string | null;
   role_reasons?: string[];
@@ -394,7 +402,8 @@ export const DISCOVERY_SORTS = { discovered: "Newest discovered", posted: "Newes
 export type DiscoverySort = keyof typeof DISCOVERY_SORTS;
 
 export interface DiscoveredJobQuery {
-  filter_result?: FilterResult | "";
+  /** Explicit search-preference results to include (repeatable); empty = any. Never an AI assessment. */
+  filter_result?: FilterResult[];
   review_status?: ReviewStatus | "";
   provider?: JobProvider | "";
   q?: string;
@@ -522,7 +531,7 @@ export interface CompanyQuery {
   q?: string;
   ats_status?: Company["ats_status"] | "";
   origin?: Company["origin"] | "";
-  sort?: "name" | "jobs" | "last_seen";
+  sort?: "useful" | "name" | "jobs" | "last_seen";
 }
 
 export interface DiscoveryCoverage {
@@ -831,6 +840,26 @@ export interface ApplicationDocuments {
   own_documents: LibraryDocument[]; // copies owned by this application
 }
 
+/** What was sent with an application. confirmed: you said so (document null = none was sent). unconfirmed: the latest
+ * available version, proposed (`basis` = why; null = nothing to propose). Confirmed versions never change by themselves. */
+export interface SubmittedDocument {
+  kind: DocumentKind;
+  state: "confirmed" | "unconfirmed";
+  basis: "selected" | "application_document" | "master" | null;
+  recorded: "at_submission" | "later" | null;
+  confirmed_at: string | null;
+  document: LibraryDocument | null;
+  version: DocumentVersion | null;
+}
+
+export interface SubmittedDocuments {
+  application_id: string;
+  submitted: boolean;
+  items: SubmittedDocument[];
+  /** Versions that can be chosen: this application's documents, then the library (master first). */
+  choices: Record<DocumentKind, { document: LibraryDocument; version: DocumentVersion }[]>;
+}
+
 // --- AI resume drafts (API: /api/applications/{id}/document-drafts; status: /api/ai/generation) ---
 // A draft is generated only from the evidence recorded with it (the application's own applicant information at that
 // time, never My Profile). `generated` is the model's original output and never changes; `content` is the editable
@@ -898,6 +927,25 @@ export type AnyDraftContent = ResumeDraftContent | ResumeDraftV5Content;
 export interface SkillOption { name: string; category: SkillCategory | null; key: string }
 export interface PageEstimate { pages: number; renderer_version: string; draft_version: number }
 export interface DraftIssue { severity: "blocking" | "warning"; code: string; location: string; message: string }
+/** The current cover letter: its body paragraphs (the header, date, greeting and closing are added when rendering). */
+export interface CoverLetterDraft extends DocumentDraftSummary {
+  version: number;
+  editable: boolean;
+  prompt_version: string;
+  paragraphs: string[];
+  edited: boolean[]; // per paragraph: changed by the applicant
+  report: { issues: DraftIssue[] }; // advisory checks
+}
+export interface CoverLetterRequest { id: string; verbatim: string; instruction: string; message_id?: string | null; at?: string | null }
+export interface CoverLetterState {
+  current: CoverLetterDraft | null;
+  restored: boolean; // the current letter is an earlier revision made current again
+  generating: DocumentDraftSummary | null;
+  failed: DocumentDraftSummary | null; // the latest attempt failed (the current letter is unchanged)
+  history: DocumentDraftSummary[]; // every written letter, newest first
+  requests: CoverLetterRequest[]; // changes from the conversation, waiting for Update cover letter
+  preparing: boolean;
+}
 /** `group`: employment accomplishments under a client/context heading carry that heading's fact id. */
 export interface EvidenceFact { id: string; kind: "accomplishment" | "context"; text: string; group?: string }
 export interface EvidenceRecord {
@@ -995,13 +1043,178 @@ export interface GenerationStatus {
   /** Task models configured on the server (they take precedence over a chosen model). */
   writer_model?: string | null;
   assistant_model?: string | null;
-  models: { id: string; provider: "ollama" | "openrouter"; model: string; local: boolean; available: boolean }[];
+  models: { id: string; provider: "ollama" | "openrouter" | "chatgpt"; model: string; local: boolean; available: boolean }[];
+  /** What each task uses: its configured model (`fixed`) or the default, and the reasoning effort CareerOps requests. */
+  tasks?: Record<"writer" | "assistant", {
+    model: string; provider: "ollama" | "openrouter" | "chatgpt"; reasoning_effort: string | null; fixed: boolean;
+  } | null>;
   max_output_tokens: number;
   budget: {
     month: string; monthly_budget_usd: string; max_cost_per_generation_usd: string; reported_spent_usd: string;
     estimated_spent_usd: string; reserved_usd: string; remaining_usd: string;
   };
   privacy: { data_collection: "deny"; zdr_required: boolean; disclosure: string };
+}
+
+/** The connected ChatGPT account (Sign in with ChatGPT). Never carries tokens or the client id. */
+/** The read-only Gmail connection (Gmail settings). Never carries tokens, the client id or secret. */
+export interface GmailStatus {
+  state: "not_configured" | "not_connected" | "connected" | "needs_reauth" | "unreadable";
+  configured: boolean;
+  /** Why the server can't use Gmail (names .env settings, never values). */
+  problem: string | null;
+  account: { email: string } | null;
+  connected_at: string | null;
+  checked_at: string | null;
+  last_error: string | null;
+  /** Why the stored connection can't be opened (state "unreadable"). */
+  error: string | null;
+  pending_sign_in: boolean;
+  sign_in_error: string | null;
+  access: "read_only";
+  redirect_uri: string;
+  manage_access_url: string;
+  privacy: string;
+  sync: GmailSync;
+  tracking: GmailTracking;
+}
+
+/** The Gmail sync: nothing runs until the import is started; then every `interval_minutes`, at most `lookback_days`. */
+export interface GmailSync {
+  enabled: boolean;
+  running: boolean;
+  /** Start import / Sync now is waiting for the worker. */
+  requested: boolean;
+  initial_import_done: boolean;
+  last_success_at: string | null;
+  last_attempt_at: string | null;
+  next_run_at: string | null;
+  retry_at: string | null;
+  last_error: string | null;
+  /** Dates the 30-day limit couldn't recover after a long downtime. */
+  warning: { from: string; to: string } | null;
+  scan: { reason: "initial" | "recovery" | "expired"; after: string } | null;
+  progress: { examined?: number; stored?: number; skipped_digests?: number; outcome?: string } | null;
+  counts: { threads: number; messages: number; incoming: number; outgoing: number; spam: number };
+  skipped: { digest: number; unrelated: number };
+  interval_minutes: number;
+  lookback_days: number;
+}
+
+/** Conversation action states (fixed rules on the server; handled / dismissed only by the applicant). */
+export type GmailState =
+  | "needs_action" | "reply_sent" | "waiting_for_employer" | "upcoming" | "informational" | "uncertain" | "handled"
+  | "dismissed";
+export type GmailCategory =
+  | "offer" | "interview" | "assessment" | "request" | "rejection" | "confirmation" | "outreach" | "follow_up" | "reply"
+  | "uncertain";
+
+export interface GmailTracking {
+  states: Record<GmailState, number>;
+  categories: Record<GmailCategory, number>;
+  open: number;
+  /** Conversations linked automatically / by you, with suggestions only, and with neither. */
+  links: { linked_auto: number; linked_manual: number; suggested: number; unmatched: number };
+}
+
+/** What a conversation can be linked to: a saved job (with its application, if any) or a discovered posting. */
+export interface GmailLinkTarget {
+  kind: "submitted_application" | "preparing_application" | "saved_job" | "discovered_job";
+  company: string;
+  title: string;
+  job_id: string | null;
+  discovered_job_id: string | null;
+  application_id: string | null;
+  application_status: string | null;
+  closed: boolean;
+}
+
+/** Evidence codes: url, requisition, employer, title, correspondent. Manual links carry none. */
+export interface GmailLink {
+  target: GmailLinkTarget;
+  source: "auto" | "manual";
+  evidence: string[];
+}
+
+/** One message of a conversation as classified, with your correction if any (incoming messages only). */
+export interface GmailMessageItem {
+  id: string;
+  internal_date: string;
+  direction: "incoming" | "outgoing";
+  in_spam: boolean;
+  category: GmailCategory | null;
+  automatic_category: GmailCategory | null;
+  action: "reply" | "task" | null;
+  corrected: boolean;
+  subject: string | null;
+  counterpart: { name: string; address: string } | null;
+  excerpt: string | null;
+  deadline_on: string | null;
+  deadline_text: string | null;
+  interview_text: string | null;
+  gmail_url: string;
+  unreadable: boolean;
+}
+
+export type GmailStateChoice =
+  "needs_action" | "reply_sent" | "waiting_for_employer" | "informational" | "handled" | "dismissed";
+
+/** An employment conversation (untrusted text, shown as text only). Deadlines and interview times are only what the
+ * email states; `deadline_relative` = computed from the message date ("within 48 hours"). */
+export interface GmailConversation {
+  id: string;
+  category: GmailCategory | null;
+  state: GmailState | null;
+  decision: "handled" | "dismissed" | null;
+  message_count: number;
+  last_message_at: string;
+  last_direction: "incoming" | "outgoing";
+  in_spam: boolean;
+  /** Your latest message in the conversation, if any. */
+  replied_at: string | null;
+  subject: string | null;
+  counterpart: { name: string; address: string } | null;
+  excerpt: string | null;
+  deadline_on: string | null;
+  deadline_relative: boolean;
+  deadline_text: string | null;
+  interview_at: string | null;
+  interview_on: string | null;
+  interview_text: string | null;
+  gmail_url: string;
+  unreadable: boolean;
+  link: GmailLink | null;
+  suggestions: GmailLink[];
+  rejected: GmailLink[];
+}
+
+export interface GmailConversationDetail extends GmailConversation {
+  messages: GmailMessageItem[];
+}
+
+export type GmailTargetRef = { job_id: string } | { discovered_job_id: string };
+
+export interface ChatGPTStatus {
+  state: "connected" | "needs_reauth" | "not_connected";
+  account: { email: string | null; name: string | null } | null;
+  registered: boolean;
+  plan_usage_authorized: boolean;
+  paused: boolean;
+  paused_reason: string | null;
+  last_error: string | null;
+  pending_sign_in: boolean;
+  sign_in_error: string | null;
+  models: { slug: string; display_name: string; reasoning_levels: string[] }[];
+  models_error: string | null;
+  configured_models: { id: string; model: string; in_account: boolean }[];
+  applicant_data_enabled: boolean;
+  requests_today: number;
+  max_requests_per_day: number;
+  deadline_seconds: number;
+  max_output_chars: number;
+  manage_usage_url: string;
+  redirect_uri: string;
+  privacy: string;
 }
 
 /** The career assistant's conversation about one application (Stage 2). */
@@ -1014,15 +1227,21 @@ export interface ConversationMessage {
 }
 
 /** The AI's résumé work for one application (separate from the application's own status). */
-/** needs_attention = consulting (questions before the first résumé); ready_to_generate = consultation done. */
+/** ready_to_generate = no résumé yet (changes recorded for it). The server reports the removed consultation's
+ *  waiting rows as ready_to_generate. */
 export type ResumePreparationStatus =
-  "not_started" | "queued" | "preparing" | "needs_attention" | "ready_to_generate" | "ready" | "failed";
+  "not_started" | "queued" | "preparing" | "ready_to_generate" | "ready" | "failed";
+/** fresh = a new résumé from the current My Profile and job (never a revision of the current one). */
+export type PreparationTask = "prepare" | "generate" | "fresh";
 export interface VerifiedChange {
-  action: "add" | "remove" | "replace" | "edit";
+  /** heading = an employment heading field (employer, title, dates, location, employment type): not supported. */
+  action: "add" | "remove" | "replace" | "edit" | "heading";
   where: string;
   old: string;
   new: string;
-  status: "applied" | "partial" | "not_applied" | "unverified";
+  status: "applied" | "partial" | "not_applied" | "unverified" | "unsupported";
+  /** A conditional suggestion ("if space permits"): never corrected or kept pending when left out. */
+  optional?: boolean;
 }
 
 export interface DraftVerification {
@@ -1033,12 +1252,28 @@ export interface DraftVerification {
   /** The rendered PDF's pages after the step (and whether one shortening attempt was made / helped). */
   page?: { pages: number; attempted: boolean; corrected: boolean; fits: boolean };
   writer_calls?: number;
+  /** Phase 5: the independent review and the one optimization (absent on earlier drafts). */
+  review?: ResumeReviewSummary;
+}
+
+export interface ResumeReviewSummary {
+  /** not_requested (the default: no independent review), completed, failed (couldn't run: never "passed"), skipped
+   * (no model calls left). */
+  status: "not_requested" | "completed" | "failed" | "skipped";
+  reason: string | null;
+  correction: "not_needed" | "accepted" | "rejected" | "failed" | "not_attempted";
+  selection: string | null;
+  unresolved: string[];
+  gaps: string[];
 }
 
 export interface ResumePreparation {
   application_id: string;
   status: ResumePreparationStatus;
   task: "prepare" | "generate" | "revise" | null;
+  /** While preparing: writing, reviewing (independent review) or optimizing (the one correction). While queued:
+   * rate_limited = waiting for the one automatic retry after a temporary provider rate limit. */
+  stage?: "writing" | "reviewing" | "optimizing" | "rate_limited" | null;
   /** The current résumé (a ready draft). */
   draft_id: string | null;
   error: string | null;
@@ -1097,7 +1332,9 @@ export interface DataAdapter {
   listApplications(filters: ApplicationFilters, limit: number, offset: number): Promise<Application[]>;
   createApplication(payload: ApplicationCreate): Promise<Application>;
   updateApplication(id: string, payload: ApplicationUpdate): Promise<Application>;
-  deleteApplication(id: string): Promise<void>;
+  /** Preparing drafts only. `documents` is required (409 otherwise) when the draft owns documents: keep them in the
+   * library, or delete them with the draft. */
+  deleteApplication(id: string, documents?: "keep" | "delete"): Promise<void>;
   exportApplications(filters: ApplicationFilters): Promise<{ blob: Blob; filename: string }>;
   getAIStatus(): Promise<AIStatus>;
   /** The pasted profile used before My Profile (read-only history; the demo's recorded traces quote it). */
@@ -1125,7 +1362,7 @@ export interface DataAdapter {
   getCompany(id: string): Promise<Company>;
   createCompany(payload: CompanyCreate): Promise<Company>;
   updateCompany(id: string, payload: CompanyUpdate): Promise<Company>;
-  /** Verifies a pasted Greenhouse/Lever/Ashby URL through the provider's API (one read-only request in live mode). */
+  /** Verifies a pasted Greenhouse/Lever/Ashby/SmartRecruiters/Workable URL through the provider's API (one read-only request in live mode). */
   verifyCompanyBoard(id: string, url: string): Promise<JobSource>;
   /** Re-runs career-source discovery for one company (bounded) and imports jobs from verified boards. */
   discoverCompany(id: string, deep?: boolean): Promise<Company>;
@@ -1149,6 +1386,16 @@ export interface DataAdapter {
   /** Adds the lead to Saved Jobs (idempotent). Never records an application. */
   saveDiscoveredJob(id: string): Promise<DiscoveredJob>;
   getApplicantProfile(): Promise<ApplicantProfile>;
+  /** Professional knowledge statements (active; with `history`, corrected and removed ones too). */
+  listStatements(history: boolean): Promise<ProfileStatement[]>;
+  /** A correction: the old statement is kept as superseded. Each returns every statement with its history. */
+  correctStatement(id: string, text: string): Promise<ProfileStatement[]>;
+  /** Takes a statement out of My Profile (kept as retracted, never deleted). */
+  retractStatement(id: string): Promise<ProfileStatement[]>;
+  /** Undoes a removal, or a correction (restoring the earlier text). */
+  restoreStatement(id: string): Promise<ProfileStatement[]>;
+  /** Learned details still waiting for a decision, across applications (resolved with updateLearnedGroup). */
+  getPendingKnowledge(): Promise<PendingKnowledge>;
   /** Standing résumé-writing preferences, used for every application. */
   getResumePreferences(): Promise<{ text: string }>;
   saveResumePreferences(text: string): Promise<{ text: string }>;
@@ -1191,6 +1438,9 @@ export interface DataAdapter {
   /** Earlier versions only; refused (409) for the current version or one an application has selected. */
   deleteDocumentVersion(versionId: string): Promise<void>;
   getApplicationDocuments(applicationId: string): Promise<ApplicationDocuments>;
+  getSubmittedDocuments(applicationId: string): Promise<SubmittedDocuments>;
+  /** Confirms or corrects what was sent with a submitted application (null = none of that kind). */
+  confirmSubmittedDocument(applicationId: string, kind: DocumentKind, versionId: string | null): Promise<SubmittedDocuments>;
   /** Selects an exact version (of a library document or this application's own) for a Preparing application. */
   selectApplicationDocument(applicationId: string, kind: DocumentKind, versionId: string): Promise<ApplicationDocuments>;
   /** Clears that selection; the document itself is untouched. */
@@ -1202,6 +1452,43 @@ export interface DataAdapter {
   deleteApplicationDocument(applicationId: string, documentId: string): Promise<void>;
   /** Which generation models the server allows (none = generation is off). */
   getGenerationStatus(): Promise<GenerationStatus>;
+  getChatGPTStatus(): Promise<ChatGPTStatus>;
+  /** Starts Sign in with ChatGPT: the browser goes to the returned URL and comes back to AI settings. */
+  connectChatGPT(): Promise<{ authorization_url: string }>;
+  /** Revokes the session at OpenAI (reported when unconfirmed) and removes the stored credentials. */
+  disconnectChatGPT(forget?: boolean): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed" }>;
+  /** Resumes plan usage after a usage-limit pause. */
+  resumeChatGPT(): Promise<void>;
+  getGmailStatus(): Promise<GmailStatus>;
+  /** Starts Google's sign-in for read-only Gmail access: the browser goes to the URL and comes back to Gmail settings. */
+  connectGmail(): Promise<{ authorization_url: string }>;
+  /** Verifies the connection with Gmail's profile endpoint (the address only; no email is read). */
+  checkGmail(): Promise<GmailStatus>;
+  /** Stops syncing, revokes the grant at Google (reported when unconfirmed) and removes the stored credentials;
+   * `deleteData` also deletes every stored Gmail message and the sync state. */
+  disconnectGmail(deleteData?: boolean): Promise<{ revocation: "confirmed" | "not_confirmed" | "not_needed"; deleted: boolean }>;
+  /** Starts the Gmail import (the last 30 days), then a sync every 15 minutes. */
+  startGmailSync(): Promise<GmailStatus>;
+  syncGmail(): Promise<GmailStatus>;
+  pauseGmailSync(): Promise<GmailStatus>;
+  dismissGmailWarning(): Promise<GmailStatus>;
+  /** `jobId`: conversations linked to or suggested for that saved job / application. `q`: text search. */
+  listGmailConversations(states?: GmailState[], filter?: { jobId?: string; q?: string; limit?: number }): Promise<GmailConversation[]>;
+  /** Marks a conversation handled or dismissed, or reopens it. Applications are never changed. */
+  decideGmailConversation(id: string, action: "handled" | "dismiss" | "reopen"): Promise<{ state: GmailState }>;
+  getGmailConversation(id: string): Promise<GmailConversationDetail>;
+  /** Applications and saved jobs (all), and open discovered postings matching `q`. */
+  searchGmailLinkTargets(q: string): Promise<GmailLinkTarget[]>;
+  /** Links replace any earlier link; unlinking means "never this job again" for that conversation. No application
+   * status ever changes. */
+  linkGmailConversation(id: string, target: GmailTargetRef): Promise<Pick<GmailConversation, "link" | "suggestions" | "rejected">>;
+  unlinkGmailConversation(id: string): Promise<Pick<GmailConversation, "link" | "suggestions" | "rejected">>;
+  rejectGmailSuggestion(id: string, target: GmailTargetRef): Promise<Pick<GmailConversation, "link" | "suggestions" | "rejected">>;
+  /** Saves a job lead (Saved jobs) and links it; never creates an application. */
+  saveGmailLead(id: string, lead: { company: string; title: string; posting_url?: string | null }): Promise<{ job_id: string }>;
+  setGmailConversationState(id: string, state: GmailStateChoice): Promise<{ state: GmailState }>;
+  /** `category: null` = the automatic classification again. */
+  correctGmailMessage(id: string, category: GmailCategory | null, action?: "reply" | "task" | null): Promise<{ ok: true }>;
   getConversation(applicationId: string): Promise<Conversation>;
   /** Saves `content` (when given) and returns the conversation with the assistant's reply; null content retries the
    * latest unanswered message. */
@@ -1218,12 +1505,24 @@ export interface DataAdapter {
   listResumePreparations(): Promise<ResumePreparation[]>;
   /** Queues résumé work (prepare: may ask up to two questions first; generate: write it now). May cost money with a
    * cloud model: only from a deliberate user action. Already queued or running: that work is returned. */
-  startResumePreparation(applicationId: string, task: "prepare" | "generate"): Promise<ResumePreparation>;
+  startResumePreparation(applicationId: string, task: PreparationTask): Promise<ResumePreparation>;
   /** Makes an earlier ready revision the current résumé again. */
   restoreResumeRevision(applicationId: string, draftId: string): Promise<ResumePreparation>;
   /** Removes one pending change request. */
   removeResumeRequest(applicationId: string, requestId: string): Promise<ResumePreparation>;
   listDocumentDrafts(applicationId: string): Promise<DocumentDraftSummary[]>; // newest first
+  getCoverLetter(applicationId: string): Promise<CoverLetterState>;
+  /** Writes a cover letter (generate: a new one; revise: the current one with the pending changes) with the résumé
+   * writer's model. Only from a deliberate click; one key per click (a repeat returns the same letter). */
+  writeCoverLetter(applicationId: string, task: "generate" | "revise", idempotencyKey: string): Promise<CoverLetterState>;
+  /** Saves the body as edited (paragraphs separated by blank lines); a stale `version` is refused (409). */
+  editCoverLetter(applicationId: string, draftId: string, version: number, text: string): Promise<CoverLetterState>;
+  restoreCoverLetter(applicationId: string, draftId: string): Promise<CoverLetterState>;
+  removeCoverLetterRequest(applicationId: string, requestId: string): Promise<CoverLetterState>;
+  /** The saved revision as its PDF (the downloaded file itself once downloaded), dated `date` (YYYY-MM-DD). */
+  previewCoverLetter(applicationId: string, draftId: string, date: string): Promise<{ blob: Blob; pages: number }>;
+  /** Kept as this application's own cover letter document (First_Last_Company_Cover_Letter.pdf); never selected. */
+  downloadCoverLetter(applicationId: string, draftId: string, version: number, date: string): Promise<{ blob: Blob; filename: string }>;
   getDocumentDraft(applicationId: string, draftId: string): Promise<DocumentDraft>;
   /** Starts a generation (may cost money with a cloud model): only from a deliberate user action, never retried. */
   createDocumentDraft(applicationId: string, model: string, idempotencyKey: string): Promise<DocumentDraft>;
@@ -1247,4 +1546,41 @@ export interface DataAdapter {
   importResume(request: ResumeImportRequest): Promise<ResumeImportResult>;
   /** Demo only: restore the seed data. */
   reset?(): void;
+}
+
+// --- Professional knowledge (My Profile; API: /api/applicant-profile/statements, /api/learned/pending) ---
+
+export type StatementSource = "profile" | "resume_import" | "detailed_experience" | "conversation";
+
+export interface ProfileStatement {
+  id: string;
+  owner: { source: "experience" | "projects" | "education" | "general"; record_id: string | null; name: string | null };
+  context: { id: string; name: string } | null; // a job's client/context group
+  kind: "accomplishment" | "context" | "learning";
+  text: string;
+  technologies: string[];
+  skills: string[];
+  status: "active" | "superseded" | "retracted";
+  supersedes_id: string | null;
+  source: StatementSource;
+  source_detail: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PendingKnowledgeGroup {
+  application_id: string;
+  company: string;
+  title: string;
+  application_status: RecordStatus;
+  message_id: string;
+  message: string;
+  created_at: string;
+  learned: LearnedItem[];
+}
+
+export interface PendingKnowledge {
+  groups: PendingKnowledgeGroup[];
+  projects: { id: string; name: string }[];
+  jobs: { id: string; name: string }[];
 }

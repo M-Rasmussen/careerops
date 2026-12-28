@@ -56,7 +56,7 @@ export const EDUCATION_SPEC: SectionSpec<Content<ProfileEducation>> = {
 export const EXPERIENCE_SPEC: SectionSpec<Content<ProfileExperience>> = {
   collection: "experience", title: SECTION_LABELS.experience, fields: EXPERIENCE_FIELDS, addLabel: "Add experience",
   emptyText: "No employment history added yet.", check: (x) => dateError(x, "is_current"),
-  intro: "Most recent first is common; use ↑ ↓ to reorder. Overlapping dates are fine (concurrent jobs or contracts).",
+  intro: "Most recent first is common; use ↑ ↓ to reorder. Each job's accomplishments are listed under it, grouped by client; Edit changes the job and its accomplishments together.",
   name: (r) => `${r.title} at ${r.employer}`,
   summary: (r) => (
     <>
@@ -66,13 +66,7 @@ export const EXPERIENCE_SPEC: SectionSpec<Content<ProfileExperience>> = {
         {[r.employment_type, r.workplace_type && { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" }[r.workplace_type], r.location]
           .filter(Boolean).map((x) => ` · ${x}`)}
       </div>
-      {(r.description || r.technologies.length > 0) && (
-        <details>
-          <summary>Responsibilities and accomplishments</summary>
-          {r.description ? <div className="multiline">{r.description}</div> : <p className="muted small">None added.</p>}
-          {r.technologies.length > 0 && <ul className="chips">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul>}
-        </details>
-      )}
+      {r.technologies.length > 0 && <ul className="chips" aria-label="Technologies used">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul>}
     </>
   ),
 };
@@ -87,7 +81,7 @@ export const SKILL_SPEC: SectionSpec<Content<ProfileSkill>> = {
 };
 
 export const PROJECT_SPEC: SectionSpec<Content<ProfileProject>> = {
-  collection: "projects", title: "Projects", fields: PROJECT_FIELDS, addLabel: "Add project", emptyText: "No projects added yet.",
+  collection: "projects", title: "Personal projects", fields: PROJECT_FIELDS, addLabel: "Add project", emptyText: "No projects added yet.",
   check: (x) => dateError(x, "is_ongoing", PROJECT_DATE_ERROR),
   intro: "Optional. List the technologies you used on each project there, so they're credited to that project and not to a job.",
   name: (r) => r.name,
@@ -103,13 +97,7 @@ export const PROJECT_SPEC: SectionSpec<Content<ProfileProject>> = {
           const safe = safeExternalUrl(href);
           return <div key={label} className="small">{label}: {safe ? <ExternalLink href={safe}>{href}</ExternalLink> : href}</div>;
         })}
-        {(r.description || r.technologies.length > 0) && (
-          <details>
-            <summary>Description and technologies</summary>
-            {r.description ? <div className="multiline">{r.description}</div> : <p className="muted small">None added.</p>}
-            {r.technologies.length > 0 && <ul className="chips" aria-label="Technologies used">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul>}
-          </details>
-        )}
+        {r.technologies.length > 0 && <ul className="chips" aria-label="Technologies used">{r.technologies.map((t) => <li key={t}>{t}</li>)}</ul>}
       </>
     );
   },
@@ -126,6 +114,10 @@ interface SectionProps<T extends { id: string }> extends SectionSpec<T> {
   /** Where a removal applies, for the confirmation ("your profile", "this application"). */
   owner?: string;
   readOnly?: boolean;
+  /** Shown under each record's summary (e.g. its statements). */
+  details?: (record: T) => ReactNode;
+  /** Compact chips (with a Manage toggle for the full controls) instead of one row per record. */
+  chips?: boolean;
 }
 
 /** A list of records with Add / Edit / Remove (and Move up/down when `onReorder` is given). */
@@ -134,7 +126,9 @@ export function RecordSection<T extends { id: string }>(p: SectionProps<T>) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [managing, setManaging] = useState(false);
   const headingId = `${p.collection}-h`;
+  const compact = p.chips && !managing && editing === null;
 
   async function act(fn: () => Promise<unknown>, done: string) {
     setError(null);
@@ -161,8 +155,14 @@ export function RecordSection<T extends { id: string }>(p: SectionProps<T>) {
     void act(() => p.onReorder!(ids), "Order saved.");
   }
 
-  const groups = new Map<string, T[]>();
-  for (const r of p.items) groups.set(p.groupBy?.(r) ?? "", [...(groups.get(p.groupBy?.(r) ?? "") ?? []), r]);
+  // Groups by name, ignoring case and "&"/"and" (display only: "Cloud & DevOps" and "cloud and devops" show together).
+  const groupKey = (r: T) => (p.groupBy?.(r) ?? "").trim().toLowerCase().replace(/\s*&\s*/g, " and ").replace(/\s+/g, " ");
+  const groups = new Map<string, { label: string; rows: T[] }>();
+  for (const r of p.items) {
+    const g = groups.get(groupKey(r)) ?? { label: (p.groupBy?.(r) ?? "").trim(), rows: [] };
+    g.rows.push(r);
+    groups.set(groupKey(r), g);
+  }
 
   const form = (r: T | null) => (
     <FieldsForm
@@ -179,12 +179,23 @@ export function RecordSection<T extends { id: string }>(p: SectionProps<T>) {
 
   return (
     <section className="card" aria-labelledby={headingId}>
-      <div className="card-head"><h2 id={headingId}>{p.title}</h2></div>
-      {!p.readOnly && <p className="muted small">{p.intro}</p>}
+      <div className="card-head">
+        <h2 id={headingId}>{p.title}</h2>
+        {p.chips && !p.readOnly && p.items.length > 0 && (
+          <button type="button" className="btn btn-small" aria-expanded={managing} disabled={editing !== null}
+            onClick={() => setManaging(!managing)}>{managing ? "Done" : `Edit ${p.title.toLowerCase()}`}</button>
+        )}
+      </div>
+      {!p.readOnly && !compact && <p className="muted small">{p.intro}</p>}
       {error && <ErrorBox message={error} />}
       {notice && <p className="saved small" role="status">{notice}</p>}
       {p.items.length === 0 && editing !== "new" && <p className="muted">{p.emptyText}</p>}
-      {[...groups].map(([group, rows]) => (
+      {[...groups.values()].map(({ label: group, rows }) => compact ? (
+        <div key={group} className="chip-group">
+          <h3 className="record-group">{group || "Other"}</h3>
+          <ul className="chips">{rows.map((r) => <li key={r.id}>{p.name(r)}</li>)}</ul>
+        </div>
+      ) : (
         <div key={group}>
           {group && <h3 className="record-group">{group}</h3>}
           <ul className="records">
@@ -195,7 +206,7 @@ export function RecordSection<T extends { id: string }>(p: SectionProps<T>) {
                 <li key={r.id} className="record">
                   {editing === r.id ? form(r) : (
                     <>
-                      <div className="record-main">{p.summary(r)}</div>
+                      <div className="record-main">{p.summary(r)}{p.details?.(r)}</div>
                       {!p.readOnly && (
                         <div className="record-actions">
                           {p.onReorder && <button type="button" className="btn btn-small btn-ghost" aria-label={`Move up ${p.name(r)}`} disabled={busy || i === 0} onClick={() => move(i, -1)}>↑</button>}
@@ -212,7 +223,7 @@ export function RecordSection<T extends { id: string }>(p: SectionProps<T>) {
           </ul>
         </div>
       ))}
-      {p.readOnly ? null : editing === "new" ? <div className="record">{form(null)}</div> : (
+      {p.readOnly || compact ? (compact && !p.readOnly && <button type="button" className="btn btn-small" onClick={() => { setNotice(null); setManaging(true); setEditing("new"); }}>{p.addLabel}</button>) : editing === "new" ? <div className="record">{form(null)}</div> : (
         <button type="button" className="btn" disabled={editing !== null} onClick={() => { setNotice(null); setEditing("new"); }}>{p.addLabel}</button>
       )}
     </section>

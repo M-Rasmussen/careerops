@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.schemas import DiscoveryFilters
-from app.services.discovery_filters import evaluate, seniority_levels
+from app.services.aggregators import jsearch_queries
+from app.services.discovery_filters import evaluate, in_us, location_fit, seniority_levels
 
 
 def job(**kw: object) -> SimpleNamespace:
@@ -93,6 +94,37 @@ def test_geographies() -> None:
     assert evaluate(job(location=None), c)[0] == "unknown"
     only_nj = criteria(geographies=["nj"])
     assert evaluate(job(location="Remote - United States", workplace_type="remote"), only_nj)[0] == "rejected"
+
+
+def test_relocation_includes_other_us_locations_only_when_chosen() -> None:
+    local_remote = criteria(geographies=["nj", "nyc", "remote_us"])
+    relocate = criteria(geographies=["nj", "nyc", "remote_us", "us_relocation"])
+    for loc, workplace in (("San Francisco", "hybrid"), ("Austin, TX", "onsite"), ("US-CA-Menlo Park", None),
+                           ("Seattle Office", None), ("Albany, NY", None), ("London, UK; San Francisco, CA", None)):
+        assert evaluate(job(location=loc, workplace_type=workplace), local_remote)[0] == "rejected"
+        result, reasons = evaluate(job(location=loc, workplace_type=workplace), relocate)
+        assert result == "match" and "would mean relocating" in reasons[0]
+    # Foreign places, an India "IN" code, and places that aren't places stay outside.
+    for loc in ("London, UK", "Bengaluru, IN", "Toronto, Ontario, Canada", "Tel Aviv, Israel", "Hybrid", "EMEA"):
+        assert evaluate(job(location=loc, workplace_type="hybrid"), relocate)[0] == "rejected", loc
+    # Remote: US-wide as before; limited to another US place only with relocation; never a foreign one.
+    assert evaluate(job(location="Remote - California", workplace_type="remote"), local_remote)[0] == "rejected"
+    assert evaluate(job(location="Remote - California", workplace_type="remote"), relocate)[0] == "match"
+    assert evaluate(job(location="Remote - Canada", workplace_type="remote"), relocate)[0] == "rejected"
+    assert evaluate(job(location=None), relocate)[0] == "unknown"  # missing data is never a rejection
+    assert DiscoveryFilters().geographies == ["nj", "nyc", "remote_us"]  # relocation is opt-in
+    assert jsearch_queries(["software engineer"], ["us_relocation"]) == []  # no extra aggregator searches
+
+
+def test_location_fit_states_what_the_posting_says() -> None:
+    assert location_fit(job(location="Hoboken, NJ", workplace_type="onsite")) == "local"
+    assert location_fit(job(location="New York, NY; Austin, TX", workplace_type="hybrid")) == "local"
+    assert location_fit(job(location="Remote - United States", workplace_type="remote")) == "remote"
+    assert location_fit(job(location="Remote - US", workplace_type=None)) == "remote"
+    assert location_fit(job(location="Chicago, IL", workplace_type="hybrid")) == "relocation"
+    assert location_fit(job(location="Paris, France", workplace_type="onsite")) is None
+    assert location_fit(job(location=None, workplace_type=None)) is None
+    assert in_us("Washington, D.C.") and in_us("New Mexico") and not in_us("Mexico City, Mexico")
 
 
 def test_role_families_are_flexible() -> None:
