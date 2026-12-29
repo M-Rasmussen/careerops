@@ -181,11 +181,14 @@ export const liveAdapter: DataAdapter = {
     const params = new URLSearchParams({ state: states.join(",") });
     if (filter.jobId) params.set("job_id", filter.jobId);
     if (filter.q) params.set("q", filter.q);
+    if (filter.hidden !== undefined) params.set("hidden", String(filter.hidden));
     if (filter.limit) params.set("limit", String(filter.limit));
     return json(`/api/gmail/conversations?${params}`);
   },
   decideGmailConversation: (id, action) =>
     json(`/api/gmail/conversations/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+  hideGmailConversation: (id, seen) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/hide`, send("POST", { seen })),
+  unhideGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/unhide`, { method: "POST" }),
   getGmailConversation: (id) => json(`/api/gmail/conversations/${encodeURIComponent(id)}`),
   searchGmailLinkTargets: (q) => json(`/api/gmail/link-targets?q=${encodeURIComponent(q)}`),
   linkGmailConversation: (id, target) => json(`/api/gmail/conversations/${encodeURIComponent(id)}/link`, send("PUT", target)),

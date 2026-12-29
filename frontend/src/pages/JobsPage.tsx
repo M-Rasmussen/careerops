@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useData } from "../api/context";
 import { fetchAll } from "../api/fetchAll";
@@ -28,6 +28,7 @@ export function JobsPage() {
   const [removed, setRemoved] = useState<string | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
   const navigate = useNavigate();
+  const linkedJob = params.get("job"); // the Dashboard's "View saved job": this row, wherever it's listed
   const { data: result, error, loading, reload } = useAsync(
     () => Promise.all([
       fetchAll(data.listJobs),
@@ -36,6 +37,10 @@ export function JobsPage() {
     ]),
     [data],
   );
+
+  useEffect(() => {
+    if (result && linkedJob) document.getElementById(`job-${linkedJob}`)?.scrollIntoView?.({ block: "center" });
+  }, [result, linkedJob]);
 
   async function startApplication(job: Job) {
     if (starting) return; // one request at a time; the server is idempotent anyway
@@ -71,6 +76,7 @@ export function JobsPage() {
   const stateOf = (j: Job): Show => (appByJob.has(j.id) ? "submitted" : draftByJob.has(j.id) ? "preparing" : "not_started");
   const counts = Object.fromEntries(SHOW.map((v) => [v, (result?.[0] ?? []).filter((j) => v === "all" || stateOf(j) === v).length]));
   const jobs = (result?.[0] ?? []).filter((j) => {
+    if (j.id === linkedJob && !q) return true;
     if (show !== "all" && stateOf(j) !== show) return false;
     return !q || [j.company, j.title, j.location ?? ""].some((v) => v.toLowerCase().includes(q));
   });
@@ -132,7 +138,7 @@ export function JobsPage() {
                   const draft = draftByJob.get(j.id);
                   const label = <span className="sr-only"> for {j.title} at {j.company}</span>;
                   return (
-                    <tr key={j.id}>
+                    <tr key={j.id} id={`job-${j.id}`} className={linkedJob === j.id ? "row-linked" : undefined}>
                       <td data-label="Company"><strong>{j.company}</strong></td>
                       <td data-label="Title">{j.title}{j.notes && <div className="muted small">{j.notes}</div>}</td>
                       <td data-label="Location">{j.location ?? "—"}</td>

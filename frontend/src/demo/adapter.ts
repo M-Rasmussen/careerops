@@ -365,7 +365,7 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
                     handled: 0, dismissed: 0 },
           categories: { offer: 0, interview: 0, assessment: 0, request: 0, rejection: 0, confirmation: 0, outreach: 0,
                         follow_up: 0, reply: 0, uncertain: 0 },
-          open: 0,
+          open: 0, hidden: 0,
           links: { linked_auto: 0, linked_manual: 0, suggested: 0, unmatched: 0 },
         },
       } as const;
@@ -395,6 +395,12 @@ export function createDemoAdapter(sampleWorkbookUrl = "/demo/sample-applications
       return [];
     },
     async decideGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async hideGmailConversation(): Promise<never> {
+      throw new Error("The demo can't connect Gmail.");
+    },
+    async unhideGmailConversation(): Promise<never> {
       throw new Error("The demo can't connect Gmail.");
     },
     // The demo doesn't record what was sent: nothing confirmed, nothing proposed.

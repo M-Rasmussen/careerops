@@ -1461,10 +1461,17 @@ class GmailThread(Base):
     event_message_id: Mapped[uuid.UUID | None] = mapped_column()  # the confirmed interview (its wording)
     decision: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # hidden from the Dashboard by the applicant: the latest message they had seen (a newer incoming one shows it again)
+    hidden_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # a newer conversation asks for the same task; a completion confirmation that may concern this one (gmail_tasks)
+    repeated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("gmail_threads.id", name="fk_gmail_threads_repeated_by", ondelete="SET NULL"))
+    completion_hint_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
+        Index("ix_gmail_threads_repeated_by", "repeated_by"),
         Index("ix_gmail_threads_last_message_at", "last_message_at"),
         Index("ix_gmail_threads_action_state", "action_state"),
         CheckConstraint(f"category IS NULL OR category IN {GMAIL_CATEGORIES}", name="ck_gmail_threads_category"),
@@ -1504,6 +1511,12 @@ class GmailMessage(Base):
     # the applicant's correction of a received message (kept across reclassification; NULL = the automatic one)
     manual_category: Mapped[str | None] = mapped_column(Text)
     manual_action: Mapped[str | None] = mapped_column(Text)
+    # keyed hashes of the stated posting ids ("id:") and the subject ("subject:"), and the assessment's "kind:" (gmail_tasks)
+    task_keys: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, server_default=text("'{}'::text[]"))
+    message_ref: Mapped[str | None] = mapped_column(Text)  # keyed hash of its Message-ID
+    reply_ref: Mapped[str | None] = mapped_column(Text)  # keyed hash of the Message-ID it answers
+    completed_by: Mapped[uuid.UUID | None] = mapped_column(  # the confirmation that this request was completed
+        ForeignKey("gmail_messages.id", name="fk_gmail_messages_completed_by", ondelete="SET NULL"))
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -1517,6 +1530,9 @@ class GmailMessage(Base):
         CheckConstraint("manual_action IS NULL OR (manual_action IN ('reply', 'task') AND manual_category IS NOT NULL)",
                         name="ck_gmail_messages_manual_action"),
         Index("ix_gmail_messages_thread", "thread_id"),
+        Index("ix_gmail_messages_message_ref", "message_ref"),
+        Index("ix_gmail_messages_reply_ref", "reply_ref"),
+        Index("ix_gmail_messages_completed_by", "completed_by"),
         Index("ix_gmail_messages_internal_date", "internal_date"),
         Index("ix_gmail_messages_party_hashes", "party_hashes", postgresql_using="gin"),
     )

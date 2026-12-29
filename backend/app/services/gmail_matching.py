@@ -100,7 +100,9 @@ def references(content: dict[str, Any]) -> dict[str, list[str]]:
     for value in [m.group(1) for m in REQ_LABEL.finditer(text)] + REQ_SHAPE.findall(text):
         if (key := normal_req(value)) and key not in ids:
             ids.append(key)
-    return {"urls": urls, "ids": ids[:MAX_IDS]}
+    kept = content.get("refs") or {}  # classified again from minimized content: what the full text gave stays
+    return {"urls": list(dict.fromkeys([*(kept.get("urls") or []), *urls]))[:MAX_URLS],
+            "ids": list(dict.fromkeys([*(kept.get("ids") or []), *ids]))[:MAX_IDS]}
 
 
 # --- targets ---

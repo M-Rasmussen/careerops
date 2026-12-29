@@ -36,7 +36,7 @@ describe("Dashboard", () => {
     expect(item).toHaveTextContent(/1 day overdue/);
     const upcoming = screen.getByRole("region", { name: "Upcoming interviews and follow-ups" });
     expect(within(upcoming).getAllByRole("listitem")[0]).toBe(item);  // the earliest date comes first
-    expect(within(item).getByRole("link", { name: "Open application" })).toHaveAttribute("href", expect.stringMatching(/^\/applications\/(?!drafts)/));
+    expect(within(item).getByRole("link", { name: "View application" })).toHaveAttribute("href", expect.stringMatching(/^\/applications\/(?!drafts)/));
   });
 
   it("shows zero counts and the next step when there is no data", async () => {

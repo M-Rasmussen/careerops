@@ -6,18 +6,19 @@ this API started, and its query string is redacted from the access log (app.main
 import html
 import urllib.parse
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, model_validator
 from sqlalchemy.orm import Session
 
 from app.agent import google_auth
 from app.config import GmailSettings, get_gmail_settings
 from app.db import get_db
 from app.schemas import JobCreate
-from app.services import gmail_account, gmail_matching, gmail_sync, gmail_tracking
+from app.services import gmail_account, gmail_matching, gmail_sync, gmail_tasks, gmail_tracking
 from app.services.worker import GMAIL_WAKE
 
 router = APIRouter(tags=["gmail"])
@@ -78,6 +79,11 @@ class StateBody(BaseModel):
     state: Literal["needs_action", "reply_sent", "waiting_for_employer", "informational", "handled", "dismissed"]
 
 
+class HideBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seen: AwareDatetime | None = None  # the conversation's last_message_at as shown when it was hidden
+
+
 class ClassificationBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     category: Literal["offer", "interview", "assessment", "request", "rejection", "confirmation", "outreach",
@@ -91,6 +97,12 @@ def _sealer(account: gmail_account.GmailAccount) -> tuple[Any, str | None]:
     except gmail_account.GmailError:
         sealer = None
     return sealer, (account.status().get("account") or {}).get("email")
+
+
+def _settle(session: Session, account: gmail_account.GmailAccount) -> None:
+    """After a link or a correction: which requests are completed or repeated can depend on it. It locks every
+    conversation, so callers take the sync state's lock before anything else, as the sync does (no deadlock)."""
+    gmail_tasks.settle(session, _sealer(account)[0], gmail_sync.utcnow())
 
 
 def _with_links(session: Session, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -149,12 +161,12 @@ def dismiss_warning(session: Session = Depends(get_db),
 
 @router.get("/api/gmail/conversations")
 def conversations(state: str = Query("", max_length=200), limit: int = Query(50, ge=1, le=200),
-                  job_id: uuid.UUID | None = None, q: str = Query("", max_length=200),
+                  job_id: uuid.UUID | None = None, q: str = Query("", max_length=200), hidden: bool | None = None,
                   session: Session = Depends(get_db),
                   account: gmail_account.GmailAccount = Depends(account_for)) -> list[dict[str, Any]]:
     """Employment conversations, most urgent first (decrypted for display; untrusted text, never interpreted).
     `state`: a comma-separated list of action states (empty = all). `job_id`: only those linked to, or suggested for,
-    that saved job / application. `q`: only those whose subject, excerpt or counterpart contains it (case ignored)."""
+    that saved job / application. `hidden`: only those hidden from the Dashboard (true) or not (false). `q`: only those whose subject, excerpt or counterpart contains it (case ignored)."""
     states = [s for s in state.split(",") if s]
     if any(s not in gmail_tracking.STATES for s in states):
         raise HTTPException(422, "Unknown conversation state.")
@@ -162,7 +174,8 @@ def conversations(state: str = Query("", max_length=200), limit: int = Query(50,
     threads = gmail_matching.threads_for_job(session, job_id) if job_id else None
     needle = q.strip().casefold()
     # shortcut: text search decrypts every conversation in memory (fine for hundreds); a search index if it grows
-    found = gmail_tracking.conversations(session, sealer, email, states, 100_000 if needle else limit, thread_ids=threads)
+    found = gmail_tracking.conversations(session, sealer, email, states, 100_000 if needle else limit, thread_ids=threads,
+                                         hidden=hidden)
     if needle:
         found = [c for c in found if needle in " ".join(filter(None, (
             c["subject"], c["excerpt"], *(c["counterpart"] or {}).values()))).casefold()][:limit]
@@ -190,23 +203,29 @@ def conversation(thread_id: uuid.UUID, session: Session = Depends(get_db),
 
 
 @router.put("/api/gmail/conversations/{thread_id}/link")
-def link(thread_id: uuid.UUID, body: TargetBody, session: Session = Depends(get_db)) -> dict[str, Any]:
+def link(thread_id: uuid.UUID, body: TargetBody, session: Session = Depends(get_db),
+         account: gmail_account.GmailAccount = Depends(account_for)) -> dict[str, Any]:
     """Links the conversation to a job or application (replacing any link). Never changes the application."""
     try:
+        gmail_sync.lock_state(session)
         gmail_matching.link(session, thread_id, job_id=body.job_id, discovered_job_id=body.discovered_job_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
+    _settle(session, account)
     session.commit()
     return gmail_matching.summaries(session, [thread_id])[thread_id]
 
 
 @router.delete("/api/gmail/conversations/{thread_id}/link")
-def unlink(thread_id: uuid.UUID, session: Session = Depends(get_db)) -> dict[str, Any]:
+def unlink(thread_id: uuid.UUID, session: Session = Depends(get_db),
+           account: gmail_account.GmailAccount = Depends(account_for)) -> dict[str, Any]:
     """Removes the link; that job is never linked or suggested automatically again for this conversation."""
     try:
+        gmail_sync.lock_state(session)
         gmail_matching.unlink(session, thread_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
+    _settle(session, account)
     session.commit()
     return gmail_matching.summaries(session, [thread_id])[thread_id]
 
@@ -225,12 +244,15 @@ def reject(thread_id: uuid.UUID, body: TargetBody, session: Session = Depends(ge
 
 
 @router.post("/api/gmail/conversations/{thread_id}/lead", status_code=201)
-def save_lead(thread_id: uuid.UUID, body: JobCreate, session: Session = Depends(get_db)) -> dict[str, Any]:
+def save_lead(thread_id: uuid.UUID, body: JobCreate, session: Session = Depends(get_db),
+              account: gmail_account.GmailAccount = Depends(account_for)) -> dict[str, Any]:
     """Saves a job lead (Saved jobs) from the conversation and links it. No application is created."""
     try:
+        gmail_sync.lock_state(session)
         job_id = gmail_matching.save_lead(session, thread_id, body)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
+    _settle(session, account)
     session.commit()
     return {"job_id": str(job_id), **gmail_matching.summaries(session, [thread_id])[thread_id]}
 
@@ -248,16 +270,40 @@ def set_state(thread_id: uuid.UUID, body: StateBody, session: Session = Depends(
 
 @router.post("/api/gmail/messages/{message_id}/classification")
 def correct_message(message_id: uuid.UUID, body: ClassificationBody,
-                    session: Session = Depends(get_db)) -> dict[str, Any]:
+                    session: Session = Depends(get_db),
+                    account: gmail_account.GmailAccount = Depends(account_for)) -> dict[str, Any]:
     """Corrects a received message's category and what it asks (null category = automatic again)."""
     try:
+        gmail_sync.lock_state(session)
         gmail_tracking.correct_message(session, message_id, body.category, body.action, gmail_sync.utcnow())
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    _settle(session, account)
     session.commit()
     return {"ok": True}
+
+
+@router.post("/api/gmail/conversations/{thread_id}/hide")
+def hide(thread_id: uuid.UUID, body: HideBody | None = None, session: Session = Depends(get_db)) -> dict[str, bool]:
+    """Hides the conversation from the Dashboard until a newer incoming message. Its state, link and history stay, and
+    nothing changes in Gmail."""
+    return _hide(session, thread_id, True, body.seen if body else None)
+
+
+@router.post("/api/gmail/conversations/{thread_id}/unhide")
+def unhide(thread_id: uuid.UUID, session: Session = Depends(get_db)) -> dict[str, bool]:
+    return _hide(session, thread_id, False, None)
+
+
+def _hide(session: Session, thread_id: uuid.UUID, hidden: bool, seen: datetime | None) -> dict[str, bool]:
+    try:
+        now_hidden = gmail_tracking.hide(session, thread_id, hidden, seen, gmail_sync.utcnow())
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    session.commit()
+    return {"hidden": now_hidden}
 
 
 @router.post("/api/gmail/conversations/{thread_id}/{action}")

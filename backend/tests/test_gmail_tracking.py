@@ -242,7 +242,9 @@ def test_upcoming_interviews_rejections_and_uncertain() -> None:
     assert (r.state, r.category) == ("uncertain", "uncertain")
     r = thread(Msg("incoming", 0, None, relevance="employer"), Msg("outgoing", 2), Msg("incoming", 5, None))
     assert (r.state, r.category) == ("informational", "follow_up")  # the applicant has answered: they know what it is
-    assert thread(Msg("incoming", 0, None), Msg("outgoing", 2)).state == "waiting_for_employer"
+    # an answer is due only when one was asked for: replying to something that asked nothing isn't waiting
+    assert thread(Msg("incoming", 0, None), Msg("outgoing", 2)).state == "informational"
+    assert thread(Msg("incoming", 0, None), Msg("outgoing", 2, signals=["sent.question"])).state == "waiting_for_employer"
 
 
 def test_decisions_hold_until_a_newer_incoming_message() -> None:
@@ -265,3 +267,120 @@ def test_corrections_feed_the_conversation_state() -> None:
     assert r.state == "informational"  # corrected to need nothing
     assert thread(Msg("incoming", 0, "confirmation"), decision="waiting_for_employer", decided=1).state == \
         "waiting_for_employer"
+
+
+# --- completed assessments, generic interview wording, advertising (Dashboard email) ---
+
+@pytest.mark.parametrize("subject, body", [
+    ("We received your completed coding assessment", "Hi Alex, Acme Robotics has received your completed assessment. If you "
+     "have questions, please contact support."),
+    ("Assessment update", "You have successfully completed the Acme Robotics coding challenge."),
+    ("Assessment update", "You’ve completed the technical assessment. Our team will review it."),
+    ("Assessment Completed", "No further action is needed."),
+    ("Thank you", "Thank you for completing our online assessment. Please take our feedback survey."),
+    ("Update", "Your assessment has been submitted. We will let you know about next steps."),
+])
+def test_a_completion_confirmation_asks_for_nothing(subject: str, body: str) -> None:
+    r = classify(body, subject, sender="no-reply@tests.example", relevance="recruiting_system")
+    assert (r.category, r.action, r.deadline_on) == ("assessment", None, None)
+    assert any(s.startswith("completed.") for s in r.signals)
+
+
+@pytest.mark.parametrize("body", [
+    "Please complete the coding assessment. Once you have completed the assessment, we will review it.",
+    "Reminder: you have not completed your assessment. Please complete the assessment by December 28.",
+    "Please make sure you have completed the online assessment by December 28.",
+    "We received your first assessment. Please complete the second assessment by December 28.",
+    "Have you received your assessment link? Please complete the coding test using it.",
+])
+def test_open_assessments_are_not_completed(body: str) -> None:
+    r = classify(body, "Assessment")
+    assert (r.category, r.action) == ("assessment", "task")
+
+
+def test_a_completion_with_an_interview_request_is_the_interview() -> None:
+    r = classify("Thank you for completing the coding assessment. We would like to invite you to an interview. Please "
+                 "share your availability.", "Next steps")
+    assert (r.category, r.action) == ("interview", "reply") and "completed.thanks" in r.signals
+
+
+@pytest.mark.parametrize("body", [
+    "Your application was submitted. Next step: schedule an interview and prepare for the first round.",
+    "Your application has been submitted to Acme Robotics. Schedule your interview prep session: get tips for the technical "
+    "interview.",
+    "We received your application. Some employers let you schedule an interview right away.",
+])
+def test_promotional_interview_wording_in_a_confirmation_is_no_invitation(body: str) -> None:
+    r = classify(body, "Application submitted", sender="apply@jobboard.example", relevance="job_board")
+    assert (r.category, r.action) == ("confirmation", None)
+    assert not any(s.startswith("interview.") for s in r.signals)
+
+
+@pytest.mark.parametrize("body, relevance", [
+    ("We received your application and would like to invite you to an interview.", "job_board"),
+    ("We received your application. Are you available for a phone interview this week?", "content"),
+    ("Your application was received. Please schedule your interview using this page.", "recruiting_system"),
+    ("Your application was received. Your interview is scheduled for December 29 at 2:00 PM ET.", "job_board"),
+])
+def test_genuine_invitations_next_to_a_confirmation_still_count(body: str, relevance: str) -> None:
+    r = classify(body, "Your application", relevance=relevance)
+    assert r.category == "interview" and (r.action or r.interview_at)
+
+
+def test_automated_advertising_is_not_recruiter_outreach() -> None:
+    ad = classify("New opportunity at Acme Robotics! Are you interested in a new role?", "A new role", sender="no-reply@board.example")
+    assert (ad.category, ad.action) == ("outreach", None) and "marketing.automated" in ad.signals
+    person = classify("I came across your profile and have a new role. Are you interested in a new role?", "A role",
+                      sender="no-reply@board.example")
+    assert (person.category, person.action) == ("outreach", "task")
+    digest = classify("Acme is hiring. 25 new jobs for engineers. See all.", "This week", sender="jobs@board.example")
+    assert digest.category is None and digest.signals == ["marketing.digest"]
+    assert thread(Msg("incoming", 0, None, signals=["marketing.digest"])).state == "informational"
+    assert classify("Acme is hiring. 25 new jobs for engineers.", "Hi", sender="sam@staffing.example").signals == []
+
+
+def test_the_applicants_own_message_says_whether_an_answer_is_due() -> None:
+    def sent(body: str) -> list[str]:
+        return t.classify({"subject": "Re: Role", "body": body}, "outgoing", RECEIVED).signals
+    assert sent("Thanks, got it.") == []
+    assert sent("Thanks! When would the team like to talk?") == ["sent.question"]
+    assert sent("Thank you, but I'm no longer interested.") == ["sent.decline"]
+    asked = Msg("incoming", 0, "outreach", "reply")
+    assert thread(asked, Msg("outgoing", 1, signals=["sent.decline"])).state == "informational"
+    assert thread(Msg("incoming", 0, "rejection"), Msg("outgoing", 1)).state == "informational"
+    assert thread(Msg("incoming", 0, "interview", "reply"), Msg("outgoing", 1), Msg("incoming", 2, None)).state == \
+        "informational"  # they answered: no longer waiting
+
+
+def test_answers_filed_under_another_conversation_count_as_replies_only() -> None:
+    messages = [Msg("incoming", 0, "interview", "reply", signals=["interview.x"], id=0)]
+    now = RECEIVED + timedelta(hours=50)
+    assert t.thread_state(messages, None, None, now, [Msg("outgoing", 1, id="o")]).state == "waiting_for_employer"
+    r = t.thread_state(messages, None, None, now, [Msg("outgoing", 1, id="o"), Msg("incoming", 2, "request", "task", id="i")])
+    assert (r.state, r.action_message_id, set(r.effective)) == ("informational", None, {0})
+
+
+def test_stored_excerpts_are_classified_again_without_losing_what_the_full_text_gave() -> None:
+    before = Msg("incoming", 0, "request", "task", signals=["request.form"], deadline_on=date(2026, 12, 28))
+    kept = {"from": {"address": "talent@acme.example"}, "subject": "Next steps", "excerpt": "Hello Alex, thanks for your time.",
+            "deadline_text": "Return the form by December 28."}
+    r = t.classify(kept, "incoming", RECEIVED, "content", previous=before)
+    assert (r.category, r.action, r.deadline_on, r.deadline_text) == \
+        ("request", "task", date(2026, 12, 28), "Return the form by December 28.")
+    # what the current rules refuse in the text that is there doesn't stay; the confirmation was outside the excerpt
+    before = Msg("incoming", 0, "interview", "reply", signals=["confirmation.received", "interview.schedule"])
+    kept = {"from": {"address": "apply@board.example"}, "subject": "Acme Robotics",
+            "excerpt": "Next step: schedule https://click.board.example/x?y=1 your interview"}
+    r = t.classify(kept, "incoming", RECEIVED, "job_board", previous=before)
+    assert (r.category, r.action, r.signals) == ("confirmation", None, ["confirmation.received"])
+    assert "http" not in r.excerpt
+
+
+def test_display_excerpts_drop_links_greetings_and_boilerplate() -> None:
+    raw = ("Coding assessment Hi Alex, Acme Robotics received your assessment. View it (https://click.mail.example/ls/"
+           "click?upn=abc123) [image: Logo] ======  \u200b\u200b Thanks for your time. You are receiving this email because "
+           "you applied. Unsubscribe here.")
+    shown = t.display_excerpt(raw, "Coding assessment")
+    assert shown == "Acme Robotics received your assessment. View it Thanks for your time."
+    assert t.display_excerpt("Unsubscribe here.") == "Unsubscribe here."  # never emptied
+    assert t.display_excerpt(None) is None

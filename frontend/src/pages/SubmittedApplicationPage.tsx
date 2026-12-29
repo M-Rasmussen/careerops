@@ -134,9 +134,9 @@ export function SubmittedApplicationPage() {
 
 function Standing({ linked, followUp, loading }: { linked: GmailConversation[]; followUp: string | null; loading: boolean }) {
   const now = today();
-  const action = linked.filter((c) => c.state === "needs_action" || c.state === "reply_sent" || c.state === "uncertain");
+  const action = linked.filter((c) => !c.repeated && (c.state === "needs_action" || c.state === "reply_sent" || c.state === "uncertain"));
   const waiting = linked.filter((c) => c.state === "waiting_for_employer");
-  const events = linked.filter((c) => c.interview_at || c.interview_on || c.deadline_on || c.deadline_text);
+  const events = linked.filter((c) => !c.repeated && (c.interview_at || c.interview_on || c.deadline_on || c.deadline_text));
   const items: ReactNode[] = [];
   for (const c of action) {
     const what = c.state === "uncertain" ? "Check this email" : c.state === "reply_sent"
@@ -158,10 +158,10 @@ function Standing({ linked, followUp, loading }: { linked: GmailConversation[]; 
     items.push(<li key="follow-up" className={followUp < now ? "warn-text" : undefined}>
       <strong>Follow up {followUp < now ? "was due" : "on"} {formatDate(followUp)}</strong></li>);
   }
-  const waitingSince = waiting.length ? waiting.map((c) => c.last_message_at).sort().at(-1)! : null;
+  const waitingSince = waiting.length ? waiting.map((c) => c.replied_at ?? c.last_message_at).sort().at(-1)! : null;
   return (
     <>
-      {action.length === 0 && waitingSince && <p><strong>Waiting for the employer</strong> since your message on {formatDate(waitingSince)}.</p>}
+      {action.length === 0 && waitingSince && <p><strong>Waiting for the employer</strong> since your message of {formatDateTime(waitingSince)}.</p>}
       {action.length === 0 && !waitingSince && !loading && <p className="muted">Nothing needs your action in the linked email.</p>}
       {items.length > 0 && <ul className="reasons">{items}</ul>}
     </>

@@ -84,7 +84,7 @@ function evidence(l: GmailLink): string {
   return l.evidence.map((e) => EVIDENCE[e] ?? e).join(" + ");
 }
 
-function LinkPicker({ busy, onPick }: { busy: boolean; onPick: (t: GmailLinkTarget) => void }) {
+export function LinkPicker({ busy, onPick }: { busy: boolean; onPick: (t: GmailLinkTarget) => void }) {
   const data = useData();
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
@@ -113,7 +113,7 @@ function LinkPicker({ busy, onPick }: { busy: boolean; onPick: (t: GmailLinkTarg
   );
 }
 
-function LeadForm({ busy, onSave }: {
+export function LeadForm({ busy, onSave }: {
   busy: boolean; onSave: (lead: { company: string; title: string; posting_url: string | null }) => void;
 }) {
   const [company, setCompany] = useState("");
@@ -257,10 +257,11 @@ export function Conversation({ c, busy, run }: { c: GmailConversation; busy: boo
   const name = c.subject || "conversation";
   const decide = (action: "handled" | "dismiss" | "reopen") => void run(() => data.decideGmailConversation(c.id, action));
   return (
-    <li>
+    <li id={`conversation-${c.id}`}>
       <div className="gmail-message-head">
         <span className={`badge badge-gmail-${state}`}>{CONVERSATION_STATES[state]}</span>
-        {c.category && <span className="badge">{CATEGORIES[c.category]}</span>}
+        {c.category && <span className="badge">{c.completed ? "Assessment completed" : CATEGORIES[c.category]}</span>}
+        {c.hidden && <span className="badge">Hidden from the Dashboard</span>}
         <span className="muted small">
           {formatDateTime(c.last_message_at)} · {c.message_count} {c.message_count === 1 ? "message" : "messages"}
         </span>
@@ -292,6 +293,8 @@ export function Conversation({ c, busy, run }: { c: GmailConversation; busy: boo
           {c.interview_text && <span className="muted"> — {c.interview_text}</span>}
         </p>
       )}
+      {c.repeated && <p className="small muted">A newer reminder asks for the same task; the Dashboard shows that one.</p>}
+      {c.resolved && <p className="small muted">Completed: the employer's confirmation came in another conversation.</p>}
       {state === "reply_sent" && (
         <p className="small muted">
           You replied, but {OPEN_WORK[c.category ?? "request"] ?? "the request"} isn't done by replying. Mark it handled
@@ -314,6 +317,10 @@ export function Conversation({ c, busy, run }: { c: GmailConversation; busy: boo
             <button type="button" className="btn btn-small btn-ghost" disabled={busy} aria-label={`Dismiss: ${name}`}
               onClick={() => decide("dismiss")}>Dismiss</button>
           </>
+        )}
+        {c.hidden && (
+          <button type="button" className="btn btn-small" disabled={busy} aria-label={`Show on the Dashboard: ${name}`}
+            onClick={() => void run(() => data.unhideGmailConversation(c.id))}>Show on the Dashboard</button>
         )}
         <label className="small">Correct the state{" "}
           <select aria-label={`Correct the state: ${name}`} value="" disabled={busy} onChange={(e) => {
