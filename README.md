@@ -87,8 +87,8 @@ cp .env.example .env        # then set POSTGRES_PASSWORD
 - Interactive API documentation: http://127.0.0.1:8000/docs
 - Health check: http://127.0.0.1:8000/health
 
-Ports are bound to localhost; change `WEB_PORT` or `API_PORT` in `.env` if they're taken. Database migrations run when the
-API starts. To load the curated employer list (names and domains only, safe to re-run):
+Ports are bound to localhost; change `WEB_PORT` or `API_PORT` in `.env` if they're taken. A new database gets its schema
+when the API starts; see [Schema changes](#schema-changes) for existing ones. To load the curated employer list (names and domains only, safe to re-run):
 
 ```bash
 docker compose exec api python -m scripts.seed_companies
@@ -159,6 +159,18 @@ Persistence is not a backup: a deleted volume or a corrupted database needs a se
 - `./scripts/restore.sh <dump>` restores into the **live** database. You must type the database name to confirm. The script stops the API during the restore and always starts it again afterwards.
 - Every restore first checks the archive is readable and then runs as a single transaction: if it fails, the target is left exactly as it was (a new scratch database is dropped again).
 - `./scripts/verify_backup.sh` proves the round trip with synthetic data only: it fills a scratch database (document versions, a master, an application copy, selections, a submitted application, deduplicated files), backs it up and restores it with the two scripts above into a second scratch database, then compares every document, version, file (bytes re-hashed), selection, constraint and trigger, downloads every version, and checks the restored library still works and enforces its rules. Both scratch databases (`careerops_backupcheck_*`) and the dump are always removed; development and test data are never touched.
+
+### Schema changes
+
+- **Deploying:** `./scripts/start.sh` runs `./scripts/migrate.sh` before starting the new version. When migrations are
+  pending, it stops the API, takes a backup, restores it into a scratch database and compares every table (except Gmail
+  data, which backups leave out), rehearses the migration there, and only then migrates the live database. A failure at
+  any step leaves the live schema as it was.
+- Any other way of migrating an existing database is refused, including `alembic upgrade` by hand and
+  `docker compose up` with a new image: the API then stops with a message until `./scripts/start.sh` is run.
+- **Rehearsing:** `./scripts/scratch.sh create careerops_regress_<name>`, then
+  `./scripts/scratch.sh run careerops_regress_<name> alembic upgrade head`, then `./scripts/scratch.sh drop …`. It asks
+  the server which database it is connected to first. The copy holds your personal data, so drop it when done.
 
 ## Tests
 

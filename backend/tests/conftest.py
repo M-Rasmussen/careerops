@@ -35,6 +35,7 @@ os.environ["DISCOVERY_MIN_RESYNC_MINUTES"] = "0"  # tests re-run discovery back 
 from app.api.discovery import get_run_executor  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import get_db, get_session_factory  # noqa: E402
+from app.db_guard import SCRATCH, require_scratch  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services.career_discovery import SiteFetcher, run_tasks  # noqa: E402
 
@@ -64,6 +65,8 @@ def _ensure_test_database() -> None:
     settings = get_settings()
     if TEST_DB_NAME == settings.db_name:
         raise RuntimeError("TEST_POSTGRES_DB must differ from POSTGRES_DB; refusing to run tests")
+    if not SCRATCH.fullmatch(TEST_DB_NAME):
+        raise RuntimeError(f"TEST_POSTGRES_DB must be a scratch name ({SCRATCH.pattern}); refusing to run tests")
     admin = create_engine(settings.database_url(), isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
         exists = conn.execute(
@@ -86,6 +89,8 @@ def engine() -> Iterator[Engine]:
         get_settings().database_url(TEST_DB_NAME),
         connect_args={"options": "-c timezone=UTC"},
     )
+    with eng.connect() as conn:
+        require_scratch(conn, TEST_DB_NAME)  # what the tests will really write to
     yield eng
     eng.dispose()
 

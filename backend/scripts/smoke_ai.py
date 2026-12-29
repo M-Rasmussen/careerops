@@ -18,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import get_ai_settings, get_settings
 from app.db import get_db, get_session_factory
+from app.db_guard import require_scratch
 from app.main import app
 
 SMOKE_DB = os.environ.get("SMOKE_POSTGRES_DB", "careerops_smoke")
@@ -54,6 +55,8 @@ def main() -> int:
     command.upgrade(cfg, "head")
 
     engine = create_engine(settings.database_url(SMOKE_DB), connect_args={"options": "-c timezone=UTC"})
+    with engine.connect() as conn:
+        require_scratch(conn, SMOKE_DB)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
 
     def smoke_db():

@@ -28,7 +28,8 @@ cleanup() {
     docker compose exec -T db sh -c "dropdb -U \"\$POSTGRES_USER\" '$target'" </dev/null || true
   fi
   if [[ -n "$api_stopped" ]]; then
-    docker compose up -d --wait api || echo "Start the API again with: docker compose up -d api" >&2
+    # an older dump may need migrations (scripts/migrate.sh backs up and rehearses them first)
+    { ./scripts/migrate.sh && docker compose up -d --wait api; } || echo "Start the API again with: docker compose up -d api" >&2
   fi
   [[ $status -eq 0 ]] || echo "Restore failed; '$target' is unchanged." >&2
 }

@@ -49,12 +49,12 @@ Cover letters, Gmail, submitted-application tracking and the current résumé pr
 Repository layout:
 ```
 compose.yaml, compose.gpu.yaml   db (postgres:17), api, web, optional ollama (profile local-ai)
-scripts/                         start, stop, test, backup, restore, verify_backup
+scripts/                         start, stop, test, backup, restore, verify_backup, migrate, scratch
 backend/app/api/                 route handlers
 backend/app/services/            business logic, workers, renderers; resume/ = resume import parser
 backend/app/agent/               model providers, prompts, schemas, checks, OAuth clients, Gmail API client
 backend/app/seed/                curated employers
-backend/app/{config,db,main,models,schemas}.py
+backend/app/{config,db,db_guard,main,models,schemas}.py
 backend/alembic/versions/        migrations (0001-0044)
 backend/scripts/                 maintenance and benchmark commands (python -m scripts.<name>)
 backend/tests/                   pytest
@@ -65,6 +65,11 @@ docs/                            features/, development/, design/, benchmarks/, 
 ## Non-negotiable correctness and safety
 - Never treat a container filesystem as durable storage; use named Docker volumes for the database.
 - Never run `docker compose down -v`, `docker volume prune`, or destructive SQL without explicit user approval.
+- **Live schema changes and rehearsals** (`app/db_guard.py`, enforced in `alembic/env.py`):
+  - The live schema changes only through `./scripts/start.sh` (→ `scripts/migrate.sh`: verified backup, rehearsal on the restored copy, then the migration), and only when the user has approved the deployment. Never run `alembic upgrade`, `downgrade` or `stamp` on it directly, never set `LIVE_MIGRATION` by hand, never weaken the guard. A live downgrade needs the user's explicit approval.
+  - Rehearse migrations and run destructive checks only with `./scripts/scratch.sh create|run|drop careerops_regress_<name>` (or in pytest, on its own scratch databases). Code that writes to a scratch database calls `db_guard.require_scratch` first: the server's `current_database()` decides, never a variable or a URL. Live, unrecognized or mismatched = refused.
+  - CareerOps reads `POSTGRES_DB` and ignores `DATABASE_URL`. `docker compose run api <command>` runs the entrypoint first; use `--entrypoint`.
+  - Backups leave out Gmail data, so a migration that rewrites or drops `gmail_*` data needs its own safeguard, agreed with the user first.
 - Backups are separate from persistence. Include a tested `pg_dump` / restore process before real personal data is imported.
 - Persist all application records and, later, agent execution/checkpoint data in PostgreSQL.
 - Keep secrets in ignored `.env` or secret stores; commit `.env.example` only.

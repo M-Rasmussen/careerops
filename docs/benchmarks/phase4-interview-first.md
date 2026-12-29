@@ -29,9 +29,11 @@ competitive résumé. This procedure compares `resume-draft-v10` / `resume-revis
         {"name": "B-rev", "application_id": "<application B>", "task": "revise", "base_draft_id": "<B's current draft>",
          "requests": [{"message_id": "<the request's message>", "checklist": [...]}]}]
 
-3. Run both prompt sets with the configured writer model, against the scratch copy (`DATABASE_URL` pointing at it):
+3. Run both prompt sets with the configured writer model, against the scratch copy (`app.db_guard`
+   checks the database really connected to; CareerOps ignores `DATABASE_URL`, so never use it to choose one):
 
-       docker compose run --rm --no-deps -e DATABASE_URL=<scratch url> api \
+       docker compose run --rm --no-deps -e POSTGRES_DB=careerops_regress_phase4 -v ~/careerops-private:/cases:ro \
+         -v <output folder>:/out --entrypoint python api -m app.db_guard careerops_regress_phase4 \
          python -m scripts.resume_regression /cases/phase4-cases.json /out/phase4.jsonl \
          --models <GENERATION_WRITER_MODEL> --prompts v10,v11
 
@@ -54,7 +56,7 @@ competitive résumé. This procedure compares `resume-draft-v10` / `resume-revis
 
 5. Drop the scratch database when finished:
 
-       docker compose exec db sh -c 'dropdb -U "$POSTGRES_USER" careerops_regress_phase4'
+       scripts/scratch.sh drop careerops_regress_phase4
 
 ## Result (2026-12-17)
 
