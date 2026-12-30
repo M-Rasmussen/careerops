@@ -2,8 +2,9 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import create_engine, pool
+from sqlalchemy.exc import DBAPIError
 
-from app import models  # noqa: F401  (registers tables on Base.metadata)
+from app import db_guard, models  # noqa: F401  (registers tables on Base.metadata)
 from app.config import get_settings
 from app.db import Base
 
@@ -30,11 +31,18 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(_database_url(), poolclass=pool.NullPool)
+    url = _database_url()
+    engine = create_engine(url, poolclass=pool.NullPool)
     with engine.connect() as connection:
+        db_guard.protect(connection, str(url.database), context.get_revision_argument)
         context.configure(connection=connection, target_metadata=target_metadata)
-        with context.begin_transaction():
-            context.run_migrations()
+        try:
+            with context.begin_transaction():
+                context.run_migrations()
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) == "25006":  # read-only transaction: see db_guard.protect
+                raise SystemExit(db_guard.REFUSED.format(url.database)) from None
+            raise
     engine.dispose()
 
 

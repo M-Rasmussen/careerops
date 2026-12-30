@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ApplicationPreparation, GmailConversation, LibraryDocument, SubmittedDocuments } from "../types";
-import { renderAt, spiedAdapter } from "./render";
+import { gmailConversation, renderAt, spiedAdapter } from "./render";
 
 const AT = "2026-12-01T10:00:00+00:00";
 const VERSION = { id: "v1", version_no: 1, original_filename: "resume.pdf", media_type: "application/pdf", size_bytes: 9,
@@ -25,13 +25,8 @@ const SENT: SubmittedDocuments = {
   ],
   choices: { resume: [{ document: DOC, version: VERSION }, { document: MASTER, version: MASTER.latest_version }], cover_letter: [] },
 };
-const conversation = (over: Partial<GmailConversation>): GmailConversation => ({
-  id: "c", category: "assessment", state: "needs_action", decision: null, message_count: 1, last_message_at: AT,
-  last_direction: "incoming", in_spam: false, replied_at: null, subject: "S", counterpart: { name: "Acme Talent", address: "talent@acme.example" },
-  excerpt: null, deadline_on: null, deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null,
-  interview_text: null, gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, link: null, suggestions: [],
-  rejected: [], ...over,
-});
+const conversation = (over: Partial<GmailConversation>) => gmailConversation({
+  category: "assessment", state: "needs_action", last_message_at: AT, counterpart: { name: "Acme Talent", address: "talent@acme.example" }, ...over });
 const TARGET = { kind: "submitted_application" as const, company: "Acme Robotics", title: "QA Lead", job_id: "j1",
   discovered_job_id: null, application_id: "a1", application_status: "interviewing", closed: false };
 

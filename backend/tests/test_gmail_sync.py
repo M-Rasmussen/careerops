@@ -51,10 +51,12 @@ class Mailbox:
 
     def add(self, mid: str, thread: str, when: datetime, *, sender: str, to: str = ME, subject: str,
             labels: tuple[str, ...] = ("INBOX",), body: str = "", html: str | None = None, calendar: str | None = None,
-            attachment: bool = False, bulk: bool = False, cc: str | None = None) -> None:
+            attachment: bool = False, bulk: bool = False, cc: str | None = None, message_id: str | None = None,
+            in_reply_to: str | None = None) -> None:
         headers = [{"name": "From", "value": sender}, {"name": "To", "value": to}, {"name": "Subject", "value": subject}]
         if cc:
             headers.append({"name": "Cc", "value": cc})
+        headers += [{"name": n, "value": v} for n, v in (("Message-ID", message_id), ("In-Reply-To", in_reply_to)) if v]
         if bulk:
             headers.append({"name": "List-Unsubscribe", "value": "<mailto:unsubscribe@example.com>"})
         parts: list[dict[str, Any]] = []
@@ -739,7 +741,6 @@ def test_messages_stored_before_classification_are_reclassified_and_minimized(en
         s.commit()
     env.clock.now += timedelta(minutes=15)
     calls = len(env.box.calls)
-    env.box.fail = lambda path, q: 404 if path == "/messages/m-ats" else None  # gone from Gmail: what was kept
     assert env.run() == "done"
     m = env.stored()["m-ats"]
     assert (m.category, m.action, m.deadline_on, m.rule_version) == \
@@ -749,32 +750,33 @@ def test_messages_stored_before_classification_are_reclassified_and_minimized(en
     assert content["deadline_text"] == "Please complete the HackerRank assessment by December 5."
     t = threads(env)["t-ats"]
     assert (t.action_state, t.deadline_on) == ("needs_action", date(2026, 12, 5))
-    assert env.state().progress["classified"] == 1 and "reread" not in env.state().progress
-    assert ("/messages/m-ats", {"format": ["full"]}) in env.box.calls[calls:]
+    assert env.state().progress["classified"] == 1
+    assert [p for p, _ in env.box.calls[calls:]] == ["/profile"]  # nothing is read from Gmail again
 
 
-def test_a_rule_change_reads_messages_inside_the_window_again(env: Env) -> None:
+def test_a_rule_change_classifies_what_is_stored_and_never_reads_gmail_again(env: Env) -> None:
     fill(env.box)
-    env.box.add("m-old", "t-old", START - days(29), sender="Acme Talent <talent@acme.example>",
-                subject="Your application for QA Engineer", body="Thank you for applying to Acme.")
+    env.box.add("m-req", "t-req", START - days(2), sender="Acme Talent <talent@acme.example>",
+                subject="Your application for QA Engineer", body="Thank you for applying. Job ID: R-55501",
+                html='<a href="https://boards.greenhouse.io/x/jobs/7000001?utm_source=mail">View the job</a>')
     env.start()
     env.run()
-    with env.factory() as s:  # as if stored by earlier rules: minimized, no posting references
-        s.execute(update(GmailMessage).values(rule_version=1))
+    before = env.stored()
+    with env.factory() as s:
+        corrected = s.get(GmailMessage, before["m-spam"].id)
+        corrected.manual_category, corrected.manual_action = "assessment", "task"
+        s.execute(update(GmailMessage).values(rule_version=2))
         s.commit()
-    env.box.messages["m-ats"]["payload"]["parts"] = [
-        {"mimeType": "text/plain", "body": {"data": _b64("Thank you for applying. Job ID: R-55501")}},
-        {"mimeType": "text/html", "body": {"data": _b64(
-            '<a href="https://boards.greenhouse.io/x/jobs/7000001?utm_source=mail">View the job</a> '
-            '<a href="https://careers.example.com/jobs/status?token=SECRET">Your status</a>')}}]
-    env.clock.now += days(2)  # m-old is now outside the 30-day window
+    env.clock.now += timedelta(minutes=15)
     calls = len(env.box.calls)
     assert env.run() == "done"
-    reread = [p for p, q in env.box.calls[calls:] if q.get("format") == ["full"]]
-    assert "/messages/m-ats" in reread and "/messages/m-old" not in reread  # never past the window
-    assert env.content("m-ats")["refs"] == {"urls": ["boards.greenhouse.io/x/jobs/7000001"], "ids": ["R55501"]}
-    assert env.content("m-old")["refs"] == {"urls": [], "ids": []}
-    assert all(m.rule_version == gmail_tracking.RULE_VERSION for m in env.stored().values())
+    assert [p for p, _ in env.box.calls[calls:]] == ["/profile"]
+    after = env.stored()
+    assert all(m.rule_version == gmail_tracking.RULE_VERSION for m in after.values())
+    assert {k: (m.category, m.action, m.interview_at) for k, m in after.items()} == \
+        {k: (m.category, m.action, m.interview_at) for k, m in before.items()}
+    assert (after["m-spam"].manual_category, after["m-spam"].manual_action) == ("assessment", "task")
+    assert env.content("m-req")["refs"] == {"urls": ["boards.greenhouse.io/x/jobs/7000001"], "ids": ["R55501"]}
 
 
 def test_decisions_and_reopening(api: TestClient, env: Env) -> None:
@@ -911,3 +913,174 @@ def test_every_completed_run_matches_and_linked_conversations_outlive_retention(
     env.clock.now += days(100)
     env.run()
     assert "t-ats" in threads(env) and "t-html" not in threads(env)  # linked: kept; unlinked informational: deleted
+
+
+# --- Dashboard email: hiding, replies, completed and repeated tasks ---
+
+ACME = "Acme Talent <talent@acme.example>"
+
+
+def read(env: Env, thread: str) -> dict[str, Any]:
+    with env.factory() as s:
+        return gmail_tracking.conversations(s, env.account.data_sealer(), ME, None, 1, thread_id=threads(env)[thread].id)[0]
+
+
+def step(env: Env, minutes: int = 15) -> None:
+    env.clock.now += timedelta(minutes=minutes)
+    assert env.run() == "done"
+
+
+def test_a_hidden_conversation_returns_only_with_a_new_incoming_message(api: TestClient, env: Env) -> None:
+    api.post("/api/gmail/sync/start")
+    fill(env.box)
+    env.run()
+    item = next(i for i in api.get("/api/gmail/conversations").json() if i["subject"] == "An opportunity at Example Labs")
+    url = f"/api/gmail/conversations/{item['id']}"
+    calls = len(env.box.calls)
+    assert api.post(f"{url}/hide", json={"seen": item["last_message_at"]}).json() == {"hidden": True}
+    assert len(env.box.calls) == calls  # nothing happens in Gmail
+
+    def listed(**params: Any) -> bool:
+        return item["id"] in {i["id"] for i in api.get("/api/gmail/conversations", params=params).json()}
+    assert not listed(hidden=False) and listed(hidden=True) and listed()
+    assert api.get("/api/gmail").json()["tracking"]["hidden"] == 1
+    assert api.get(url).json()["state"] == item["state"]  # only hidden: not handled, dismissed or unlinked
+
+    step(env)  # nothing new
+    with env.factory() as s:
+        s.execute(update(GmailMessage).values(rule_version=2))  # classified again
+        s.commit()
+    env.box.relabel("m-inmail", add=("SPAM",))  # the same message, changed
+    step(env)
+    env.box.add("m-mine", "t-inmail", env.clock.now, sender=ME, to="LinkedIn <inmail-hit-reply@linkedin.com>",
+                subject="Re: An opportunity", labels=("SENT",), body="Thanks.")
+    step(env)
+    assert not listed(hidden=False)  # the applicant's own message doesn't bring it back
+    env.box.add("m-next", "t-inmail", env.clock.now, sender="LinkedIn <inmail-hit-reply@linkedin.com>",
+                subject="Re: An opportunity at Example Labs", body="Could you share your availability this week?")
+    step(env)
+    assert listed(hidden=False) and api.get("/api/gmail").json()["tracking"]["hidden"] == 0
+
+    assert api.post(f"{url}/hide", json={"seen": item["last_message_at"]}).json() == {"hidden": False}  # not seen yet
+    assert api.post(f"{url}/hide").json() == {"hidden": True}
+    assert api.post(f"{url}/unhide").json() == {"hidden": False} and listed(hidden=False)
+    assert api.post("/api/gmail/conversations/00000000-0000-0000-0000-000000000000/hide").status_code == 404
+    assert api.post(f"{url}/hide", json={"seen": "yesterday"}).status_code == 422
+
+
+def test_hiding_never_shortens_retention(env: Env) -> None:
+    fill(env.box)
+    env.start()
+    env.run()
+    with env.factory() as s:
+        for name in ("t-interview", "t-ats"):
+            gmail_tracking.hide(s, threads(env)[name].id, True, None, env.clock())
+        job = Job(id=uuid.uuid4(), company="Other Corp", title="Analyst")
+        s.add(job)
+        s.flush()
+        gmail_sync.gmail_matching.link(s, threads(env)["t-ats"].id, job_id=job.id)
+        s.commit()
+    env.clock.now += days(100)
+    env.run()
+    assert {"t-interview", "t-ats"} <= set(threads(env))  # open, and linked: kept as if they weren't hidden
+    assert threads(env)["t-ats"].hidden_through is not None
+
+
+def test_replies_in_the_conversation_or_by_reference_are_detected(env: Env) -> None:
+    env.box.add("ask", "t-ask", START - days(3), sender="Jane Recruiter <jane@talentpartners.example>",
+                subject="Software engineer interview", body="Are you available for a phone interview this week?",
+                message_id="<ask@talentpartners.example>")
+    env.box.add("other", "t-other", START - days(3), sender="Jane Recruiter <jane@talentpartners.example>",
+                subject="QA engineer interview", body="Are you available for a phone interview next week?",
+                message_id="<other@talentpartners.example>")
+    env.start()
+    env.run()
+    assert (read(env, "t-ask")["state"], read(env, "t-ask")["asks"], read(env, "t-ask")["replied_at"]) == ("needs_action", "reply", None)
+    # Gmail filed the reply elsewhere (its subject changed); In-Reply-To names the message it answers
+    env.box.add("reply", "t-split", START, sender=ME, to="Jane Recruiter <jane@talentpartners.example>", labels=("SENT",),
+                subject="Phone interview times", body="Tuesday works.", in_reply_to="<ask@talentpartners.example>")
+    step(env)
+    mine = read(env, "t-ask")
+    assert (mine["state"], mine["you_replied"], mine["replied_at"]) == ("waiting_for_employer", True, START.isoformat())
+    assert mine["employer_responded_at"] is None
+    assert read(env, "t-other")["state"] == "needs_action"  # the same recruiter, another conversation
+    assert b"talentpartners" not in (env.stored()["ask"].message_ref or "").encode()  # a keyed hash
+    env.box.add("back", "t-ask", env.clock.now, sender="Jane Recruiter <jane@talentpartners.example>",
+                subject="Re: Software engineer interview", body="Great, thank you.")
+    at = env.clock.now
+    step(env)
+    mine = read(env, "t-ask")
+    assert (mine["state"], mine["employer_responded_at"]) == ("informational", at.isoformat())
+
+
+def assessments(env: Env, *messages: tuple[str, str, float, str, str]) -> None:
+    for mid, thread, ago, subject, body in messages:
+        env.box.add(mid, thread, START - days(ago), sender=ACME, subject=subject, body=body)
+    env.start()
+    env.run()
+
+
+INVITE, AGAIN = "Complete your online assessment", "Reminder: complete your online assessment"
+
+
+def test_repeated_reminders_become_one_task_and_a_confirmation_resolves_them(env: Env) -> None:
+    assessments(env, ("a1", "t1", 9, INVITE, "Please complete the assessment. Job ID: R-1001"),
+                ("a2", "t2", 5, AGAIN, "Please complete the assessment. Job ID: R-1001"),
+                ("a3", "t3", 2, AGAIN, "Please complete the assessment. Job ID: R-1001"),
+                ("b1", "t4", 5, INVITE, "Please complete the assessment. Job ID: R-2002"))
+    assert {k: read(env, k)["repeated"] for k in ("t1", "t2", "t3", "t4")} == \
+        {"t1": True, "t2": True, "t3": False, "t4": False}  # the latest one stands for the task; R-2002 is another
+    assert len(env.stored()) == 4  # every message is kept
+    env.box.add("done", "t5", env.clock.now, sender=ACME, subject="Assessment completed",
+                body="We received your completed assessment for Job ID: R-1001.")
+    step(env)
+    assert [read(env, k)["state"] for k in ("t1", "t2", "t3", "t4")] == ["informational"] * 3 + ["needs_action"]
+    assert [read(env, k)["resolved"] for k in ("t1", "t2", "t3", "t4")] == [True, True, True, False]
+    assert (read(env, "t5")["completed"], read(env, "t5")["state"]) == (True, "informational")
+    assert read(env, "t4")["completion_hint_at"] is None  # it names another posting
+
+    env.clock.now += days(100)  # the confirmation outlives retention while a kept request rests on it
+    with env.factory() as s:
+        job = Job(id=uuid.uuid4(), company="Kept Corp", title="Analyst")
+        s.add(job)
+        s.flush()
+        gmail_sync.gmail_matching.link(s, threads(env)["t3"].id, job_id=job.id)
+        s.commit()
+    env.run()
+    assert {"t3", "t5"} <= set(threads(env)) and read(env, "t3")["state"] == "informational"
+
+
+def test_two_positions_in_one_gmail_conversation_stay_two_tasks(env: Env) -> None:
+    """Gmail puts equal subjects from one sender together, even for two applications."""
+    assessments(env, ("a1", "t1", 9, INVITE, "Please complete the assessment. Job ID: R-1001"),
+                ("b1", "t1", 9, INVITE, "Please complete the assessment. Job ID: R-2002"),
+                ("a2", "t2", 5, AGAIN, "Please complete the assessment. Job ID: R-1001"))
+    assert read(env, "t1")["repeated"] is False  # the newer reminder covers only one of the two
+    env.box.add("done", "t3", env.clock.now, sender="Acme via Tests <no-reply@codesignal.com>",
+                subject="Acme received your completed assessment", body="Acme has received your completed assessment.")
+    step(env)
+    for name in ("t1", "t2"):  # it names the employer but no position: a hint, never a conclusion
+        item = read(env, name)
+        assert (item["state"], item["resolved"], item["completion_hint_at"] is not None) == ("needs_action", False, True)
+
+
+def test_a_linked_application_ties_a_confirmation_to_its_reminder(api: TestClient, env: Env) -> None:
+    api.post("/api/gmail/sync/start")
+    assessments(env, ("a1", "t1", 9, INVITE, "Please complete the coding assessment."),
+                ("p1", "t2", 8, "Your online assessment: personality test", "Please complete the personality test."),
+                ("done", "t3", 1, "Assessment completed", "We received your completed coding assessment."))
+    assert read(env, "t1")["state"] == "needs_action"  # the same employer alone proves nothing
+    with env.factory() as s:
+        job = Job(id=uuid.uuid4(), company="Zeta", title="Analyst")
+        s.add(job)
+        s.flush()
+        s.add(Application(id=uuid.uuid4(), job_id=job.id, status="applied", applied_date=date(2026, 11, 20)))
+        s.commit()
+    for name in ("t1", "t2", "t3"):
+        assert api.put(f"/api/gmail/conversations/{threads(env)[name].id}/link", json={"job_id": str(job.id)}).status_code == 200
+    assert (read(env, "t1")["state"], read(env, "t2")["state"]) == ("informational", "needs_action")  # another kind of test
+    with env.factory() as s:
+        assert s.scalar(select(Application.status)) == "applied"  # never changed
+    done = env.stored()["done"].id  # corrected: not a completion after all
+    assert api.post(f"/api/gmail/messages/{done}/classification", json={"category": "confirmation"}).status_code == 200
+    assert read(env, "t1")["state"] == "needs_action"

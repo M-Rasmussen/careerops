@@ -1113,6 +1113,8 @@ export interface GmailTracking {
   states: Record<GmailState, number>;
   categories: Record<GmailCategory, number>;
   open: number;
+  /** Hidden from the Dashboard by you. */
+  hidden: number;
   /** Conversations linked automatically / by you, with suggestions only, and with neither. */
   links: { linked_auto: number; linked_manual: number; suggested: number; unmatched: number };
 }
@@ -1170,8 +1172,29 @@ export interface GmailConversation {
   last_message_at: string;
   last_direction: "incoming" | "outgoing";
   in_spam: boolean;
-  /** Your latest message in the conversation, if any. */
+  /** The message the subject, sender and excerpt come from (the open request, else the latest received). */
+  shown_at: string;
+  shown_direction: "incoming" | "outgoing";
+  /** Your latest message, if any (also a reply Gmail filed under another conversation). */
   replied_at: string | null;
+  /** That message answered one of theirs (false: you wrote first). */
+  you_replied: boolean;
+  /** Their latest message, when it came after yours. */
+  employer_responded_at: string | null;
+  /** What the open request asks for. */
+  asks: "reply" | "task" | null;
+  /** The latest message confirms a completed assessment. */
+  completed: boolean;
+  /** The request was completed: its confirmation came in another conversation. */
+  resolved: boolean;
+  /** A newer conversation asks for the same task. */
+  repeated: boolean;
+  /** This employer confirmed a completed assessment then, without naming the position. */
+  completion_hint_at: string | null;
+  /** Automated advertising only. */
+  marketing: boolean;
+  /** Hidden from the Dashboard until a newer message from them. */
+  hidden: boolean;
   subject: string | null;
   counterpart: { name: string; address: string } | null;
   excerpt: string | null;
@@ -1473,7 +1496,11 @@ export interface DataAdapter {
   pauseGmailSync(): Promise<GmailStatus>;
   dismissGmailWarning(): Promise<GmailStatus>;
   /** `jobId`: conversations linked to or suggested for that saved job / application. `q`: text search. */
-  listGmailConversations(states?: GmailState[], filter?: { jobId?: string; q?: string; limit?: number }): Promise<GmailConversation[]>;
+  listGmailConversations(states?: GmailState[], filter?: { jobId?: string; q?: string; limit?: number; hidden?: boolean }): Promise<GmailConversation[]>;
+  /** Hides a conversation from the Dashboard (only there; `seen` = its last_message_at as shown) or shows it again. The
+   * answer says whether it is hidden: a message newer than `seen` keeps it visible. */
+  hideGmailConversation(id: string, seen: string): Promise<{ hidden: boolean }>;
+  unhideGmailConversation(id: string): Promise<{ hidden: boolean }>;
   /** Marks a conversation handled or dismissed, or reopens it. Applications are never changed. */
   decideGmailConversation(id: string, action: "handled" | "dismiss" | "reopen"): Promise<{ state: GmailState }>;
   getGmailConversation(id: string): Promise<GmailConversationDetail>;

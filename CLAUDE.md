@@ -23,12 +23,13 @@ These are **not** loaded automatically (don't `@`-import them). Read one before 
 | AI matching (legacy, opt-in), its queue | `docs/features/ai-matching.md`, `docs/design/2D8-matching-audit.md`, `docs/design/2D9-discovery-matching-audit.md` |
 | Sign in with ChatGPT / plan usage | `docs/design/chatgpt-subscription-provider.md` |
 | Revision and section-rewrite ideas (design only, partly overtaken by the assistant's revisions) | `docs/design/2D7-resume-revisions.md` |
+| Dashboard, employer email cards, hiding, reply detection, completed or repeated tasks | `docs/features/dashboard-email.md` |
 | Core API endpoints | `docs/development/api.md` |
 | Setup, commands, backup and restore | `README.md` (public: keep it accurate, professional and free of personal data) |
 | Known inconsistencies and deferred fixes | `docs/development/maintenance-backlog.md` |
 | What this file used to contain and where it went | `docs/history/claude-md-reorganization.md` |
 
-Cover letters, Gmail, submitted-application tracking, the Dashboard and the current résumé preparation are described in this file.
+Cover letters, Gmail, submitted-application tracking and the current résumé preparation are described in this file.
 
 ## Documentation maintenance
 - This file is the central instruction file: rules, invariants, current state, index. It is not a changelog.
@@ -48,13 +49,13 @@ Cover letters, Gmail, submitted-application tracking, the Dashboard and the curr
 Repository layout:
 ```
 compose.yaml, compose.gpu.yaml   db (postgres:17), api, web, optional ollama (profile local-ai)
-scripts/                         start, stop, test, backup, restore, verify_backup
+scripts/                         start, stop, test, backup, restore, verify_backup, migrate, scratch
 backend/app/api/                 route handlers
 backend/app/services/            business logic, workers, renderers; resume/ = resume import parser
 backend/app/agent/               model providers, prompts, schemas, checks, OAuth clients, Gmail API client
 backend/app/seed/                curated employers
-backend/app/{config,db,main,models,schemas}.py
-backend/alembic/versions/        migrations (0001-0043)
+backend/app/{config,db,db_guard,main,models,schemas}.py
+backend/alembic/versions/        migrations (0001-0044)
 backend/scripts/                 maintenance and benchmark commands (python -m scripts.<name>)
 backend/tests/                   pytest
 frontend/src/                    pages/, components/, api/ (live adapter), demo/ (offline adapter), test/ (Vitest)
@@ -64,6 +65,11 @@ docs/                            features/, development/, design/, benchmarks/, 
 ## Non-negotiable correctness and safety
 - Never treat a container filesystem as durable storage; use named Docker volumes for the database.
 - Never run `docker compose down -v`, `docker volume prune`, or destructive SQL without explicit user approval.
+- **Live schema changes and rehearsals** (`app/db_guard.py`, enforced in `alembic/env.py`):
+  - The live schema changes only through `./scripts/start.sh` (→ `scripts/migrate.sh`: verified backup, rehearsal on the restored copy, then the migration), and only when the user has approved the deployment. Never run `alembic upgrade`, `downgrade` or `stamp` on it directly, never set `LIVE_MIGRATION` by hand, never weaken the guard. A live downgrade needs the user's explicit approval.
+  - Rehearse migrations and run destructive checks only with `./scripts/scratch.sh create|run|drop careerops_regress_<name>` (or in pytest, on its own scratch databases). Code that writes to a scratch database calls `db_guard.require_scratch` first: the server's `current_database()` decides, never a variable or a URL. Live, unrecognized or mismatched = refused.
+  - CareerOps reads `POSTGRES_DB` and ignores `DATABASE_URL`. `docker compose run api <command>` runs the entrypoint first; use `--entrypoint`.
+  - Backups leave out Gmail data, so a migration that rewrites or drops `gmail_*` data needs its own safeguard, agreed with the user first.
 - Backups are separate from persistence. Include a tested `pg_dump` / restore process before real personal data is imported.
 - Persist all application records and, later, agent execution/checkpoint data in PostgreSQL.
 - Keep secrets in ignored `.env` or secret stores; commit `.env.example` only.
@@ -113,7 +119,7 @@ Judge the actual impact of a change, not its size, and test to match:
 ## Current functionality
 
 Phases 1–4B and application-workflow Stages 1, 2A, 2A.1 and 2B are complete: tracker foundation, applications and Excel export, React dashboard with offline demo, optional AI job matching (local Ollama or an OpenAI-compatible provider), and **Phase 4B employer-sourced job discovery** (migrations up to 0012).
-Since then: document library, AI résumé drafts, professional knowledge, Career assistant, cover letters, discovery expansion, ChatGPT plan provider, Gmail (Phases 1-6) and submitted-application tracking (migrations up to 0043).
+Since then: document library, AI résumé drafts, professional knowledge, Career assistant, cover letters, discovery expansion, ChatGPT plan provider, Gmail (Phases 1-6) and submitted-application tracking (migrations up to 0044).
 
 **Current versions** (what new work records; stored drafts always keep their own version for reading, checks and rendering):
 
@@ -124,7 +130,7 @@ Since then: document library, AI résumé drafts, professional knowledge, Career
 | Independent résumé review | `resume-review-v1`, off (`AUTOMATIC_REVIEW = False`) |
 | Career assistant chat | `assistant-chat-v8` |
 | Cover letter | `cover-letter-v1` / `cover-letter-revise-v1`, `cover-letter-render-v1` |
-| Matching | `job-match-v4`; roles `roles-v1`; requirements `requirements-v1`; Gmail `RULE_VERSION` 2 |
+| Matching | `job-match-v4`; roles `roles-v1`; requirements `requirements-v1`; Gmail `RULE_VERSION` 3 |
 
 Under "Résumé engine and Career assistant" the sections are in the order they were built: where an earlier one names another version as the default, or describes behavior a later one changes (for example the consultation, removed in Phase 3), the table and the later section win.
 
@@ -917,7 +923,7 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   `frontend/src/test/gmailSettings.test.tsx`.
 
 **Gmail integration, Phase 3 — classification and communication tracking** (migration 0041):
-- **Fixed rules, no AI** (`services/gmail_tracking.py`, `RULE_VERSION` 1): categories offer / interview / assessment /
+- **Fixed rules, no AI** (`services/gmail_tracking.py`, `RULE_VERSION`; version 3's additions: `docs/features/dashboard-email.md`): categories offer / interview / assessment /
   request (employer request) / rejection / confirmation / outreach / follow_up / reply (the applicant's) / uncertain.
   - **The sender's own text only** (`new_text`): cut at quoted mail ("On … wrote:", Original/Forwarded, Outlook
     headers), ">" lines, a "--" / "Sent from my" signature, the first footer or marketing line after two content lines
@@ -943,12 +949,12 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
 - **Conversations** (`thread_state`, recomputed by `track` on every stored change): the applicant's messages are replies
   (after an incoming one) or follow-ups. The latest incoming request decides: not replied = **needs_action**; replied
   to a task (assessment, request, offer) = **reply_sent** (a reply doesn't complete it); replied to a reply-type
-  request (outreach, scheduling) = **waiting_for_employer**. No request: the applicant wrote last = waiting; no
-  recognized signal and the applicant hasn't written in it = **uncertain** (kept for review, whoever sent it); else
+  request (outreach, scheduling) = **waiting_for_employer**. No request: the applicant wrote last = waiting only
+  if they asked something or wrote first; no recognized signal and the applicant hasn't written in it = **uncertain** (kept for review, whoever sent it); else
   **informational**. A rejection voids earlier
   requests. A future interview or deadline makes waiting / informational **upcoming** (back to informational once
-  past). **handled** / **dismissed** are set only by the applicant and hold until a newer incoming message. Nothing is
-  inferred about completion or outcomes, and application statuses never change.
+  past). **handled** / **dismissed** are set only by the applicant and hold until a newer incoming message. An
+  assessment counts as completed only on an explicit confirmation; application statuses never change.
 - **Storage** (migration 0041, columns only): messages get category, action, signals, deadline_on/relative,
   interview_at/on, rule_version; threads get category, action_state, deadline/interview, action/event message ids,
   decision + decided_at (CHECKs). **Minimized content** (`minimize`, sealed as before): from / to / cc, subject,
@@ -986,9 +992,8 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   job-posting URLs from the text and `<a href>` links (`gmail_content._parse`; host without www + path, only `gh_jid`
   kept; nothing whose address names unsubscribe/token/login/tracking/redirect or whose query carries a personal
   parameter), and requisition ids stated with a label ("Job ID: R-12345", "Req #…") or in a known shape (JR/REQ/R-
-  digits). `RULE_VERSION` 2: stored messages from earlier rules are read again from Gmail (`messages.get`, read-only)
-  when still inside the 30-day window (the minimized content doesn't hold the body), else reclassified from what was
-  kept; the re-read runs after the account check, outside write transactions.
+  digits). When the rules change, stored messages are reclassified from what was kept (these references included),
+  never read from Gmail again.
 - **Evidence** (`candidates`, fixed rules, no AI): `url` (a posting's own URL, or its provider posting id in a URL:
   Greenhouse/SmartRecruiters digits, `gh_jid`, Lever/Ashby UUIDs, Workable codes); `requisition` (the posting's
   requisition id); `employer` (a correspondent's domain or its parent under a company's registry domain, except
@@ -1029,7 +1034,7 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   "Asks you for" nothing/reply/task). Demo: never connects.
 - Tests: `backend/tests/test_gmail_matching.py` (references, every rule, ambiguity, one-word names, correspondent
   chains, manual decisions across runs, saved postings, retention, nothing else changed, API), Phase 4 cases in
-  `test_gmail_sync.py` (re-reading inside the window only, 404 fallback, matching in a run, linked kept by retention),
+  `test_gmail_sync.py` (matching in a run, linked kept by retention),
   `test_gmail_tracking.py` (corrections), `frontend/src/test/gmailSettings.test.tsx`.
 
 **Phase 5 — submitted-application tracking** (migration 0043):
@@ -1069,29 +1074,16 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
   `test_gmail_matching.py`, `frontend/src/test/submittedApplication.test.tsx`, updated links in
   `applicationWorkflow.test.tsx` / `gmailSettings.test.tsx`.
 
-**Phase 6 — action-oriented Dashboard** (no migration; completes the Gmail plan):
-- **Order** (`pages/DashboardPage.tsx`): Needs your attention · Upcoming interviews and follow-ups · Waiting for employer ·
-  Recruiter outreach · Recent application activity · To review · Job search and preparation (the former next steps:
-  résumé states, learned details, saved jobs not started, new preference matches, totals, Add job / Discover jobs).
-  Empty email sections are hidden (attention and upcoming say so instead); lists show 5, then "Show all N".
-- **One section per conversation** (`pages/dashboardSections.ts`, fixed rules on the stored state/category, your
-  corrections included): handled / dismissed = none; uncertain = To review; outreach with no linked application (a
-  saved lead may be linked) = Recruiter outreach; needs_action = attention (offers, interviews, assessments, requests,
-  follow-ups first, then soonest deadline); reply_sent = upcoming when dated, else attention; upcoming = upcoming;
-  waiting_for_employer = waiting (longest first); informational = activity when its last message is within 30 days.
-  Upcoming also holds the follow-up dates you set on active submitted applications (overdue flagged), soonest first;
-  they're no longer repeated under job search.
-- **Each item:** employer and position from its link (else "From <sender>"), the required action in words, the date
-  (interview time or "time not stated", deadline "as stated" or "computed from the message date", "Deadline passed",
-  waiting N days since your latest message = `replied_at`, new on conversation reads), subject, excerpt (clipped), the
-  deadline wording as written, Spam warning, Open application (tracking page / workspace / saved lead) and Open in Gmail.
-  **Review** expands the shared `components/GmailConversation.tsx` (link / unlink / suggestions, save as job lead,
-  state and message corrections, mark handled / dismiss). A note says the sorting is rule-based: open the email to
-  confirm. Gmail not connected or not started: one notice with a link to Gmail settings; the rest of the page works.
-- Reads `GET /api/gmail/conversations` (open states, `limit` 200, most urgent first) once per visit; no polling, no
-  sending, no model calls, no status or document changes. Demo: no Gmail.
-- Tests: `frontend/src/test/dashboard.test.tsx` (section rules, every section, long lists, not connected), updated
-  `pages.test.tsx`; `replied_at` in `test_gmail_matching.py`.
+**Dashboard and employer email** (migration 0044; details: `docs/features/dashboard-email.md`). Rules that hold:
+- Employer email first, then the job search. Each conversation is in at most one section, with direct actions on its card
+  (Open in Gmail, link / save as lead or view, Hide). Handling, dismissing and corrections stay in Gmail settings and on
+  the submitted-application page.
+- **Hide** affects only the Dashboard (never state, links, retention or Gmail) until a newer incoming message.
+- The Dashboard never starts a Gmail sync; it re-reads CareerOps' own data when a sync has finished or the tab is
+  returned to.
+- Requests are completed or merged only on strong evidence (`services/gmail_tasks`: a stated posting id, the linked job);
+  an employer, sender or Gmail conversation in common is never enough. Uncertain cases stay open with a hint.
+- Dates: use `frontend/src/dates.ts` only (calendar dates are never shifted; invalid = "Date unavailable").
 
 ## Outstanding priorities and boundaries
 - Not implemented: Workday ingestion (terms and permission must be clarified first); iCIMS, Oracle, Phenom, Eightfold and similar platforms; OCR for scanned PDFs; authentication; public deployment of the demo; incident-monitor integration; section rewriting (`docs/design/2D7-resume-revisions.md`).

@@ -27,11 +27,12 @@ function syncLabel(s: GmailSync): string {
   return s.initial_import_done ? "Up to date" : "Waiting to start";
 }
 
-const VIEWS: { id: string; label: string; states: GmailState[] }[] = [
+const VIEWS: { id: string; label: string; states: GmailState[]; hidden?: true }[] = [
   { id: "open", label: "Open", states: ["needs_action", "reply_sent", "upcoming", "uncertain"] },
   { id: "waiting", label: "Waiting for employer", states: ["waiting_for_employer"] },
   { id: "informational", label: "Informational", states: ["informational"] },
   { id: "closed", label: "Handled or dismissed", states: ["handled", "dismissed"] },
+  { id: "hidden", label: "Hidden from the Dashboard", states: [], hidden: true },
 ];
 
 function Conversations({ tracking, onChange }: { tracking: GmailTracking; onChange: () => void }) {
@@ -39,9 +40,10 @@ function Conversations({ tracking, onChange }: { tracking: GmailTracking; onChan
   const [view, setView] = useState("open");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const states = VIEWS.find((v) => v.id === view)!.states;
-  const counts = JSON.stringify(tracking.states);
-  const list = useAsync(() => data.listGmailConversations(states), [data, view, counts]);
+  const { states, hidden } = VIEWS.find((v) => v.id === view)!;
+  const counts = JSON.stringify([tracking.states, tracking.hidden]);
+  const list = useAsync(() => (hidden ? data.listGmailConversations([], { hidden: true, limit: 200 })
+    : data.listGmailConversations(states)), [data, view, counts]);
 
   const links = tracking.links;
 
@@ -76,10 +78,12 @@ function Conversations({ tracking, onChange }: { tracking: GmailTracking; onChan
         {VIEWS.map((v) => (
           <button key={v.id} type="button" aria-pressed={view === v.id} className={view === v.id ? "tab tab-active" : "tab"}
             onClick={() => setView(v.id)}>
-            {v.label} <span className="tab-count">({v.states.reduce((n, s) => n + tracking.states[s], 0)})</span>
+            {v.label} <span className="tab-count">({v.hidden ? tracking.hidden : v.states.reduce((n, s) => n + tracking.states[s], 0)})</span>
           </button>
         ))}
       </div>
+      {hidden && <p className="muted small">Hidden conversations keep their state, link and history. A new message from
+        them shows the conversation on the Dashboard again.</p>}
       {error && <ErrorBox message={error} />}
       {list.error && <ErrorBox message={list.error} onRetry={list.reload} />}
       {list.data && list.data.length === 0 && <p className="muted">Nothing here.</p>}

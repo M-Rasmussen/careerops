@@ -247,6 +247,8 @@ def stored_content(message: dict) -> tuple[dict[str, Any], bool]:
         "to": [{"name": n, "address": a} for n, a in addresses(h.get("to"))],
         "cc": [{"name": n, "address": a} for n, a in addresses(h.get("cc"))],
         "subject": h.get("subject", "")[:SUBJECT_CHARS],
+        # in memory only: keyed hashes of these are kept, to recognize a reply sent in another conversation
+        "message_id": h.get("message-id", "").strip(), "in_reply_to": h.get("in-reply-to", "").strip(),
         "snippet": html.unescape(str(message.get("snippet") or ""))[:SNIPPET_CHARS],
         "body": body[:BODY_CHARS],
         "calendar": "\n".join(calendar)[:CALENDAR_CHARS] or None,

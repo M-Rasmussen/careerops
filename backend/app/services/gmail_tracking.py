@@ -39,12 +39,12 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import GMAIL_DECISIONS, GMAIL_MANUAL_CATEGORIES, GmailMessage, GmailThread, GmailThreadLink
-from app.services import encryption
+from app.services import encryption, gmail_content
 
-RULE_VERSION = 2  # 2: posting references kept for matching (Phase 4)
+RULE_VERSION = 3  # 2: posting references kept; 3: completed assessments, promotional interview wording, replies
 EXCERPT_CHARS = 500
 EVIDENCE_CHARS = 240
 
@@ -115,6 +115,27 @@ def new_text(body: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in kept)).strip()
 
 
+URL = re.compile(r"(?:https?://|www\.)[^\s<>()\[\]\"]+", re.I)
+NOISE = re.compile(r"\[(?:image|cid|logo|inline)[^\]\n]*\]|[\u00ad\u034f\u200b-\u200f\u2060\ufeff]|[-_=*~•·|#]{3,}"
+                   r"|<\s*>|\(\s*\)|\[\s*\]", re.I)
+GREETING = re.compile(r"^(?:hi|hello|hey|dear)\b[^,.!?:\n]{0,40}[,!:]\s+", re.I)
+
+
+def clean(text: str) -> str:
+    """The words of an excerpt: without link addresses, image placeholders, rulers and repeated whitespace."""
+    return " ".join(NOISE.sub(" ", URL.sub(" ", text)).split()).replace(" .", ".").replace(" ,", ",")
+
+
+def display_excerpt(text: str | None, subject: str | None = None) -> str | None:
+    """An excerpt for a card: cleaned, without a greeting, a repeated subject or boilerplate sentences."""
+    words = clean(text or "")
+    if subject and words.casefold().startswith(subject.casefold()):
+        words = words[len(subject):].lstrip(" -:|.")
+    words = GREETING.sub("", words)
+    kept = " ".join(s for s in _sentences(words) if not (FOOTER.search(s) or MARKETING.search(s)))
+    return kept or words or None
+
+
 def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
 
@@ -128,6 +149,7 @@ def _r(pattern: str) -> re.Pattern[str]:
 PLATFORMS = _r(r"\b(?:hackerrank|codesignal|codility|coderpad|hirevue|testgorilla|codingame|devskiller|byteboard|"
                r"woven|criteria corp|pymetrics|harver|vervoe|imocha|mettl|qualified\.io|karat)\b")
 ASSESS_WORDS = _r(r"\b(?:assessment|test|challenge|exercise|evaluation|questionnaire)\b")
+_TEST = r"\b(?:assessment|test|challenge|exercise|evaluation)s?\b"
 # (rule id, pattern, weak): a weak rule decides only when no strong rule of any category matched
 RULES: dict[str, list[tuple[str, re.Pattern[str], bool]]] = {
     "offer": [
@@ -156,7 +178,8 @@ RULES: dict[str, list[tuple[str, re.Pattern[str], bool]]] = {
         ("assessment.platform", PLATFORMS, False),  # only with an assessment word (a Karat interview is an interview)
         ("assessment.phrase", _r(r"\b(?:online|technical|coding|skills?|cognitive|personality|pre-?employment|video) "
                                  r"(?:assessment|test|challenge|exercise|evaluation)\b|\btake[- ]home\b|\bcoding "
-                                 r"(?:challenge|exercise|test)\b|\bcomplete (?:the|an|your|this) (?:assessment|test|"
+                                 r"(?:challenge|exercise|test)\b|\bcomplete (?:the|an|your|this) (?:(?:second|next|following|"
+                                 r"remaining|final) )?(?:assessment|test|"
                                  r"challenge|exercise)\b|\bassessment (?:link|invitation|invite)\b"), False),
     ],
     "interview": [
@@ -201,6 +224,17 @@ RULES: dict[str, list[tuple[str, re.Pattern[str], bool]]] = {
                               r"\bdrug (?:test|screen)\b|\b(?:salary|rate|compensation) expectations?\b|\bdesired "
                               r"(?:salary|compensation|rate)\b"), False),
     ],
+    "completed": [  # an assessment the employer has: shown as an assessment that asks for nothing
+        ("completed.received", _r(r"\breceived your (?:completed |submitted |finished )?(?:\w+[ -]){0,3}?" + _TEST +
+                                  r"(?!\s+(?:invitation|invite|link|request|e-?mail|instructions))"), False),
+        ("completed.done", _r(r"\byou(?:'ve| have)?(?: now| just| successfully)* (?:completed|submitted|finished) "
+                              r"(?:\w+(?:'s)?[ -]){0,4}?" + _TEST), False),
+        ("completed.status", _r(_TEST + r"(?: \w+){0,2}? (?:has been|was) (?:successfully )?(?:completed|submitted|"
+                                r"received)\b|" + _TEST + r" is (?:now )?complete\b|\bassessment (?:complete|completed|"
+                                r"submitted|received)\b(?! (?:by|before|within|in|on)\b)"), False),
+        ("completed.thanks", _r(r"\bthank(?:s| you) for (?:completing|submitting|taking(?! the time)|finishing) "
+                                r"(?:\w+(?:'s)?[ -]){0,4}?" + _TEST), False),
+    ],
     "confirmation": [
         ("confirmation.received", _r(r"\b(?:we(?:'ve| have)|has been|have been|was) (?:successfully )?(?:received|"
                                      r"submitted)\b[^.]{0,40}\bapplication\b|\bapplication\b[^.]{0,40}\b(?:has been|was|is) "
@@ -216,7 +250,7 @@ RULES: dict[str, list[tuple[str, re.Pattern[str], bool]]] = {
                                   r"process)\b"), False),
     ],
 }
-ORDER = ("offer", "rejection", "assessment", "interview", "outreach", "request", "confirmation", "follow_up")
+ORDER = ("offer", "rejection", "assessment", "interview", "outreach", "request", "completed", "confirmation", "follow_up")
 # A signal inside a condition or a description of what may happen later isn't one: "If selected, we will invite you to
 # an interview", "You will be asked to complete an assessment", "Any offer of employment is contingent on…". Read on
 # the sentence up to the match ("If you haven't already, please complete…" is still a request).
@@ -226,21 +260,61 @@ LATER = _r(r"\b(?:we|our(?: \w+){1,2}|the (?:team|recruiter|hiring manager)|some
            r"might)\b|\byou(?:'ll| will| may| might) (?:be|receive|hear)\b")
 NOT_AN_OFFER = _r(r"\b(?:any|no|not|never|constitut\w*|contingent|conditional\w*|subject to)\b")  # the whole sentence
 OFFER_LATER = _r(r"\b(?:will|may|might|could|can)\b|'ll\b|\bwould\b(?! (?:like|love)\b)")  # "you will get … an offer"
+NOT_DONE = _r(r"\b(?:once|after|when|until|before|as soon as|not|never|yet to)\b|n't\b|\bplease\b(?! (?:note|be "
+              r"advised|know)\b)|\byou (?:should|must|need|may|might)\b")
 GUARDED = {"offer": (CONDITION, LATER, OFFER_LATER), "rejection": (CONDITION,), "assessment": (CONDITION, LATER),
-           "interview": (CONDITION, LATER), "request": (CONDITION, LATER)}
+           "interview": (CONDITION, LATER), "request": (CONDITION, LATER), "completed": (CONDITION, LATER, NOT_DONE)}
+
+
+# "Please complete the second assessment" next to "we received your first one": still a task
+REMAINING = _r(r"\b(?:please|must|need to|required to|asked to|invite you to)\b[^.!?\n]{0,60}\b(?:complete|take|finish|"
+               r"start|begin)\b[^.!?\n]{0,40}" + _TEST + r"|\b(?:second|next|another|additional|remaining) (?:\w+ ){0,2}"
+               + _TEST)
+NEGATED = _r(r"\b(?:if|not|unable|already)\b|n't\b")
+# Advice and advertising about interviews, never an invitation (a confirmed date still is)
+PROMO = _r(r"\btips?\b|\bhow to\b|\bpractice (?:interview|question|test)|\bmock\b|\bstand out\b|\bget (?:noticed|hired|"
+           r"ready)\b|\bland (?:an?|more|your)\b|\bmore interviews\b|\bincrease your\b|\bboost\b|\bprepare for (?:an?|"
+           r"your|the|any|upcoming|future) (?:\w+ )?interviews?\b|\b(?:some|many|most) (?:employers|companies)\b|"
+           r"\bemployers (?:may|might|can|often|who|that)\b|\bwith employers\b")
+# In an application confirmation, only a sentence that invites the applicant counts: not "Next step: schedule an interview"
+DIRECT = _r(r"\b(?:we|I|they|(?:the|our) (?:\w+ ){0,2}(?:employer|team|manager|recruiter)|employer)\b[^.!?\n]{0,60}\b(?:like|"
+            r"love|want|invit\w+|pleased|excited|happy)\b|\byou(?:'ve| have) been invited\b|\byou(?:'re| are) invited\b|"
+            r"\binterview (?:invitation|invite|request)\b|\bare you available\b|\byour availability\b|\bwhat (?:times?|"
+            r"days?)\b")
+PLEASE = _r(r"\bplease\b|\bkindly\b")
+
+
+def _bounds(text: str, m: re.Match[str]) -> tuple[int, int]:
+    start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+    return start, min((i for i in (text.find(c, m.end()) for c in ".!?\n") if i >= 0), default=len(text))
+
+
+def _advertised(text: str, m: re.Match[str], rule_id: str, applied: bool, board: bool) -> bool:
+    """Interview wording that invites nobody: advice, or generic next steps in an application confirmation."""
+    if rule_id == "interview.confirmed":
+        return False
+    sentence = text[slice(*_bounds(text, m))]
+    return bool(PROMO.search(sentence)) or applied and not (
+        DIRECT.search(sentence) or not board and PLEASE.search(sentence))
 
 
 def _hypothetical(text: str, m: re.Match[str], category: str) -> bool:
-    start = max(text.rfind(c, 0, m.start()) for c in ".!?\n") + 1
+    start, end = _bounds(text, m)
     if any(p.search(text, start, m.start()) for p in GUARDED.get(category, ())):
         return True
     if category == "offer":
-        end = min((i for i in (text.find(c, m.end()) for c in ".!?\n") if i >= 0), default=len(text))
         return bool(NOT_AN_OFFER.search(text, start, end))
     return False
 INTERVIEW_ASKS = {"interview.invite", "interview.schedule", "interview.call", "interview.availability", "interview.link"}
 ASKS_REPLY = _r(r"\blet (?:me|us) know\b|\bplease (?:reply|respond|confirm|advise|get back)\b|\bget back to (?:me|us)\b")
 YOU = _r(r"\b(?:you|your)\b")
+
+
+DECLINES = _r(r"\b(?:not|no longer) (?:be )?(?:interested|looking|pursuing|moving forward)\b|\b(?:I'll|I will|I'd like to|"
+              r"I must|have to) (?:pass|decline|withdraw)\b|\baccepted (?:another|a different) (?:offer|position|role)\b")
+FIRST_PERSON = re.compile(r"\b(?:I|[Mm]y)\b")
+BULK_SENDER = _r(r"^(?:no-?reply|do-?not-?reply|notifications?|jobs?|careers?|alerts?|news\w*|info|team|hello|talent|"
+                 r"recruit\w*|updates?|marketing)\b")
 
 
 def _asks_reply(text: str) -> bool:
@@ -405,38 +479,68 @@ class Classification:
 
 def _excerpt(text: str, at: int | None) -> str:
     start = 0 if at is None or at < 150 else at - 150
-    piece = " ".join(text[start:start + EXCERPT_CHARS + 50].split())
+    piece = text[start:start + 4 * EXCERPT_CHARS]  # link addresses are dropped, so more than the limit
     if start:
         piece = "…" + piece.split(" ", 1)[-1]
+    piece = clean(piece)
     return piece if len(piece) <= EXCERPT_CHARS else piece[:EXCERPT_CHARS - 1].rsplit(" ", 1)[0] + "…"
 
 
-def classify(content: dict[str, Any], direction: str, received: datetime, relevance: str = "") -> Classification:
+def classify(content: dict[str, Any], direction: str, received: datetime, relevance: str = "",
+             previous: Any = None) -> Classification:
     """The category, request, deadline and interview of one stored message (the applicant's own messages get only an
-    excerpt: the conversation decides whether they are replies or follow-ups)."""
-    body = content.get("body") if content.get("body") is not None else content.get("excerpt") or ""
+    excerpt and whether they ask something or decline: the conversation decides whether they are replies or
+    follow-ups). `previous` (a stored message's classification): when only the minimized content is left, what earlier
+    rules found in text that is no longer kept still counts, unless the rules now refuse it in the text that is."""
+    minimized = content.get("body") is None
+    # a link address inside a kept excerpt would split the wording the rules read
+    body = content["body"] if not minimized else clean(content.get("excerpt") or "")
     written = new_text(body)
+    plain = written.replace("’", "'")  # same length: positions hold
     if direction == "outgoing":
-        return Classification(excerpt=_excerpt(written, None))
+        sent = [name for name, p in (("sent.decline", DECLINES), ("sent.question", ASKS_REPLY)) if p.search(plain)]
+        if "?" in URL.sub(" ", plain) and "sent.question" not in sent:
+            sent.append("sent.question")
+        return Classification(signals=sent, excerpt=_excerpt(written, None))
     subject = str(content.get("subject") or "")
-    text = f"{subject}\n{written}"
-    hits: dict[str, list[tuple[str, int, bool]]] = {}
+    text = f"{subject}\n{plain}".replace("’", "'")
+    earlier = set(previous.signals or []) if minimized and previous is not None else set()
+    applied = any(rule_id in earlier or p.search(text) for rule_id, p, _ in RULES["confirmation"]
+                  if rule_id != "confirmation.thanks")
+    hits: dict[str, list[tuple[str, int | None, bool]]] = {}
     for category, rules in RULES.items():
         for rule_id, pattern, weak in rules:
-            m = next((m for m in pattern.finditer(text) if not _hypothetical(text, m, category)), None)
+            found = list(pattern.finditer(text))
+            m = next((m for m in found if not _hypothetical(text, m, category) and not (
+                category == "interview" and _advertised(text, m, rule_id, applied, relevance == "job_board"))), None)
             if m and not (rule_id == "assessment.platform" and not ASSESS_WORDS.search(text)):
                 hits.setdefault(category, []).append((rule_id, m.start(), weak))
+            elif not found and rule_id in earlier:
+                hits.setdefault(category, []).append((rule_id, None, weak))
+    if "completed" in hits and not any(not NEGATED.search(m.group(0)) and not _hypothetical(text, m, "assessment")
+                                       for m in REMAINING.finditer(text)):
+        # the assessment is done: only an interview, a background check, an offer or a decision can still follow
+        for category in ("assessment", "outreach"):
+            hits.pop(category, None)
+        hits["request"] = [h for h in hits.get("request", []) if h[0] == "request.checks"]
+        hits["interview"] = [(rule_id, at, False) for rule_id, at, _ in hits.get("interview", [])]
     calendar = _calendar(content.get("calendar"))
-    if calendar and not calendar[3]:
+    if calendar and not calendar[3] or "interview.calendar" in earlier:
         hits.setdefault("interview", []).append(("interview.calendar", 0, False))
     category = next((c for c in ORDER if any(not weak for _, _, weak in hits.get(c, []))), None) \
         or next((c for c in ORDER if hits.get(c)), None)
     signals = sorted(r for c in hits.values() for r, _, _ in c)
-    if calendar and calendar[3]:
+    if calendar and calendar[3] or "interview.cancelled" in earlier:
         signals.append("interview.cancelled")
     automated = relevance == "recruiting_system" or bool(AUTOMATED.search(body) or AUTOMATED.search(str(
         (content.get("from") or {}).get("address", ""))))
-    result = Classification(category=category, signals=signals)
+    sender = str((content.get("from") or {}).get("address", ""))
+    if category is None and BULK_SENDER.match(sender) and len({m.group(0)[:3].lower() for m in gmail_content.DIGEST.finditer(
+            text)}) > 1:
+        signals.append("marketing.digest")  # several job-advertising phrases from a shared mailbox, nothing personal
+    elif category == "outreach" and automated and not FIRST_PERSON.search(text):
+        signals.append("marketing.automated")
+    result = Classification(category="assessment" if category == "completed" else category, signals=signals)
     ids = {r for r, _, _ in hits.get(category or "", [])}
     if category in ("offer", "assessment", "request"):
         result.action = "task"
@@ -445,19 +549,26 @@ def classify(content: dict[str, Any], direction: str, received: datetime, releva
             result.action = "task" if "interview.link" in ids or automated else "reply"
         elif _asks_reply(written):
             result.action = "task" if automated else "reply"  # e.g. "please confirm you can attend"
-    elif category == "outreach":
+    elif category == "outreach" and "marketing.automated" not in signals:
         result.action = "task" if automated else "reply"
     elif category == "follow_up" and _asks_reply(written):
         result.action = "task" if automated else "reply"
     if result.action:
         result.deadline_on, result.deadline_relative, result.deadline_text = deadline(written, received)
+        if minimized and previous is not None and previous.action and not result.deadline_text:
+            result.deadline_on, result.deadline_relative = previous.deadline_on, previous.deadline_relative
+            result.deadline_text = content.get("deadline_text")
     if category == "interview":
         if calendar and not calendar[3]:
             result.interview_at, result.interview_on, result.interview_text = calendar[0], calendar[1], calendar[2]
         else:
             result.interview_at, result.interview_on, result.interview_text = interview_time(text, received)
-    first = min((at for r, at, _ in hits.get(category or "", [])), default=None)
-    result.excerpt = _excerpt(written, None if first is None else max(0, first - len(subject) - 1))
+            if minimized and previous is not None and not result.interview_on:
+                result.interview_at, result.interview_on = previous.interview_at, previous.interview_on
+                result.interview_text = content.get("interview_text")
+    first = min((at for r, at, _ in hits.get(category or "", []) if at is not None), default=None)
+    result.excerpt = body if minimized else _excerpt(
+        written, None if first is None else max(0, first - len(subject) - 1))
     return result
 
 
@@ -491,9 +602,11 @@ def _action(m: Any) -> str | None:
     return m.manual_action if getattr(m, "manual_category", None) else m.action
 
 
-def thread_state(messages: list[Any], decision: str | None, decided_at: datetime | None, now: datetime) -> ThreadResult:
+def thread_state(messages: list[Any], decision: str | None, decided_at: datetime | None, now: datetime,
+                 elsewhere: list[Any] = []) -> ThreadResult:  # noqa: B006 - never changed
     """`messages` (oldest first) carry the readable classification: direction, internal_date, relevance, category,
-    action, signals, deadline_on, deadline_relative, interview_at, interview_on."""
+    action, signals, deadline_on, deadline_relative, interview_at, interview_on. `elsewhere`: messages of other
+    conversations that answer one of these (In-Reply-To): they count as replies, never as requests here."""
     effective: dict[Any, str] = {}
     for i, m in enumerate(messages):
         if m.direction == "outgoing":
@@ -506,23 +619,30 @@ def thread_state(messages: list[Any], decision: str | None, decided_at: datetime
             effective[m.id] = "follow_up" if i else "uncertain"  # unrecognized: kept for review, whoever sent it
     incoming = [m for m in messages if m.direction == "incoming"]
     strong = [m for m in incoming if effective[m.id] not in ("follow_up", "uncertain")]
-    unknown = not strong and any(effective[m.id] == "uncertain" for m in incoming) \
+    unknown = not strong and any(effective[m.id] == "uncertain" and "marketing.digest" not in (m.signals or [])
+                                 for m in incoming) \
         and not any(m.direction == "outgoing" for m in messages)  # once the applicant wrote, they know what it is
     category = effective[strong[-1].id] if strong else "uncertain" if unknown else effective[incoming[-1].id] \
         if incoming else "follow_up"
 
     rejected = max((m.internal_date for m in incoming if effective[m.id] == "rejection"), default=None)
     live = [m for m in incoming if rejected is None or m.internal_date > rejected]
-    request = next((m for m in reversed(live) if _action(m)), None)
+    request = next((m for m in reversed(live) if _action(m) and getattr(m, "completed_by", None) is None), None)
     events = [m for m in live if m.interview_at or m.interview_on or "interview.cancelled" in (m.signals or [])]
     event = events[-1] if events and "interview.cancelled" not in (events[-1].signals or []) else None
 
+    timeline = sorted([*messages, *elsewhere], key=lambda m: m.internal_date)
+    last = timeline[-1]
+    sent = set(last.signals or []) if last.direction == "outgoing" else set()
     if request is not None:
-        replied = any(m.direction == "outgoing" and m.internal_date > request.internal_date for m in messages)
-        state = "needs_action" if not replied else "reply_sent" if _action(request) == "task" else "waiting_for_employer"
-    elif messages[-1].direction == "outgoing":
-        state = "waiting_for_employer"
-    elif category == "uncertain":
+        replied = any(m.direction == "outgoing" and m.internal_date > request.internal_date for m in timeline)
+        state = "needs_action" if not replied else "reply_sent" if _action(request) == "task" else \
+            "informational" if last.direction == "incoming" or "sent.decline" in sent else "waiting_for_employer"
+    elif last.direction == "outgoing":  # an answer is due only if the applicant asked something or wrote first
+        first = all(m.direction == "outgoing" for m in timeline)
+        state = "waiting_for_employer" if (first or "sent.question" in sent) and "sent.decline" not in sent \
+            else "informational"
+    elif unknown:
         state = "uncertain"
     else:
         state = "informational"
@@ -557,7 +677,7 @@ def track(session: Session, thread_ids: Any, now: datetime) -> None:
         if not messages:
             session.delete(thread)
             continue
-        r = thread_state(messages, thread.decision, thread.decided_at, now)
+        r = thread_state(messages, thread.decision, thread.decided_at, now, answers(session, [thread_id])[thread_id])
         for m in messages:
             if m.category != r.effective[m.id] and not m.manual_category:  # a correction keeps the automatic one
                 m.category = r.effective[m.id]
@@ -569,7 +689,33 @@ def track(session: Session, thread_ids: Any, now: datetime) -> None:
         thread.action_message_id, thread.event_message_id = r.action_message_id, r.event_message_id
         if thread.decision and r.state != thread.decision:
             thread.decision = thread.decided_at = None  # reopened by a newer incoming message
+        if thread.hidden_through and any(m.direction == "incoming" and m.internal_date > thread.hidden_through
+                                         for m in messages):
+            thread.hidden_through = None  # something new from them: back on the Dashboard
     session.flush()
+
+
+def answers(session: Session, thread_ids: list[Any]) -> dict[Any, list[GmailMessage]]:
+    """Per conversation, the messages of other conversations that answer one of its messages (In-Reply-To)."""
+    out: dict[Any, list[GmailMessage]] = {t: [] for t in thread_ids}
+    own, other = aliased(GmailMessage), aliased(GmailMessage)
+    for thread_id, m in session.execute(select(own.thread_id, other).join(other, other.reply_ref == own.message_ref).where(
+            own.thread_id.in_(thread_ids), other.thread_id != own.thread_id)):
+        out[thread_id].append(m)
+    return out
+
+
+def hide(session: Session, thread_id: Any, hidden: bool, seen: datetime | None, now: datetime) -> bool:
+    """The applicant hides a conversation from the Dashboard, or shows it again. Nothing else changes: its state, link,
+    messages and retention stay. `seen` = the latest message they saw, so one that arrived meanwhile isn't hidden.
+    Returns whether it is hidden now."""
+    thread = session.execute(select(GmailThread).where(GmailThread.id == thread_id).with_for_update()).scalar_one_or_none()
+    if thread is None:
+        raise LookupError("No such conversation.")
+    thread.hidden_through = min(seen or thread.last_message_at, thread.last_message_at) if hidden else None
+    session.flush()
+    track(session, [thread.id], now)
+    return thread.hidden_through is not None
 
 
 def decide(session: Session, thread_id: Any, action: str, now: datetime) -> str:
@@ -592,12 +738,16 @@ def decide(session: Session, thread_id: Any, action: str, now: datetime) -> str:
 
 def purge(session: Session, now: datetime, days: int) -> int:
     """Retention: informational or dismissed conversations whose latest message is older than `days` (never under 31),
-    unless linked to a job or application (kept until Gmail data is deleted)."""
+    unless linked to a job or application (kept until Gmail data is deleted), or holding the confirmation that
+    completed another conversation's request (without it that request would open again). Hiding changes nothing here."""
     cutoff = now - timedelta(days=max(31, days))
     linked = select(GmailThreadLink.id).where(GmailThreadLink.thread_id == GmailThread.id,
                                               GmailThreadLink.status == "linked").exists()
+    done, request = aliased(GmailMessage), aliased(GmailMessage)
+    confirms = select(done.id).join(request, request.completed_by == done.id).where(
+        done.thread_id == GmailThread.id, request.thread_id != done.thread_id).exists()
     return session.execute(delete(GmailThread).where(GmailThread.action_state.in_(("informational", "dismissed")),
-                                                     GmailThread.last_message_at < cutoff, ~linked)).rowcount
+                                                     GmailThread.last_message_at < cutoff, ~linked, ~confirms)).rowcount
 
 
 def correct_message(session: Session, message_id: Any, category: str | None, action: str | None, now: datetime) -> None:
@@ -621,7 +771,8 @@ def counts(session: Session) -> dict[str, Any]:
     states = dict(session.execute(select(GmailThread.action_state, func.count()).group_by(GmailThread.action_state)).all())
     categories = dict(session.execute(select(GmailThread.category, func.count()).group_by(GmailThread.category)).all())
     return {"states": {s: states.get(s, 0) for s in STATES}, "categories": {c: categories.get(c, 0) for c in CATEGORIES},
-            "open": sum(states.get(s, 0) for s in OPEN_STATES)}
+            "open": sum(states.get(s, 0) for s in OPEN_STATES),
+            "hidden": session.scalar(select(func.count()).where(GmailThread.hidden_through.is_not(None)))}
 
 
 def gmail_url(account_email: str | None, gmail_id: str, in_spam: bool) -> str:
@@ -659,13 +810,23 @@ def messages(session: Session, sealer: encryption.Sealer | None, account_email: 
     return out
 
 
+def is_completion(m: Any) -> bool:
+    return not m.manual_category and any(s.startswith("completed.") for s in m.signals or [])
+
+
+def completed(incoming: list[Any]) -> bool:
+    """The latest recognized message confirms a completed assessment and asks for nothing."""
+    m = next((m for m in reversed(incoming) if (m.manual_category or m.category) not in ("follow_up", "uncertain", None)), None)
+    return bool(m) and is_completion(m) and m.category == "assessment" and not m.action
+
+
 STATE_ORDER = {s: i for i, s in enumerate(("needs_action", "reply_sent", "upcoming", "uncertain", "waiting_for_employer",
                                            "informational", "handled", "dismissed"))}
 
 
 def conversations(session: Session, sealer: encryption.Sealer | None, account_email: str | None,
                   states: list[str] | None, limit: int, thread_id: Any = None,
-                  thread_ids: list[Any] | None = None) -> list[dict[str, Any]]:
+                  thread_ids: list[Any] | None = None, hidden: bool | None = None) -> list[dict[str, Any]]:
     """Conversations for display, most urgent first (deadlines and interviews soonest), decrypted (untrusted text,
     shown as text only)."""
     query = select(GmailThread)
@@ -675,6 +836,8 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
         query = query.where(GmailThread.id == thread_id)
     if thread_ids is not None:
         query = query.where(GmailThread.id.in_(thread_ids))
+    if hidden is not None:
+        query = query.where(GmailThread.hidden_through.is_not(None) if hidden else GmailThread.hidden_through.is_(None))
     far = date.max
 
     def key(t: GmailThread) -> tuple[Any, ...]:
@@ -685,6 +848,7 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
     for m in session.scalars(select(GmailMessage).where(GmailMessage.thread_id.in_(list(by_thread)))
                              .order_by(GmailMessage.internal_date)):
         by_thread[m.thread_id].append(m)
+    answered = answers(session, list(by_thread))
 
     def read(m: GmailMessage | None) -> dict[str, Any] | None:
         return _read(sealer, m)
@@ -692,9 +856,15 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
     for t in threads:
         messages = by_thread[t.id]
         latest = messages[-1]
-        shown = next((m for m in reversed(messages) if m.direction == "incoming"), latest)
-        content, action, event = read(shown), read(next((m for m in messages if m.id == t.action_message_id), None)), \
-            read(next((m for m in messages if m.id == t.event_message_id), None))
+        request = next((m for m in messages if m.id == t.action_message_id), None)
+        incoming = [m for m in messages if m.direction == "incoming"]
+        shown = request or (incoming[-1] if incoming else latest)  # the card's subject, date and excerpt: one message
+        content, event = read(shown), read(next((m for m in messages if m.id == t.event_message_id), None))
+        action = content if request else None
+        timeline = sorted([*messages, *answered[t.id]], key=lambda m: m.internal_date)
+        sent = next((m for m in reversed(timeline) if m.direction == "outgoing"), None)
+        heard = [m.internal_date for m in timeline if m.direction == "incoming"]
+        tasks = [m for m in incoming if _action(m) == "task"]
         who = None
         if content:
             who = content.get("from") if shown.direction == "incoming" else (content.get("to") or [None])[0]
@@ -702,9 +872,21 @@ def conversations(session: Session, sealer: encryption.Sealer | None, account_em
             "id": str(t.id), "category": t.category, "state": t.action_state, "decision": t.decision,
             "message_count": t.message_count, "last_message_at": t.last_message_at.isoformat(),
             "last_direction": latest.direction, "in_spam": any(m.in_spam for m in messages),
-            "replied_at": next((m.internal_date.isoformat() for m in reversed(messages) if m.direction == "outgoing"), None),
+            "shown_at": shown.internal_date.isoformat(), "shown_direction": shown.direction,
+            "replied_at": sent.internal_date.isoformat() if sent else None,
+            "you_replied": bool(sent and heard and heard[0] < sent.internal_date),  # else the applicant wrote first
+            "employer_responded_at": heard[-1].isoformat() if sent and heard and heard[-1] > sent.internal_date else None,
+            "asks": _action(request) if request else None,
+            "completed": t.action_state == "informational" and completed(incoming),
+            "resolved": t.action_state == "informational" and bool(tasks) and incoming[-1] is tasks[-1]
+            and tasks[-1].completed_by is not None,  # its confirmation came in another conversation
+            "repeated": t.repeated_by is not None and t.decision is None,
+            "completion_hint_at": t.completion_hint_at.isoformat() if t.completion_hint_at else None,
+            "marketing": bool(incoming) and not sent and all(
+                not m.manual_category and any(s.startswith("marketing.") for s in m.signals) for m in incoming),
+            "hidden": t.hidden_through is not None,
             "subject": content.get("subject") if content else None, "counterpart": who,
-            "excerpt": (action or content or {}).get("excerpt"),
+            "excerpt": display_excerpt(content.get("excerpt"), content.get("subject")) if content else None,
             "deadline_on": t.deadline_on.isoformat() if t.deadline_on else None, "deadline_relative": t.deadline_relative,
             "deadline_text": action.get("deadline_text") if action else None,
             "interview_at": t.interview_at.isoformat() if t.interview_at else None,

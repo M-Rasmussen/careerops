@@ -10,29 +10,47 @@ export function addDays(iso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Formats a YYYY-MM-DD date without shifting it through the local time zone. */
+const DATE: Intl.DateTimeFormatOptions = { year: "numeric", month: "short", day: "numeric" };
+export const NO_DATE = "Date unavailable";
+
+/** The moment of a timestamp, or null when it isn't a valid one. */
+export function parseTimestamp(iso: string | null | undefined): Date | null {
+  const d = new Date(iso ?? "");
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** "Dec 21, 2026". A calendar date (YYYY-MM-DD) is shown as written, never shifted through a time zone; a full
+ * timestamp is shown as its day in the user's local time zone. */
 export function formatDate(iso: string | null): string {
   if (!iso) return "—";
-  return new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, {
-    year: "numeric", month: "short", day: "numeric", timeZone: "UTC",
-  });
+  const calendar = /^\d{4}-\d{2}-\d{2}$/.test(iso);
+  const d = parseTimestamp(calendar ? `${iso}T00:00:00Z` : iso);
+  return d ? d.toLocaleDateString(undefined, calendar ? { ...DATE, timeZone: "UTC" } : DATE) : NO_DATE;
 }
 
 /** Formats a UTC timestamp as a date in the user's local time zone. */
 export function formatTimestamp(iso: string): string {
-  return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  return parseTimestamp(iso)?.toLocaleDateString(undefined, DATE) ?? NO_DATE;
 }
 
 const TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit", hour12: true };
 
 /** "4:05 PM" in the user's local time zone. */
 export function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, TIME);
+  return parseTimestamp(iso)?.toLocaleTimeString(undefined, TIME) ?? NO_DATE;
 }
 
-/** "Dec 10, 2026, 4:05 PM" in the user's local time zone. */
-export function formatDateTime(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", ...TIME });
+/** "Dec 10, 2026 · 4:05 PM" in the user's local time zone. */
+export function formatDateTime(iso: string | null): string {
+  return parseTimestamp(iso) ? `${formatTimestamp(iso!)} · ${formatTime(iso!)}` : NO_DATE;
+}
+
+/** "Dec 21 at 2:15 PM" in the user's local time zone (the year only when it isn't this one). */
+export function formatMoment(iso: string | null, now: Date = new Date()): string {
+  const d = parseTimestamp(iso);
+  if (!d) return NO_DATE;
+  const day = d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear() ? { month: "short", day: "numeric" } : DATE);
+  return `${day} at ${formatTime(iso!)}`;
 }
 
 /** The local calendar day of a timestamp (for grouping). */

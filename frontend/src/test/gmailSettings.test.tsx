@@ -1,7 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { GmailConversation, GmailLinkTarget, GmailStatus, GmailSync, GmailTracking } from "../types";
-import { renderAt, spiedAdapter } from "./render";
+import { gmailConversation, renderAt, spiedAdapter } from "./render";
 
 const SYNC: GmailSync = {
   enabled: false, running: false, requested: false, initial_import_done: false, last_success_at: null,
@@ -14,7 +14,7 @@ const TRACKING: GmailTracking = {
             handled: 0, dismissed: 0 },
   categories: { offer: 0, interview: 0, assessment: 0, request: 0, rejection: 0, confirmation: 0, outreach: 0,
                 follow_up: 0, reply: 0, uncertain: 0 },
-  open: 0,
+  open: 0, hidden: 0,
   links: { linked_auto: 0, linked_manual: 0, suggested: 0, unmatched: 0 },
 };
 const BASE: GmailStatus = {
@@ -137,14 +137,7 @@ describe("Gmail settings", () => {
   });
 
   it("lists conversations by action state with deadlines, interviews and Spam warnings", async () => {
-    const conversation = (over: Partial<GmailConversation>): GmailConversation => ({
-      id: "c", category: "outreach", state: "needs_action", decision: null, message_count: 1,
-      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, replied_at: null, subject: "S",
-      counterpart: { name: "Jane Recruiter", address: "jane@talentpartners.example" }, excerpt: null, deadline_on: null,
-      deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null, interview_text: null,
-      gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, link: null, suggestions: [], rejected: [],
-      ...over,
-    });
+    const conversation = (over: Partial<GmailConversation>) => gmailConversation({ category: "outreach", state: "needs_action", ...over });
     const open = [
       conversation({ id: "a", category: "assessment", subject: "Your coding test", deadline_on: "2026-12-28",
         deadline_text: "Please complete the coding test by December 28.", excerpt: "<b>Please complete</b> the test" }),
@@ -193,14 +186,11 @@ describe("Gmail settings", () => {
     });
     const applied = target({ kind: "submitted_application", title: "SDET", job_id: "j1", discovered_job_id: null,
       application_id: "app1", application_status: "applied" });
-    const base: GmailConversation = {
-      id: "t1", category: "outreach", state: "needs_action", decision: null, message_count: 2,
-      last_message_at: "2026-12-20T10:00:00+00:00", last_direction: "incoming", in_spam: false, replied_at: null, subject: "Contract role",
-      counterpart: { name: "Sam", address: "sam@staffing.example" }, excerpt: null, deadline_on: null,
-      deadline_relative: false, deadline_text: null, interview_at: null, interview_on: null, interview_text: null,
-      gmail_url: "https://mail.google.com/mail/u/#all/1", unreadable: false, link: null,
-      suggestions: [{ target: target({}), source: "auto", evidence: ["employer"] }], rejected: [],
-    };
+    const base = gmailConversation({
+      id: "t1", category: "outreach", state: "needs_action", message_count: 2, subject: "Contract role",
+      counterpart: { name: "Sam", address: "sam@staffing.example" },
+      suggestions: [{ target: target({}), source: "auto", evidence: ["employer"] }],
+    });
     let current = base;
     const synced: GmailStatus = { ...CONNECTED, sync: { ...SYNC, enabled: true, initial_import_done: true,
       counts: { threads: 1, messages: 2, incoming: 1, outgoing: 1, spam: 0 } },
@@ -276,6 +266,23 @@ describe("Gmail settings", () => {
     expect(screen.getByLabelText("Asks you for")).toHaveValue("task");
     await userEvent.click(screen.getByRole("button", { name: "Save correction" }));
     expect(adapter.correctGmailMessage).toHaveBeenCalledWith("m1", "assessment", "task");
+  });
+
+  it("lists conversations hidden from the Dashboard and shows one there again", async () => {
+    let hidden = [gmailConversation({ id: "h1", subject: "Contract role", hidden: true })];
+    const adapter = spiedAdapter({
+      getGmailStatus: async () => ({ ...CONNECTED, sync: { ...SYNC, enabled: true, initial_import_done: true,
+        counts: { threads: 1, messages: 1, incoming: 1, outgoing: 0, spam: 0 } }, tracking: { ...TRACKING, hidden: hidden.length } }),
+      listGmailConversations: async (_, filter) => (filter?.hidden ? hidden : []),
+      unhideGmailConversation: async () => { hidden = []; return { hidden: false }; },
+    });
+    renderAt("/settings/gmail", adapter);
+    await userEvent.click(await screen.findByRole("button", { name: "Hidden from the Dashboard (1)" }));
+    expect(adapter.listGmailConversations).toHaveBeenLastCalledWith([], { hidden: true, limit: 200 });
+    await userEvent.click(await screen.findByRole("button", { name: "Show on the Dashboard: Contract role" }));
+    expect(adapter.unhideGmailConversation).toHaveBeenCalledWith("h1");
+    expect(await screen.findByRole("button", { name: "Hidden from the Dashboard (0)" })).toBeInTheDocument();
+    expect(await screen.findByText("Nothing here.")).toBeInTheDocument();
   });
 
   it("asks before deleting Gmail data", async () => {

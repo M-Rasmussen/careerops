@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
 from app.db import get_db, get_session_factory
+from app.db_guard import require_scratch
 from app.main import app
 from tests.resume_fixtures import FICTIONAL_RESUME, make_docx, make_pdf, para, resume_docx
 
@@ -36,7 +37,10 @@ LETTER = make_docx(para("A fictional cover letter for a fictional employer, used
 def _engine(db: str) -> Engine:
     if not db.startswith(PREFIX) or not db.replace("_", "").isalnum():
         sys.exit(f"Refusing database {db!r}: only {PREFIX}* scratch databases are allowed.")
-    return create_engine(get_settings().database_url(db), connect_args={"options": "-c timezone=UTC"})
+    engine = create_engine(get_settings().database_url(db), connect_args={"options": "-c timezone=UTC"})
+    with engine.connect() as conn:
+        require_scratch(conn, db)
+    return engine
 
 
 def _client(engine: Engine) -> TestClient:

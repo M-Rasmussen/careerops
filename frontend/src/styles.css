@@ -185,6 +185,11 @@ label.inline-check { flex-direction: row; align-items: center; gap: 0.5rem; font
 .dash-item:first-child { border-top: none; }
 .dash-item-head { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; justify-content: space-between; align-items: baseline; }
 .dash-action { margin: 0.15rem 0; }
+.dash-item p { margin: 0.15rem 0; }
+.dash-item .gmail-excerpt { white-space: normal; }
+.dash-actions { margin-top: 0.4rem; }
+.undo-bar { position: fixed; bottom: 1.25rem; left: 50%; transform: translateX(-50%); z-index: 20; margin: 0; padding: 0.6rem 1rem; background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.15); font-size: 0.9rem; }
+.row-linked { background: #f0f4ff; }
 .sent-document h3 { margin: 0.25rem 0; }
 .badge-confirmed { color: var(--offer); }
 .badge-unconfirmed { color: var(--interviewing); border-style: dashed; }
