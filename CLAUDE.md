@@ -24,6 +24,7 @@ These are **not** loaded automatically (don't `@`-import them). Read one before 
 | Sign in with ChatGPT / plan usage | `docs/design/chatgpt-subscription-provider.md` |
 | Revision and section-rewrite ideas (design only, partly overtaken by the assistant's revisions) | `docs/design/2D7-resume-revisions.md` |
 | Dashboard, employer email cards, hiding, reply detection, completed or repeated tasks | `docs/features/dashboard-email.md` |
+| Application automation (prototype only): rules, validation, overrides, security findings, production requirements | `docs/design/application-automation.md` |
 | Core API endpoints | `docs/development/api.md` |
 | Setup, commands, backup and restore | `README.md` (public: keep it accurate, professional and free of personal data) |
 | Known inconsistencies and deferred fixes | `docs/development/maintenance-backlog.md` |
@@ -1087,7 +1088,8 @@ no migration; design, privacy questions and limits: `docs/design/chatgpt-subscri
 
 ## Outstanding priorities and boundaries
 - Not implemented: Workday ingestion (terms and permission must be clarified first); iCIMS, Oracle, Phenom, Eightfold and similar platforms; OCR for scanned PDFs; authentication; public deployment of the demo; incident-monitor integration; section rewriting (`docs/design/2D7-resume-revisions.md`).
-- **Not authorized:** automatic application submission, browser automation or extensions, and application autofill. Each needs the user's separate, explicit authorization before any implementation. New phases also start only on an explicit request.
+- **Not authorized:** automatic application submission, and browser automation, extensions or autofill in the application itself. Each needs the user's separate, explicit authorization before any implementation. New phases also start only on an explicit request. `prototypes/` holds isolated feasibility work: never connect it to CareerOps' API, database or personal data, and don't develop it further without a request.
+- No extension is connected to CareerOps before API reads are protected (backlog item 9).
 - Maintenance backlog (known inconsistencies, not yet fixed): `docs/development/maintenance-backlog.md`.
 
 ## Workflow with Claude Code / Ponytail / Graphify
