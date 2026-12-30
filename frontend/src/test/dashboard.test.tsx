@@ -72,7 +72,9 @@ describe("Dashboard", () => {
     spiedAdapter({ getGmailStatus: async () => status, listGmailConversations: async () => mail(), ...over });
   const SUBJECT = { selector: "div.small" };
   const card = (text: string) => screen.getByText(text, SUBJECT).closest("li") as HTMLElement;
-  afterEach(() => vi.restoreAllMocks());
+  // "Due" and "Deadline passed" depend on the day, so the page runs on the day its data is from. Only the date is replaced.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: NOW }); });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
   it("shows employer email first, by section, each card with its date, status and direct actions", async () => {
     const adapter = connectedWith(() => MAIL);
