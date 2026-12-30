@@ -32,10 +32,9 @@ Known inconsistencies that were recorded, not fixed. Remove an item when it is r
 
 ## Security
 
-9. **Reads aren't covered by the cross-site check.** `CrossSiteRequestMiddleware` protects POST/PUT/PATCH/DELETE only. Web pages
-   can't read responses, but a browser extension with permission for `127.0.0.1` can GET any route. **Must be fixed before any
-   extension is connected to CareerOps.** Proposed fix and its limits: `docs/design/application-automation.md`, "Security
-   findings".
+9. **Reads weren't covered by the cross-site check: fixed (Phase 1A).** Every route now needs the check, reads included; the few
+   exceptions are `PUBLIC_PATHS` in `app/main.py`. What it can't stop: `docs/design/application-automation.md`, "Security findings".
+   A future extension still needs restricted routes of its own (Phase 2B).
 
 ## Planned features (decided, not started)
 

@@ -12,7 +12,8 @@ async def echo(request: Request) -> JSONResponse:
     return JSONResponse({n: request.headers.get(n) for n in names})
 
 
-app = Starlette(routes=[Route("/", lambda r: HTMLResponse("<title>page</title>")), Route("/echo", echo, methods=["GET", "POST"])])
+# /health stands in for a CareerOps page on the API's own port: it is public there too
+app = Starlette(routes=[Route("/health", lambda r: HTMLResponse("<title>page</title>")), Route("/api/echo", echo, methods=["GET", "POST"])])
 app.add_middleware(CrossSiteRequestMiddleware)
 app.add_middleware(TrustedHostMiddleware)
 uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

@@ -42,17 +42,17 @@ A saved job is a lead, **not** a submitted application. Saving a job never creat
 
 Statuses: `preparing` (a draft, not a submission), `applied`, `interviewing`, `offer`, `rejected`, `withdrawn`. Rules: `applied_date` can't be in the future (one day of slack for time zones), and `follow_up_date` can't be before `applied_date`. Both rules are also enforced by database CHECK constraints. Errors use FastAPI's standard `{"detail": ...}` body: 404 not found, 409 conflict, 422 validation.
 
-**Every request that changes something (POST, PUT, PATCH, DELETE) must send `X-CareerOps-Request: 1`**, and is refused with 403 without it, from another site (`Origin` / `Sec-Fetch-Site`), or with a `null` or malformed Origin. Only `localhost` / `127.0.0.1` Host names are accepted (400 otherwise). This blocks cross-site and DNS-rebinding attacks from web pages; the React app and the examples below send the header. (The `/docs` "Try it out" button doesn't, so it is read-only.)
+**Every request, reads included, must send `X-CareerOps-Request: 1`**, and is refused with 403 without it, from another site or a browser extension's own requests (`Origin` / `Sec-Fetch-Site`), or with a `null` or malformed Origin. Only `localhost` / `127.0.0.1` Host names are accepted (400 otherwise). The React app and the examples below send the header; it is not a password. Open without it, for GET only: `/health`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` and the two sign-in callbacks (`PUBLIC_PATHS` in `app/main.py`); none returns application data. So an `/api/...` address can't be opened in the browser, and the "Try it out" button in `/docs` doesn't work. A new route is protected without doing anything.
 
 Timestamps are UTC ISO-8601; `applied_date`/`follow_up_date` are calendar dates (`YYYY-MM-DD`). Full interactive docs are at `/docs`.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
   -d '{"company":"Example Corp","title":"Backend Engineer","posting_url":"https://example.com/jobs/1"}'
-curl http://127.0.0.1:8000/api/jobs
+curl http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1'
 curl -X POST http://127.0.0.1:8000/api/applications -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
   -d '{"job_id":"<job id>","submission_confirmed":true,"applied_date":"2026-11-20"}'
-curl -o applications.xlsx 'http://127.0.0.1:8000/api/applications/export.xlsx?status=interviewing'
+curl -o applications.xlsx -H 'X-CareerOps-Request: 1' 'http://127.0.0.1:8000/api/applications/export.xlsx?status=interviewing'
 ```
 
 Exported text cells are always written as plain text, so a value like `=1+1` in notes is never run as a spreadsheet formula.

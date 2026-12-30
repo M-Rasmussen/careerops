@@ -62,31 +62,39 @@ class TrustedHostMiddleware:
         await self.app(scope, receive, send)
 
 
-# read-only, except the OAuth callback (chatgpt.callback): it acts only with the single-use state of a sign-in this API
-# started from a POST that passed the checks below
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-REQUEST_HEADER = "x-careerops-request"  # every state-changing request must send `X-CareerOps-Request: 1`
+CALLBACK_PATHS = (CALLBACK_PATH, google_auth.CALLBACK_PATH)  # ChatGPT's and Google's OAuth callbacks
+# Every other route, present or future, is refused without the checks below. Only GET, only these exact paths, never
+# application data: is it running, the API's description, and the OAuth callbacks (browser navigations from another site;
+# they act only with the single-use state of a sign-in that was started by a POST that passed the checks).
+PUBLIC_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json", *CALLBACK_PATHS})
+REQUEST_HEADER = "x-careerops-request"  # every other request must send `X-CareerOps-Request: 1`
 
 
 class CrossSiteRequestMiddleware:
-    """CSRF protection for every state-changing request (any method but GET/HEAD/OPTIONS). Requires:
-    - `X-CareerOps-Request: 1`. A custom header can't be sent by a form or a "simple" cross-site fetch, and a cross-site
-      fetch that adds it needs a CORS preflight this API never approves (no CORS middleware). The main defence, and
-      the only one that also covers browsers that send neither header below.
-    - `Sec-Fetch-Site` absent or `same-origin` (not `same-site`: another localhost port is a different app).
+    """Protects every request, reads included, except GET on PUBLIC_PATHS. Requires:
+    - `X-CareerOps-Request: 1`. A custom header can't be sent by a form, a page navigation or a "simple" cross-site fetch,
+      and a cross-site fetch that adds it needs a CORS preflight this API never approves (no CORS middleware). The main
+      defence against other sites, and the only one that also covers browsers that send neither header below. It is not
+      a secret and authenticates nobody.
+    - `Sec-Fetch-Site` absent or `same-origin` (not `same-site`: another localhost port is a different app; not `none`:
+      what a browser extension's own requests carry. Scripts can't set or change this header in a browser).
     - `Origin` absent or exactly this origin (`http://` + Host, which TrustedHostMiddleware has already checked); a
       `null`, malformed or foreign Origin is refused.
-    Absent Origin / Sec-Fetch-Site (curl, scripts) is accepted only together with the header."""
+    Absent Origin / Sec-Fetch-Site (curl, scripts) is accepted only together with the header.
+    Not covered: an extension working inside an open CareerOps page or rewriting headers, and other local programs."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["method"] not in SAFE_METHODS:
+        if scope["type"] == "websocket":  # none exist, and they'd need their own check (a page can't add the header)
+            await send({"type": "websocket.close", "code": 1008})  # before accept: the server answers 403
+            return
+        if scope["type"] == "http" and not (scope["method"] == "GET" and scope["path"] in PUBLIC_PATHS):
             headers = Headers(scope=scope)
             origins, fetch_site = headers.getlist("origin"), headers.getlist("sec-fetch-site")
             if headers.getlist(REQUEST_HEADER) != ["1"]:
-                detail = "Missing or invalid X-CareerOps-Request header. Send `X-CareerOps-Request: 1` with changes."
+                detail = "Missing or invalid X-CareerOps-Request header. Send `X-CareerOps-Request: 1` with every request."
             elif fetch_site not in ([], ["same-origin"]) or (
                     origins and origins != [f"http://{headers.get('host', '').lower()}"]):
                 detail = "Cross-site requests are not allowed."
@@ -96,9 +104,6 @@ class CrossSiteRequestMiddleware:
                 await JSONResponse({"detail": detail}, status_code=403)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
-
-
-CALLBACK_PATHS = (CALLBACK_PATH, google_auth.CALLBACK_PATH)  # ChatGPT's and Google's OAuth callbacks
 
 
 class RedactCallbackQuery(logging.Filter):
