@@ -16,4 +16,4 @@ docker compose up -d --wait
 port="$(grep -E '^API_PORT=' .env | cut -d= -f2 || true)"
 web_port="$(grep -E '^WEB_PORT=' .env | cut -d= -f2 || true)"
 echo "CareerOps dashboard: http://127.0.0.1:${web_port:-5173}"
-echo "CareerOps API:       http://127.0.0.1:${port:-8000}  (docs: /docs, health: /health)"
+echo "CareerOps API:       http://127.0.0.1:${port:-8000}  (health: /health)"

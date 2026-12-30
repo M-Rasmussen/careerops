@@ -21,7 +21,8 @@ Known inconsistencies that were recorded, not fixed. Remove an item when it is r
    incident-monitor integration and CI, which aren't built.
 5. **`docs/design/2D7-resume-revisions.md`** still expects a confirmation before a cloud rewrite (since removed), and
    revisions were built differently (`document_drafts.revision_of`).
-6. **`docs/development/api.md`** covers only the core endpoints. Decide whether to extend it or rely on `/docs`.
+6. **`docs/development/api.md`** covers only the core endpoints. Decide whether to extend it or rely on the generated
+   description (how to print it is described there).
 
 ## Public repository
 

@@ -155,7 +155,7 @@ result changes). The same on both ports:
 | CareerOps' own page | `same-origin` | allowed | allowed |
 
 - **Phase 1A, implemented**: the check that changes always needed applies to every request, on every present and future route. Exceptions,
-  GET only and without application data: health, the API's description, the two sign-in callbacks. No login, no secret: it tells where a
+  GET only and without application data: health and the two sign-in callbacks. No login, no secret: it tells where a
   request comes from, not who sends it.
 - **Still possible**: an extension that is allowed on `127.0.0.1` and works inside an open CareerOps page, where its requests look like the
   page's own (measured: it can read); one that rewrites request headers; any other program on the computer. No login-free local

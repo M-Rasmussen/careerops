@@ -63,10 +63,14 @@ class TrustedHostMiddleware:
 
 
 CALLBACK_PATHS = (CALLBACK_PATH, google_auth.CALLBACK_PATH)  # ChatGPT's and Google's OAuth callbacks
+# The interactive API pages run scripts from an outside server in this API's own origin, where a script could read
+# everything the app can. Off unless a developer turns them on, never needed by the app.
+API_DOCS_ENABLED = os.environ.get("API_DOCS_ENABLED", "false").lower() == "true"
+DOCS_PATHS = ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json") if API_DOCS_ENABLED else ()
 # Every other route, present or future, is refused without the checks below. Only GET, only these exact paths, never
-# application data: is it running, the API's description, and the OAuth callbacks (browser navigations from another site;
-# they act only with the single-use state of a sign-in that was started by a POST that passed the checks).
-PUBLIC_PATHS = frozenset({"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json", *CALLBACK_PATHS})
+# application data: is it running, the OAuth callbacks (browser navigations from another site; they act only with the
+# single-use state of a sign-in that was started by a POST that passed the checks), and the API's description if enabled.
+PUBLIC_PATHS = frozenset({"/health", *CALLBACK_PATHS, *DOCS_PATHS})
 REQUEST_HEADER = "x-careerops-request"  # every other request must send `X-CareerOps-Request: 1`
 
 
@@ -121,7 +125,8 @@ class RedactCallbackQuery(logging.Filter):
 # uvicorn configures its loggers before importing the app and doesn't remove filters, so this one stays in place
 logging.getLogger("uvicorn.access").addFilter(RedactCallbackQuery())
 
-app = FastAPI(title="CareerOps API", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="CareerOps API", version="0.6.0", lifespan=lifespan,
+              openapi_url="/openapi.json" if API_DOCS_ENABLED else None)  # without it FastAPI adds none of DOCS_PATHS
 app.add_middleware(CrossSiteRequestMiddleware)
 app.add_middleware(TrustedHostMiddleware)  # added last = runs first: Host is trusted before Origin is compared to it
 app.include_router(health.router)

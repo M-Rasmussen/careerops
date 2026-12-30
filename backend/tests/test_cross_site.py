@@ -2,6 +2,9 @@
 Each rejected request below would succeed without the protection (they're valid requests from a legitimate client)."""
 
 import asyncio
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -113,8 +116,7 @@ def test_a_new_route_is_protected_wherever_it_is(bare: TestClient) -> None:
 
 
 def test_the_public_exceptions(bare: TestClient, client: TestClient) -> None:
-    assert PUBLIC_PATHS == {"/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json",
-                            "/auth/callback", "/auth/google/callback"}  # a new one is a security decision
+    assert PUBLIC_PATHS == {"/health", "/auth/callback", "/auth/google/callback"}  # a new one is a security decision
     client.patch("/api/applicant-profile", json={"first_name": "Fictional-Secret"})
     client.post("/api/jobs", json={"company": "Fictional-Secret Co", "title": "Engineer"})
     for path in PUBLIC_PATHS:
@@ -124,6 +126,25 @@ def test_the_public_exceptions(bare: TestClient, client: TestClient) -> None:
         assert r.status_code == (400 if "/auth/" in path else 200), path  # a callback without a sign-in's state does nothing
         assert "Fictional-Secret" not in r.text and "access-control-allow-origin" not in r.headers
     assert bare.get("/health").json() == {"status": "ok", "database": "ok"}
+
+
+DOCS = ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json")
+
+
+def test_the_api_pages_are_off_by_default(bare: TestClient, client: TestClient) -> None:
+    for path in DOCS:
+        assert refused(bare.get(path)) and client.get(path).status_code == 404, path  # not even there for the app itself
+    assert app.openapi()["paths"]  # the description can still be printed locally (docs/development/api.md)
+
+
+def test_a_developer_can_turn_the_api_pages_on() -> None:
+    """In a process of its own, as the setting is read at startup. Nothing else opens with them."""
+    code = ("from fastapi.testclient import TestClient; from app.main import app, PUBLIC_PATHS; "
+            "c = TestClient(app, base_url='http://localhost'); "
+            f"print([c.get(p).status_code for p in {DOCS!r}], c.get('/api/jobs').status_code, c.post('/docs').status_code, len(PUBLIC_PATHS))")
+    for value, expected in (("true", "[200, 200, 200, 200] 403 403 7"), ("", "[403, 403, 403, 403] 403 403 3"), ("0", "[403, 403, 403, 403] 403 403 3")):
+        done = subprocess.run([sys.executable, "-B", "-c", code], env=os.environ | {"API_DOCS_ENABLED": value}, capture_output=True, text=True, timeout=60)
+        assert done.stdout.strip() == expected, done.stderr[-500:]
 
 
 def test_refused_reads_reveal_nothing(bare: TestClient, client: TestClient) -> None:

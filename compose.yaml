@@ -41,6 +41,8 @@ services:
       AI_MAX_RUNS_PER_DAY: ${AI_MAX_RUNS_PER_DAY:-20}
       # Legacy AI matching's background worker: off unless explicitly enabled (needs a local model, e.g. --profile local-ai).
       MATCHING_WORKER_ENABLED: ${MATCHING_WORKER_ENABLED:-false}
+      # Development only: /docs and /redoc run scripts from an outside server with access to everything the app can read.
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
       # AI document generation (Stage 2D): allowlisted models, cloud budget. Server-side only; the key never reaches the browser.
       GENERATION_MODELS: ${GENERATION_MODELS:-}
       GENERATION_DEFAULT_MODEL: ${GENERATION_DEFAULT_MODEL:-}

@@ -1,8 +1,16 @@
 # API reference: core endpoints
 
 Moved from the README on 2026-12-28 and corrected. This covers jobs, applications, companies, discovery and matching.
-The complete, always current reference is the generated one at `/docs` on a running installation; the newer areas are
-described in their feature documents (see the index in `CLAUDE.md`).
+The newer areas are described in their feature documents (see the index in `CLAUDE.md`). The complete, always current
+description can be printed without opening anything:
+
+```bash
+docker compose exec -T api python -c "import json; from app.main import app; print(json.dumps(app.openapi(), indent=1))"
+```
+
+The interactive pages `/docs` and `/redoc` (and `/openapi.json`) are off: they run scripts from an outside server, which could read
+everything the app can. For development with fictional data, set `API_DOCS_ENABLED=true` in `.env` and run `docker compose up -d api`. "Try it
+out" doesn't work there, as it doesn't send the header below.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -42,9 +50,9 @@ A saved job is a lead, **not** a submitted application. Saving a job never creat
 
 Statuses: `preparing` (a draft, not a submission), `applied`, `interviewing`, `offer`, `rejected`, `withdrawn`. Rules: `applied_date` can't be in the future (one day of slack for time zones), and `follow_up_date` can't be before `applied_date`. Both rules are also enforced by database CHECK constraints. Errors use FastAPI's standard `{"detail": ...}` body: 404 not found, 409 conflict, 422 validation.
 
-**Every request, reads included, must send `X-CareerOps-Request: 1`**, and is refused with 403 without it, from another site or a browser extension's own requests (`Origin` / `Sec-Fetch-Site`), or with a `null` or malformed Origin. Only `localhost` / `127.0.0.1` Host names are accepted (400 otherwise). The React app and the examples below send the header; it is not a password. Open without it, for GET only: `/health`, `/docs`, `/docs/oauth2-redirect`, `/redoc`, `/openapi.json` and the two sign-in callbacks (`PUBLIC_PATHS` in `app/main.py`); none returns application data. So an `/api/...` address can't be opened in the browser, and the "Try it out" button in `/docs` doesn't work. A new route is protected without doing anything.
+**Every request, reads included, must send `X-CareerOps-Request: 1`**, and is refused with 403 without it, from another site or a browser extension's own requests (`Origin` / `Sec-Fetch-Site`), or with a `null` or malformed Origin. Only `localhost` / `127.0.0.1` Host names are accepted (400 otherwise). The React app and the examples below send the header; it is not a password. Open without it, for GET only: `/health` and the two sign-in callbacks (`PUBLIC_PATHS` in `app/main.py`); none returns application data. So an `/api/...` address can't be opened in the browser. A new route is protected without doing anything.
 
-Timestamps are UTC ISO-8601; `applied_date`/`follow_up_date` are calendar dates (`YYYY-MM-DD`). Full interactive docs are at `/docs`.
+Timestamps are UTC ISO-8601; `applied_date`/`follow_up_date` are calendar dates (`YYYY-MM-DD`).
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
