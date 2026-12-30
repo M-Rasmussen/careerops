@@ -2,8 +2,8 @@
 
 Supervised application runs: CareerOps opens each prepared application, fills it from approved answers and documents, and
 stops. The applicant reviews it and clicks Submit. **Status: Phase 0A (feasibility prototype in
-`prototypes/application-automation/`, fictional forms only) is complete as of 2026-12-30 and frozen. Nothing here is part of the
-application, and production work isn't authorized.**
+`prototypes/application-automation/`, fictional forms only) is complete as of 2026-12-30 and frozen. Phase 0B (reading real forms) has met
+its objectives. Nothing here is part of the application, and production work hasn't started.**
 
 ## Permanent rules
 - No submit command exists in the protocol, the API or the extension. Only the applicant submits.
@@ -156,8 +156,9 @@ Measured with CareerOps' real middleware and a real extension (`tests/careerops/
 - Proposed fix (Phase 1, no login): apply the existing check to reads too, refusing any `Sec-Fetch-Site` other than
   `same-origin` except for page navigations, and give the extension its own routes with exact origin, token and one attempt's
   data. The prototype does this. Links that open a document directly need checking first.
-- That stops web pages and ordinary extensions. It doesn't stop other programs on the computer, or an extension that can
-  rewrite request headers; no login-free local application can.
+- That stops web pages, and an extension's own requests. It doesn't stop other programs on the computer, an extension that can rewrite
+  request headers, or one that is allowed on `127.0.0.1` and works inside an open CareerOps page, where its requests look like the page's
+  own; no login-free local application can. Such extensions have to be limited in Chrome ("Site access").
 - Extension storage is readable by content scripts by default. `setAccessLevel(TRUSTED_CONTEXTS)` closes this and is tested.
 - Unresolved: an extension is as trustworthy as its folder (it is loaded unpacked), a filled form's data is visible to that
   site before Submit, and the prototype keeps form contents unencrypted in its state file (production needs encryption).
@@ -198,7 +199,7 @@ Behavior that the design has to include, each found by a failing test:
 The extension stays the first executor; Playwright stays the test tool.
 
 ## Not proven
-- Any real employer platform. Fictional forms were written by the same hand as the code that fills them.
+- Filling any real employer platform. Fictional forms were written by the same hand as the code that fills them.
 - The applicant's normal Windows Chrome was tested by hand only (below); automated tests used Chromium on Linux.
 - A plausible but wrong answer with nothing to compare it with ("fun" as how you heard about a job) isn't detected. It reads
   "Entered by you", and nothing more is claimed.
@@ -233,14 +234,120 @@ To run it again: `cd prototypes/application-automation && ./start.sh`, load the 
 - **Discard once production replaces them**: the JSON state file, `run.html` and its scenario table, fixed key and ports. Until then
   everything stays, so the prototype can be reproduced from the repository.
 
-## Phase 0B (read-only look at real forms)
-The applicant opens about ten real Greenhouse postings from several employers in their own Chrome, and
-a separate reader reports the question labels, control types, options, required marks and document fields it recognizes. It fills,
-uploads, clicks and submits nothing, reads no values and stores no page content.
-- It answers: do the reader and platform table hold; how often is a cover letter required, optional or absent; which questions repeat;
-  which would CareerOps have to ask.
-- Go on if nearly all standard controls are recognized with the right "required" mark; otherwise fix the reader first.
-- Before it: read the platform's and employers' terms on automated access; a separate build without any code that fills or clicks,
-  limited to Greenhouse's form addresses; no connection to CareerOps or its data; the applicant chooses every page.
-- A first supervised real application is a separate decision. Before that also: read protection for the CareerOps API, encrypted
-  storage, comparison with the real My Profile, and exact document versions.
+## Phase 0B: reading real forms
+**Status: objectives met, closed on 2026-12-30.** The applicant read ten real Greenhouse forms with version 0.1.0 and three of them again
+with 0.2.0. **Version 0.3.0 (`prototypes/form-reader/`) corrects what that showed. It passed its tests on fictional forms and has not been
+verified on a real form yet.**
+
+**Boundaries**
+- Separate extension, sharing no code with the prototype that fills forms. One permission (side panel), four Greenhouse hosts, no
+  network (its content policy forbids connections), no storage, no CareerOps address. It reads the Greenhouse frame inside an employer's
+  page, not the employer's page. From the address only the board and the posting number are kept.
+- A source check fails on code that could read an entry, touch a page or reach a network.
+
+**Privacy.** Version 0.1.0 repeated a chosen demographic value from a button's caption ("Remove ..."). The cause was general: it listed
+what to leave out. Since 0.2.0 it repeats only text from places that name questions, as it was before anything was answered.
+- Captions come from a fixed list. Messages, chosen values, file names and accessibility labels are never repeated.
+- A list that opens is read only while nothing is typed or chosen in it, because a filtered or shortened list shows the answer. Only a
+  question's first choices are kept. Location and school searches are never read.
+- A "required" mark that disappears with the answer is remembered. Voluntary questions that appear or go away after an answer aren't
+  reported, as which one follows can show the answer.
+- A test compares the report before and after a form is answered; removing any one of six protections makes it fail.
+- **Limits**: an answer written as plain text into a label, and lists or voluntary questions an answer had already changed, can't be told
+  apart when the reader first sees the form afterwards. Open it before entering anything. Another question that appears later is listed,
+  and can hint at the answer before it; the report says so.
+
+**Ten real forms** (half of them embedded; the figures are the reader's)
+- 228 questions, every control recognized. One question was seen to appear only after an answer.
+- Compared once, on 2026-12-30, with the questions the public Job Board API lists for the same postings (208): **the number of
+  questions fits for all ten, and required and optional fit as far as the API states them.** For one form it doesn't say which of six
+  education fields are required; on two forms it leaves voluntary questions unstated. The 20 the API doesn't list are the phone's
+  country list (10), education fields (8), a consent box for demographic data, and the separate Hispanic/Latino question of the US form. The comparison used the reader's counts
+  and the applicant's notes, not each label, and what the 20 are is partly inferred from the numbers.
+- Three "optional" résumés were right: the API says optional as well.
+- Every dropdown missing from both of the reader's lists contained "country", "location", "city" (also in "ethnicity") or "school".
+- Settled on the second visit: a form can ask for degree and discipline without a school, and the API's flag for demographic consent
+  doesn't mean that a consent box is shown.
+
+**Autofill on real forms (second visit)**
+- *Observed*: the applicant was signed in to My Greenhouse. Entering the first field filled the form, and on two forms a résumé written for
+  another employer was attached without any upload. The reader then lost the résumé on one form and reported "not asked for" on another.
+  Six lists on one form stayed "not read" although the applicant had opened them.
+- *Confirmed on fictional forms only*: a page that removes its upload control once a file is attached produced both résumé reports (all
+  versions before 0.3.0 looked for that control). A list open for less than the 1.5 s between two looks was missed.
+- *Suspected*: the platform account did the filling; the real pages remove their control in this way; the six lists were open too
+  briefly, or already had an answer, in which case they are left unread on purpose.
+- *Unexplained*: one form with an attached résumé was reported correctly even before the correction.
+- *Corrected in 0.3.0*: an upload place is also found by its name or by signs of a file. Reported apart: whether a document was found,
+  required or optional, whether a file is attached (yes, none seen, can't be seen, unknown), and that its identity can't be verified. A list
+  that opens is noticed at once. Questions are recognized again when a form is redrawn.
+- *Limits*: the reader can't tell who filled a field, and the fictional autofill is a reconstruction.
+
+**What the API can and can't tell.** It gives label, required, type, every fixed choice, one or several answers, explanations, voluntary
+questions and whether education is asked for. It doesn't give: which education fields and which of them are required, the phone's country
+list, a limit such as "up to 2" (only in the words), which question depends on which, or anything about how the page behaves. For some
+voluntary questions "required" is empty. **Decision for production: the API's list is read during preparation; the page is still read in
+the run, and a difference needs the applicant.**
+
+**Terms, read on 2026-12-30** (not legal advice)
+- [My Greenhouse User Agreement](https://my.greenhouse.io/users/agreement) (effective January 29, 2025), section 3: no "automated means,
+  including spiders, robots, crawlers, or similar means or processes to access or use the Services". It defines the Services as My
+  Greenhouse. The reader doesn't run there, and the applicant shouldn't sign in to it while testing.
+- [Greenhouse's legal page](https://www.greenhouse.com/legal) links no separate terms for hosted postings or acceptable use. Nothing found
+  forbids reading a posting one opened. An employer's own site may have terms; the applicant should skip a posting that forbids it.
+- This covers reading only. **Filling is a new question**: whether "automated means" would reach the "Autofill with MyGreenhouse" path,
+  and what employers' terms say, has to be answered before any supervised real application.
+
+A first supervised real application is a separate decision.
+
+## Production roadmap (approved in principle; each phase starts only on an explicit request)
+| Phase | Content |
+|---|---|
+| 1A | Read protection for the API |
+| 1B | Job identity; an application's destination that can be edited and is validated |
+| 1C | A posting's questions before applying, from Greenhouse's public API, read-only |
+| 2A | Approved answers and preferences |
+| 2B | Restricted connection for the extension, application attempts, reliable submission record |
+| 2C | Supervised filling, including autofill by others as below, fictional forms first, then one real application with separate approval |
+
+Later, each separately: compensation preferences, Gmail reconciliation, Ashby and Lever, jobs captured or added by hand, applications
+submitted outside CareerOps, further platforms, and an assessment of automatic submission where it is permitted and possible. All ten
+forms loaded a CAPTCHA component, so nothing may rely on that.
+
+### Living with autofill (required, not built)
+The platform, the browser or a saved profile can fill a form before, during and after CareerOps does. The order of a run:
+1. Read the form as it is, with what is already in it.
+2. Enter the first field, so that an autofill tied to it happens now and not later. Then wait until the form stops changing. No fixed
+   time proves that it has finished, so every later step assumes it may still come.
+3. Compare everything there with the approved answers. Fill what is missing and settle conflicts as the applicant's preferences say.
+4. Attach the exact documents, then read the whole form back.
+5. Keep checking until Submit. A change that comes later is found and takes "Ready to submit" away until it is settled.
+
+**Documents**
+- An attachment that was already there is never taken as right, and never because of its name: the page doesn't give its contents.
+- It is replaced when the applicant has allowed that once as a preference: take the old one out, attach the exact version (SHA-256 of what
+  was handed over), see that the page took it and the old one is gone. If that can't be shown, it is flagged for review.
+- The upload area is watched afterwards. An older document that comes back is replaced once more, then flagged.
+
+**Answers**
+- Changes have three sources: CareerOps, the applicant, anything else. A change counts as the applicant's only when it follows their own
+  typing or choice in that field; if that is unclear, it is shown and not replaced. The prototype doesn't do this yet: it takes every
+  change that isn't its own for the applicant's, which would protect a wrong autofill.
+- A field that something else changes again is corrected once. After that it is a warning, so two programs never fill against each other.
+- The applicant's own changes are kept. Demographic answers, declarations and consent are never replaced silently, whoever filled them.
+- None of this adds a confirmation: only what stays unclear is shown, in the one review before the one manual Submit.
+
+**Requirements from the real forms**, in addition to those above:
+- Source, platform and executor stay separate. An employer's name, its board's name and its domain can all differ. A job added by hand
+  gets the same treatment as a discovered one.
+- Résumé and tailored cover letter are prepared whenever the form accepts them. A missing optional document never blocks.
+- Work authorization, sponsorship now, sponsorship later, visa status and citizenship are separate answers; none is inferred from
+  another. So are residence, relocation and office days, and professional, academic and personal project experience.
+- "No record of an earlier application" is never answered as "never applied".
+- A required consent question isn't a consent. Privacy notice, recruiting messages, marketing and demographic processing are separate.
+- One or several answers, limits, "prefer not to answer" and choices that exclude each other are known per question, or "unknown".
+- When an answer makes questions appear or go away, the form is read again, dependent answers are checked again, and the applicant's
+  own corrections stay where they still apply.
+- Education and employment repeat, one group of fields per record, filled from My Profile.
+- Sensitive answers only as the applicant approved them, for exactly that question. An answer or correction is entered once.
+- One review, one manual Submit; notifications as decided above.
