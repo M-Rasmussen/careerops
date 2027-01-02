@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Application run (prototype)</title>
+<link rel="stylesheet" href="view.css">
+<h1>Application run <small>prototype, fictional data</small></h1>
+<p><button id="pair">Pair extension</button> <output id="code"></output></p>
+<p><button id="start">Start application run</button><button id="pause">Pause</button><button id="resume">Resume</button><button id="stop">Stop the run</button></p>
+<p><strong id="status" role="status"></strong> <span id="summary"></span></p>
+<p id="error" role="alert"></p>
+<div id="now"></div>
+<div id="aside"></div>
+<p><span id="notifications"></span><br><button data-say="test">Test notification</button><button data-say="seen">I saw it</button><button data-say="unseen">I didn't</button></p>
+<h2>Applications and test scenarios</h2>
+<p>Choose which to run. Security, recovery and error tests also run automatically; there is no need to repeat them. <b id="automated"></b></p>
+<div id="tests"></div>
+<h2>Only you can check these</h2>
+<div id="manual"></div>
+<script src="run.js"></script>

@@ -29,3 +29,15 @@ Known inconsistencies that were recorded, not fixed. Remove an item when it is r
    area, US-eligible remote and US relocation, and the first three are the default. Making the region configurable
    would make the application more general.
 8. **No license file.** Choosing one is a separate, pending decision.
+
+## Security
+
+9. **Reads aren't covered by the cross-site check.** `CrossSiteRequestMiddleware` protects POST/PUT/PATCH/DELETE only. Web pages
+   can't read responses, but a browser extension with permission for `127.0.0.1` can GET any route. **Must be fixed before any
+   extension is connected to CareerOps.** Proposed fix and its limits: `docs/design/application-automation.md`, "Security
+   findings".
+
+## Planned features (decided, not started)
+
+10. **Application automation**: notification rules, Application Preferences and compensation preferences (its own sprint) are
+    recorded in `docs/design/application-automation.md`, "Requirements for production".

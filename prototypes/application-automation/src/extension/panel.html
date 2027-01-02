@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>CareerOps</title>
+<link rel="stylesheet" href="view.css">
+<p id="state" role="status"></p>
+<p id="controls" hidden><button data-op="pause">Pause</button><button data-op="resume">Resume</button><button data-op="stop">Stop the run</button></p>
+<form id="pair" hidden><label>Pairing code <input id="code" inputmode="numeric" autocomplete="off" required pattern="\d{8}"></label> <button>Pair</button></form>
+<p id="error" role="alert"></p>
+<div id="application"></div>
+<hr>
+<p><small id="notifications"></small></p>
+<p><button data-say="test">Test notification</button><button data-say="seen">I saw it</button><button data-say="unseen">I didn't</button>
+  <label><input type="checkbox" id="sound"> Sound</label></p>
+<script src="panel.js"></script>

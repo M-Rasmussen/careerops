@@ -1,0 +1,8 @@
+body { font: 14px/1.45 system-ui; margin: 1rem; color: #1b1b1b }
+h1 { font-size: 1.15rem; margin: 0 } h2 { font-size: 1rem; margin: 1.2rem 0 .3rem } p { margin: .35rem 0 }
+.quiet { color: #595959; font-size: .87rem } .big { font-size: 1.05rem }
+ul, ol { margin: .3rem 0; padding-left: 1.3rem } #report ol { padding-left: 1.7rem } #report ol > li { padding: .45rem 0; border-bottom: 1px solid #e2e2e2 }
+.required { color: #a3001b; font-weight: 600 } .optional { color: #595959 } .uncertain { color: #8a5200; font-weight: 600 }
+.check { background: #fff6e5; border-left: 4px solid #b26a00; padding: .4rem .7rem } .note { color: #8a5200; font-size: .87rem }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem .8rem; margin: .4rem 0 } dt { color: #595959 } dd { margin: 0 }
+.wrong { float: right; font-size: .85rem; margin-left: .5rem } textarea { width: 100%; box-sizing: border-box; font: inherit } button { font: inherit; padding: .3rem .8rem }
