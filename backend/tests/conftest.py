@@ -18,6 +18,7 @@ from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 os.environ["DISCOVERY_WORKER_ENABLED"] = "false"  # before app import: the background worker must never start in tests
+os.environ["API_DOCS_ENABLED"] = "false"  # the default, whatever the developer's own .env says
 os.environ["AI_PROVIDER"] = ""  # AI is off unless a test configures it (never the developer's own .env model)
 for _name in ("GENERATION_WRITER_MODEL", "GENERATION_ASSISTANT_MODEL", "GENERATION_REASONING_EFFORT"):
     os.environ.pop(_name, None)  # the developer's .env task models never apply to tests (they configure their own)

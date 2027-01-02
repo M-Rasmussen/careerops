@@ -21,7 +21,8 @@ Known inconsistencies that were recorded, not fixed. Remove an item when it is r
    incident-monitor integration and CI, which aren't built.
 5. **`docs/design/2D7-resume-revisions.md`** still expects a confirmation before a cloud rewrite (since removed), and
    revisions were built differently (`document_drafts.revision_of`).
-6. **`docs/development/api.md`** covers only the core endpoints. Decide whether to extend it or rely on `/docs`.
+6. **`docs/development/api.md`** covers only the core endpoints. Decide whether to extend it or rely on the generated
+   description (how to print it is described there).
 
 ## Public repository
 
@@ -32,10 +33,9 @@ Known inconsistencies that were recorded, not fixed. Remove an item when it is r
 
 ## Security
 
-9. **Reads aren't covered by the cross-site check.** `CrossSiteRequestMiddleware` protects POST/PUT/PATCH/DELETE only. Web pages
-   can't read responses, but a browser extension with permission for `127.0.0.1` can GET any route. **Must be fixed before any
-   extension is connected to CareerOps.** Proposed fix and its limits: `docs/design/application-automation.md`, "Security
-   findings".
+9. **Reads weren't covered by the cross-site check: fixed (Phase 1A).** Every route now needs the check, reads included; the few
+   exceptions are `PUBLIC_PATHS` in `app/main.py`. What it can't stop: `docs/design/application-automation.md`, "Security findings".
+   A future extension still needs restricted routes of its own (Phase 2B).
 
 ## Planned features (decided, not started)
 

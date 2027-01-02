@@ -3,7 +3,8 @@
 Supervised application runs: CareerOps opens each prepared application, fills it from approved answers and documents, and
 stops. The applicant reviews it and clicks Submit. **Status: Phase 0A (feasibility prototype in
 `prototypes/application-automation/`, fictional forms only) is complete as of 2026-12-30 and frozen. Phase 0B (reading real forms) has met
-its objectives. Nothing here is part of the application, and production work hasn't started.**
+its objectives. Of the production roadmap only Phase 1A, read protection for the API, is implemented; nothing that fills or submits
+applications is part of CareerOps.**
 
 ## Permanent rules
 - No submit command exists in the protocol, the API or the extension. Only the applicant submits.
@@ -142,23 +143,26 @@ Chrome extension    service worker ── HTTP, own origin + token ────�
 - An approval is a digest of the answers, document contents and every page as it stands, so any change ends it.
 
 ## Security findings
-Measured with CareerOps' real middleware and a real extension (`tests/careerops/run.sh`):
+Measured with CareerOps' real middleware, the frontend's real proxy and a real extension (`tests/careerops/run.sh`, which fails when a
+result changes). The same on both ports:
 
-| Request | Origin | Sec-Fetch-Site | CareerOps today |
+| Request | Sec-Fetch-Site | Before Phase 1A | Since Phase 1A |
 |---|---|---|---|
-| Extension, GET | absent | `none` | **allowed, any route** |
-| Extension, POST | (refused first) | (refused first) | refused |
-| Another local site | | | GET unreadable, POST refused |
+| Extension in the background, GET | `none` | **allowed, any route** | refused, also with the header |
+| Extension in the background, POST | `none` | refused | refused |
+| Another local site | `same-site` | blocked by the browser | blocked by the browser |
+| An API address opened in a tab | `none` | **shown** | refused |
+| CareerOps' own page | `same-origin` | allowed | allowed |
 
-- **Any installed extension with permission for `127.0.0.1` can read the whole existing API today**: profile, documents,
-  email excerpts. Chrome's host permissions ignore paths, so "only `/ext`" can't be expressed there. This doesn't need the
-  automation feature to matter.
-- Proposed fix (Phase 1, no login): apply the existing check to reads too, refusing any `Sec-Fetch-Site` other than
-  `same-origin` except for page navigations, and give the extension its own routes with exact origin, token and one attempt's
-  data. The prototype does this. Links that open a document directly need checking first.
-- That stops web pages, and an extension's own requests. It doesn't stop other programs on the computer, an extension that can rewrite
-  request headers, or one that is allowed on `127.0.0.1` and works inside an open CareerOps page, where its requests look like the page's
-  own; no login-free local application can. Such extensions have to be limited in Chrome ("Site access").
+- **Phase 1A, implemented**: the check that changes always needed applies to every request, on every present and future route. Exceptions,
+  GET only and without application data: health and the two sign-in callbacks. No login, no secret: it tells where a
+  request comes from, not who sends it.
+- **Still possible**: an extension that is allowed on `127.0.0.1` and works inside an open CareerOps page, where its requests look like the
+  page's own (measured: it can read); one that rewrites request headers; any other program on the computer. No login-free local
+  application can stop these. Such extensions have to be limited in Chrome ("Site access").
+- **Phase 2B, not implemented**: CareerOps' own extension gets routes of its own with its exact origin, a paired token and one attempt's
+  data. Chrome's host permissions ignore paths, so "only `/ext`" can't be expressed there; the server has to enforce it. Phase 1A gives
+  no extension any access.
 - Extension storage is readable by content scripts by default. `setAccessLevel(TRUSTED_CONTEXTS)` closes this and is tested.
 - Unresolved: an extension is as trustworthy as its folder (it is loaded unpacked), a filled form's data is visible to that
   site before Submit, and the prototype keeps form contents unencrypted in its state file (production needs encryption).
@@ -225,7 +229,7 @@ To run it again: `cd prototypes/application-automation && ./start.sh`, load the 
 |---|---|
 | `tests/test.sh`: type check, planner and API rules, browser tests | 30 of 30 and 31 of 31 passed |
 | `tests/background.sh 10`: forms hidden for ten minutes with timers slowed to one a minute | 3 of 3 passed |
-| `tests/careerops/run.sh`: CareerOps' own request protection | as described under "Security findings": changes refused, reads by an extension still possible |
+| `tests/careerops/run.sh`: CareerOps' own request protection | as described under "Security findings"; then, reads by an extension were still possible |
 
 ## Kept and discarded
 - **Keep, after review**: the protocol, the planner's rules and their tests, `src/page/`, the content script's loop, the worker's
@@ -303,7 +307,7 @@ A first supervised real application is a separate decision.
 ## Production roadmap (approved in principle; each phase starts only on an explicit request)
 | Phase | Content |
 |---|---|
-| 1A | Read protection for the API |
+| 1A | Read protection for the API (implemented, see "Security findings") |
 | 1B | Job identity; an application's destination that can be edited and is validated |
 | 1C | A posting's questions before applying, from Greenhouse's public API, read-only |
 | 2A | Approved answers and preferences |

@@ -84,7 +84,7 @@ cp .env.example .env        # then set POSTGRES_PASSWORD
 ```
 
 - Application: http://127.0.0.1:5173
-- Interactive API documentation: http://127.0.0.1:8000/docs
+- API reference: `docs/development/api.md` (the interactive pages are off by default)
 - Health check: http://127.0.0.1:8000/health
 
 Ports are bound to localhost; change `WEB_PORT` or `API_PORT` in `.env` if they're taken. A new database gets its schema
@@ -147,7 +147,7 @@ Containers use `restart: unless-stopped`, so after a reboot they come back once 
 curl -s -X POST http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1' -H 'Content-Type: application/json' \
   -d '{"company":"Persistence Check","title":"Test"}'
 docker compose stop && docker compose up -d --wait
-curl -s http://127.0.0.1:8000/api/jobs     # the job is still listed
+curl -s http://127.0.0.1:8000/api/jobs -H 'X-CareerOps-Request: 1'     # the job is still listed
 ```
 
 ### Backup and restore
