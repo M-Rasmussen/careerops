@@ -137,6 +137,13 @@ For anyone who commits: `./scripts/setup-hooks.sh` turns on a check of the stage
 - **Whole history:** `.tools/gitleaks git --log-opts="--all -m" --redact=100 .`
 - **Update or turn off:** see the top of `scripts/setup-hooks.sh`.
 
+### Graphify (optional)
+
+[Graphify](https://github.com/Graphify-Labs/graphify) builds a local knowledge graph of the code that Claude Code can query. CareerOps
+doesn't need it, and nothing of it is in this repository. To use it: `uv tool install graphifyy`, then `graphify install` (adds the
+`/graphify` skill to your own Claude Code settings), then `/graphify .` in Claude Code. Its output, `graphify-out/`, is ignored by Git.
+Keep any Graphify hooks in `.claude/settings.local.json`, not in the shared `.claude/settings.json`.
+
 ## Data safety
 
 ### Persistence

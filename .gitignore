@@ -68,7 +68,7 @@ backups/
 # Fictional demo sample (see frontend/scripts/demo_workbook.py); never commit real exports.
 !frontend/public/demo/sample-applications.xlsx
 
-# Local AI assistant settings (the shared ones are tracked)
+# Local AI assistant settings (shared ones would be .claude/settings.json)
 .claude/settings.local.json
 CLAUDE.local.md
 
@@ -78,5 +78,7 @@ CLAUDE.local.md
 .vscode/
 .idea/
 
-# Graphify local output (adjust after installation)
+# Graphify, an optional developer tool (README): its output, and what it installs into .claude/
 graphify-out/
+.claude/skills/graphify/
+.claude/CLAUDE.md
