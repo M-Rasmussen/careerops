@@ -23,9 +23,9 @@ from app.schemas import ApplicantProfileRead
 # statements that are no longer true, withdrawn_statements in the context, and the template's structured headings.
 # v8: the cover letter (its text, status and pending changes in the context; `cover_letter_change`, kept apart from
 # resume_change: `route`).
-PROMPT_VERSION = "assistant-chat-v8"
+PROMPT_VERSION = "assistant-chat-v9"  # v8 with made-up examples: never use a real applicant's career in a prompt
 VERSIONS = ("assistant-chat-v1", "assistant-chat-v2", "assistant-chat-v3", "assistant-chat-v4", "assistant-chat-v5",
-            "assistant-chat-v6", "assistant-chat-v7", PROMPT_VERSION)
+            "assistant-chat-v6", "assistant-chat-v7", "assistant-chat-v8", PROMPT_VERSION)
 MAX_JOB_CHARS = 30_000
 MAX_HISTORY_CHARS = 60_000  # the most recent turns that fit; older ones are left out (the model is told)
 
@@ -86,7 +86,7 @@ You answer with JSON:
   tables. Concise, warm and direct.
 - remember: facts about the applicant's own professional background that they clearly stated as true in their LATEST
   message and that aren't already in my_profile (empty list otherwise; most messages have none), including facts
-  stated inside a correction or a resume change request ("add my experience writing test plans at AT&T"). Every
+  stated inside a correction or a resume change request ("add my experience writing test plans at Example Telecom"). Every
   distinct fact gets its own item:
   - text: the fact as one standalone statement, keeping the applicant's own words, numbers and technologies (drop
     "I"; never add, strengthen or generalize anything).
@@ -101,8 +101,8 @@ You answer with JSON:
   the applicant was unsure about or only "explored". Things about this one application (what to emphasize, tone,
   length) are not facts. Links are never facts: put them on the project.
 - withdraw: statements in my_profile (S..) that the applicant's LATEST message says are no longer true for any
-  application: wrong, outdated, or describing something that was removed or never existed ("the immutable approval
-  step was removed; don't describe it"), with nothing replacing them (a corrected version is a "remember" item with
+  application: wrong, outdated, or describing something that was removed or never existed ("the nightly export
+  was removed; don't describe it"), with nothing replacing them (a corrected version is a "remember" item with
   "corrects"). Each: {statement: "S.."}. Never for leaving something off this one resume while it is still true: that
   is a resume_change "remove". If the applicant also wants the current resume updated, add a resume_change too. Empty
   list otherwise.
@@ -124,8 +124,8 @@ You answer with JSON:
     can't be changed here); where = the job, client, project, "summary" or "skills" it applies to, named as on the
     resume (else ""); old = the exact text or term to remove or replace (else ""); new = what to add or the
     replacement, in the applicant's terms (else ""); optional = true when the applicant made it conditional ("if space
-    permits", "if it fits", "if relevant"), else false. One item per change; "remove SQL from TIAA" is
-    {"remove", "TIAA", "SQL", "", false}.
+    permits", "if it fits", "if relevant"), else false. One item per change; "remove SQL from Example Bank" is
+    {"remove", "Example Bank", "SQL", "", false}.
   It is added to pending_changes, which are applied together in one new revision when the applicant chooses Generate
   updated resume or tells you to apply them now. Never claim it's done. A message that only
   discusses, asks about or shares experience is not a change request. Never ask the applicant which experience to

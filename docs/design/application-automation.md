@@ -113,13 +113,12 @@ and a box the site ticked for them is unticked, whatever is prepared; a required
 An event that stays unresolved is never announced again. (The prototype also announces "Ready to submit"; production won't.)
 
 ### Compensation preferences (decided, separate future sprint)
-- Settings: minimum acceptable salary, target salary, the point within an advertised range (default 75%), rounding (initially $5,000).
-- Desired salary = minimum + point x (maximum - minimum) of the **base salary** range that applies to the applicant's location, then
-  rounded. Example: $140,000-$180,000 at 75% = $170,000.
+- The applicant sets their own compensation preferences in CareerOps; they are private settings, never defaults in the code.
+- An answer follows from those preferences and the **base salary** range that applies to the applicant's location.
 - Base salary and total compensation are never mixed. With several location bands, only the applicable one counts.
 - Optional salary questions stay empty. For a required one: ask the applicant when the range is missing or ambiguous (currency,
   period, location, base or total), or the result is below the minimum.
-- A fixed calculation, no AI request. Open: rounding direction, and how the target salary and the calculated value combine.
+- A fixed calculation, no AI request.
 
 ## Architecture
 ```
@@ -212,7 +211,7 @@ The extension stays the first executor; Playwright stays the test tool.
 - The browser started with automation flags, so nothing is known about how a site rates an extension-filled form.
 
 ## Manual tests in Chrome (Windows)
-**Reported by the applicant on 2026-12-30, version 0.0.2, fictional forms: all passed.** Installing and pairing; opening and
+**Done by hand on 2026-12-30, version 0.0.2, fictional forms: all passed.** Installing and pairing; opening and
 working through applications in order; filling, including embedded forms, dropdowns, checkboxes, radio buttons and demographics;
 attaching résumés and cover letters; recovery after a refresh; manual edits being kept and validated again; detecting and recording a
 submission; Windows notifications (after the icon fix and a Windows setting); Go to application; working in the background; and the
@@ -239,7 +238,7 @@ To run it again: `cd prototypes/application-automation && ./start.sh`, load the 
   everything stays, so the prototype can be reproduced from the repository.
 
 ## Phase 0B: reading real forms
-**Status: objectives met, closed on 2026-12-30.** The applicant read ten real Greenhouse forms with version 0.1.0 and three of them again
+**Status: objectives met, closed on 2026-12-30.** Ten real Greenhouse forms were read with version 0.1.0 and three of them again
 with 0.2.0. **Version 0.3.0 (`prototypes/form-reader/`) corrects what that showed. It passed its tests on fictional forms and has not been
 verified on a real form yet.**
 
@@ -267,16 +266,16 @@ what to leave out. Since 0.2.0 it repeats only text from places that name questi
   questions fits for all ten, and required and optional fit as far as the API states them.** For one form it doesn't say which of six
   education fields are required; on two forms it leaves voluntary questions unstated. The 20 the API doesn't list are the phone's
   country list (10), education fields (8), a consent box for demographic data, and the separate Hispanic/Latino question of the US form. The comparison used the reader's counts
-  and the applicant's notes, not each label, and what the 20 are is partly inferred from the numbers.
+  and manual notes, not each label, and what the 20 are is partly inferred from the numbers.
 - Three "optional" résumés were right: the API says optional as well.
 - Every dropdown missing from both of the reader's lists contained "country", "location", "city" (also in "ethnicity") or "school".
 - Settled on the second visit: a form can ask for degree and discipline without a school, and the API's flag for demographic consent
   doesn't mean that a consent box is shown.
 
 **Autofill on real forms (second visit)**
-- *Observed*: the applicant was signed in to My Greenhouse. Entering the first field filled the form, and on two forms a résumé written for
-  another employer was attached without any upload. The reader then lost the résumé on one form and reported "not asked for" on another.
-  Six lists on one form stayed "not read" although the applicant had opened them.
+- *Observed*: with a signed-in My Greenhouse account, entering the first field can fill the whole form and attach a previously stored
+  résumé, possibly one tailored to another employer, without any upload. The reader then lost the résumé on one form and reported "not asked for" on another.
+  Six lists on one form stayed "not read" although they had been opened.
 - *Confirmed on fictional forms only*: a page that removes its upload control once a file is attached produced both résumé reports (all
   versions before 0.3.0 looked for that control). A list open for less than the 1.5 s between two looks was missed.
 - *Suspected*: the platform account did the filling; the real pages remove their control in this way; the six lists were open too

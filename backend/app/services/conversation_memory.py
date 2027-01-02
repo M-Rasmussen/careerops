@@ -182,7 +182,7 @@ def assess(fact: Fact, message: str, refs: dict[str, Any], statements: list[dict
     if fact.corrects:
         if old is None:
             reasons.append("It seems to correct something, but I couldn't tell what.")
-        elif DENIAL.search(text):  # "I didn't use SQL at TIAA": the old statement is taken back, nothing replaces it
+        elif DENIAL.search(text):  # "I didn't use SQL at Example Bank": the old statement is taken back, nothing replaces it
             action = "correct"
             payload |= {"corrects": str(old["id"]), "old_text": old["text"], "retract": True}
             if not unambiguous(old, message, statements) or REPLACES.search(message):

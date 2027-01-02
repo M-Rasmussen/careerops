@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Refuses a commit whose staged changes contain a secret (Gitleaks) or a term from your own private list. Local only:
+# nothing is sent anywhere, and findings are never printed in full. Set up with scripts/setup-hooks.sh.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+gitleaks=.tools/gitleaks
+[[ -x $gitleaks ]] || gitleaks="$(command -v gitleaks)" || {
+  echo "pre-commit: Gitleaks isn't installed, so this commit can't be checked. Run ./scripts/setup-hooks.sh" >&2; exit 1; }
+"$gitleaks" git --pre-commit --staged --redact=100 --no-banner --log-level=error --verbose . || {
+  echo "pre-commit: possible secret in the staged changes (above). Remove it; if it was ever pushed, revoke it too." >&2; exit 1; }
+
+# One term per line, upper or lower case, whole words; blank lines and lines starting with # are skipped.
+terms="${CAREEROPS_PRIVATE_TERMS:-$HOME/.config/careerops/private-terms.txt}"
+[[ -f $terms ]] || exit 0
+list="$(tr -d '\r' <"$terms" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -vE '^(#|$)' || true)"
+[[ -n $list ]] || exit 0
+found=""
+while IFS= read -r -d '' file; do
+  added="$(git diff --cached --no-ext-diff --no-color --text -U0 -- ":(literal)$file" | tr -d '\0' | sed -n '/^@@/,$ s/^+//p')"
+  if grep -qiwF -f <(printf '%s\n' "$list") <<<"$file"$'\n'"$added"; then
+    echo "pre-commit: $file contains a term from your private list ($terms)" >&2; found=1
+  fi
+done < <(git diff --cached --name-only --no-renames --diff-filter=d -z)
+[[ -z $found ]] || exit 1

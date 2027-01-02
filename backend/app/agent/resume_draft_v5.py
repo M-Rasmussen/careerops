@@ -891,6 +891,59 @@ Write hiring_analysis for the corrected resume. Return the complete corrected re
 SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_CORRECT: SYSTEM_PROMPT_CORRECT}
 
 
+# resume-draft-v13 / resume-revise-v7 / resume-correct-v2: v12 / revise-v6 / correct-v1 with other examples, nothing
+# else. The earlier examples resembled one real applicant's career; an example is never evidence, but it can steer the
+# wording of anybody's résumé. These describe a made-up applicant (logistics software, SAP, Vue). Keep it that way.
+PROMPT_VERSION_V13 = "resume-draft-v13"
+PROMPT_VERSION_REVISE_V7 = "resume-revise-v7"
+PROMPT_VERSION_CORRECT_V2 = "resume-correct-v2"
+FICTIONAL_EXAMPLES = (
+    ("""("I didn't use SQL at TIAA")""", """("I didn't use SQL at Example Bank")"""),
+    ("""an engineer with four years of enterprise software development and personal React
+projects is not a React developer with four years of professional React; enterprise Apex development and personal
+FastAPI projects are not four years of professional Python microservices.""",
+     """an engineer with six years of logistics software development and personal Vue
+projects is not a Vue developer with six years of professional Vue; enterprise ABAP development and personal
+Django projects are not six years of professional Python microservices."""),
+    ("(migrating 50+ legacy automations shows maintainability,", "(merging 12 legacy reports into one service shows maintainability,"),
+    ("""Salesforce work is
+  described as Salesforce work (for example Process Builder automations migrated to Apex triggers, classes and Flows)
+""", """SAP work is
+  described as SAP work (for example custom reports rebuilt as ABAP classes and CDS views)
+"""),
+    (""""Software engineer with 4+ years of enterprise application
+development, including component-based UI work, and hands-on React project experience", not "4+ years of React
+development".""", """"Software engineer with 6+ years of logistics application
+development, including warehouse scanner interfaces, and hands-on Vue project experience", not "6+ years of Vue
+development"."""),
+)
+FICTIONAL_CORRECTION = (("""(not "for which I wrote the acceptance
+criteria", but "and wrote its acceptance criteria")""", """(not "for which I wrote the
+runbook", but "and wrote its runbook")"""),)
+
+
+def _swap(text: str, examples: tuple[tuple[str, str], ...]) -> str:
+    for old, new in examples:
+        assert text.count(old) == 1, old[:40]
+        text = text.replace(old, new)
+    return text
+
+
+SYSTEM_PROMPT_V13 = _swap(SYSTEM_PROMPT_V12, FICTIONAL_EXAMPLES)
+SYSTEM_PROMPT_REVISE_V7 = _swap(SYSTEM_PROMPT_REVISE_V6, FICTIONAL_EXAMPLES)
+SYSTEM_PROMPT_CORRECT_V2 = _swap(SYSTEM_PROMPT_CORRECT, (*FICTIONAL_EXAMPLES, *FICTIONAL_CORRECTION))
+_FICTIONAL = (PROMPT_VERSION_V13, PROMPT_VERSION_REVISE_V7, PROMPT_VERSION_CORRECT_V2)
+INTERVIEW_VERSIONS = (*INTERVIEW_VERSIONS, *_FICTIONAL)
+RENDER_V4_VERSIONS = (*RENDER_V4_VERSIONS, *_FICTIONAL)
+V8_VERSIONS = (*V8_VERSIONS, *_FICTIONAL)
+REVISING = (*REVISING, PROMPT_VERSION_REVISE_V7, PROMPT_VERSION_CORRECT_V2)
+FAMILY = (*FAMILY, *_FICTIONAL)
+BASELINE_VERSIONS = (*BASELINE_VERSIONS, *_FICTIONAL)
+REVISE_VERSIONS = (*REVISE_VERSIONS, PROMPT_VERSION_REVISE_V7)
+SYSTEM_PROMPTS = {**SYSTEM_PROMPTS, PROMPT_VERSION_V13: SYSTEM_PROMPT_V13, PROMPT_VERSION_REVISE_V7: SYSTEM_PROMPT_REVISE_V7,
+                  PROMPT_VERSION_CORRECT_V2: SYSTEM_PROMPT_CORRECT_V2}
+
+
 # --- Evidence as v5 sees it ---
 
 

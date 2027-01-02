@@ -126,6 +126,17 @@ Everything else works without these. Each setting is explained in [`.env.example
 | Restore | `./scripts/restore.sh backups/<file>.dump [new_database]` |
 | Prove backups work | `./scripts/verify_backup.sh` (synthetic data only) |
 
+### Secret check
+
+For anyone who commits: `./scripts/setup-hooks.sh` turns on a check of the staged changes before each commit. It downloads a pinned
+[Gitleaks](https://github.com/gitleaks/gitleaks) into `.tools/`, for this clone only (Linux and WSL, x86-64), and nothing leaves the computer.
+
+- **Your own terms** (phone number, address): one per line in `~/.config/careerops/private-terms.txt`, outside the repository. A commit that
+  adds one is refused. Without the file only secrets are checked.
+- **False alarm:** add the exact test value to `.gitleaks.toml`.
+- **Whole history:** `.tools/gitleaks git --log-opts="--all -m" --redact=100 .`
+- **Update or turn off:** see the top of `scripts/setup-hooks.sh`.
+
 ## Data safety
 
 ### Persistence

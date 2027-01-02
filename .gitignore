@@ -2,8 +2,20 @@
 .env
 .env.*
 !.env.example
+.envrc
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+id_rsa*
+id_ed25519*
+credentials*.json
+client_secret*.json
+token.json
+tokens.json
+connection.bin
+compose.override.y*ml
 
 # Python
 __pycache__/
@@ -12,6 +24,7 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .venv/
+venv/
 .coverage
 htmlcov/
 
@@ -22,18 +35,46 @@ dist-demo/
 build/
 coverage/
 
-# Working data / backups / generated files
+# Tools installed for this project only (scripts/setup-hooks.sh)
+.tools/
+
+# Logs, test output, captured browser data
+*.log
+test-results/
+playwright-report/
+blob-report/
+*.har
+storage-state*.json
+storageState*.json
+
+# Working data / backups / generated files. Anything personal without a typical name (form reports, notes) goes in private/.
+private/
 backups/
+*.bak
+*.gz
+*.tgz
+*.zip
 *.sql
 *.dump
+*.sqlite
 *.sqlite3
+*.db
+*.pdf
+*.doc
+*.docx
+*.csv
 *.xlsx
 *.xls
 # Fictional demo sample (see frontend/scripts/demo_workbook.py); never commit real exports.
 !frontend/public/demo/sample-applications.xlsx
 
+# Local AI assistant settings (the shared ones are tracked)
+.claude/settings.local.json
+CLAUDE.local.md
+
 # Editor, OS
 .DS_Store
+*.swp
 .vscode/
 .idea/
 

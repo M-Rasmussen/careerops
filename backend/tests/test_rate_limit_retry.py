@@ -271,8 +271,8 @@ def test_a_rate_limited_correction_keeps_the_resume_and_retries_only_the_correct
     assert work(factory, provider) and not work(factory, provider)
     row, final = prep(factory, app_id), current(factory, app_id)
     assert row.status == "ready" and row.provider_calls == 3 and len(provider.calls) == 3
-    assert final.prompt_version == "resume-correct-v1" and final.verification["review"]["correction"] == "accepted"
-    writers = [d for d in all_drafts(factory, app_id) if d.prompt_version != "resume-correct-v1"]
+    assert final.prompt_version == "resume-correct-v2" and final.verification["review"]["correction"] == "accepted"
+    writers = [d for d in all_drafts(factory, app_id) if d.prompt_version != "resume-correct-v2"]
     assert len(writers) == 1  # the résumé wasn't written again
 
 
@@ -283,7 +283,7 @@ def test_a_correction_rate_limited_twice_keeps_the_first_version(
     assert work(factory, provider) and work(factory, provider) and not work(factory, provider)
     row, final = prep(factory, app_id), current(factory, app_id)
     assert row.status == "ready" and row.provider_calls == 3 and len(provider.calls) == 3  # no further correction
-    assert final.prompt_version == "resume-draft-v12"
+    assert final.prompt_version == "resume-draft-v13"
     summary = final.verification["review"]
     assert summary["correction"] == "failed" and summary["status"] == "not_requested"
     assert "rate-limited by the AI provider" in summary["unresolved"][0] and "first version is kept" in summary["unresolved"][0]

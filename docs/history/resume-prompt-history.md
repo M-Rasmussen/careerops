@@ -79,3 +79,10 @@ verification are still current.
 - **UI states:** Consulting / Ready to generate / Queued / Reviewing the job / Generating / Revising / Pending changes
   (N) / Formatting issue (preview over one page) / Résumé ready / Generation failed (current résumé unchanged, requests
   kept). Pending changes panel with Remove and Generate updated résumé.
+
+## Made-up examples (2027-01-02)
+
+`resume-draft-v13` / `resume-revise-v7` / `resume-correct-v2` and `assistant-chat-v9` are v12 / revise-v6 / correct-v1 and chat v8 with
+other examples and nothing else changed. The earlier examples (v8 to v12) resembled one real career. Examples are never evidence and the
+checks compare claims with the applicant's own facts, but an example can still steer another applicant's wording. Earlier versions are
+unchanged and pinned by hash (`test_prompt_examples.py`). The effect on a real model's output hasn't been measured.

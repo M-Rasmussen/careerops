@@ -8,7 +8,7 @@ Superseded parts:
 - Change requests wait in Pending changes instead of starting a revision.
 - Cloud confirmations are gone (Phase 1A).
 - Corrections can be saved without asking only when unambiguous (Phase 3).
-- The chat prompt is now `assistant-chat-v8`.
+- The chat prompt is now `assistant-chat-v9` (v8 with made-up examples).
 
 ## Conversations (Stage 2)
 

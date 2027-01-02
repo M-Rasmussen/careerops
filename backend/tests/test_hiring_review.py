@@ -153,10 +153,10 @@ def test_material_findings_get_one_combined_correction(client: TestClient, facto
     assert work(factory, provider) and not work(factory, provider)
     assert len(provider.calls) == 2 and len(provider.review_calls) == 1 and prep(factory, app_id).provider_calls == 3
     sent = json.loads(provider.calls[-1][1]["content"])
-    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_CORRECT
+    assert provider.calls[-1][0]["content"] == v5.SYSTEM_PROMPT_CORRECT_V2
     assert sent["review"]["recommendations"][0]["facts"] == ["X1.5"] and sent["preserve"]
     final = current(factory, app_id)
-    assert final.prompt_version == "resume-correct-v1" and final.verification["review"]["correction"] == "accepted"
+    assert final.prompt_version == "resume-correct-v2" and final.verification["review"]["correction"] == "accepted"
     assert final.content["experience"][0]["bullets"][0]["text"].startswith("Resolved failures")
     statuses = sorted(d.status for d in all_drafts(factory, app_id))
     assert statuses == ["discarded", "ready"] and final.revision_of is None  # still the initial résumé
@@ -213,7 +213,7 @@ def test_a_failed_review_keeps_the_candidate_and_says_so(client: TestClient, fac
     assert work(factory, provider) and not work(factory, provider)
     assert len(provider.review_calls) == 1 and len(provider.calls) == 1  # no retry, no correction from a failed review
     row, draft = prep(factory, app_id), current(factory, app_id)
-    assert row.status == "ready" and draft.prompt_version == "resume-draft-v12"
+    assert row.status == "ready" and draft.prompt_version == "resume-draft-v13"
     summary = draft.verification["review"]
     assert summary["status"] == "failed" and summary["reason"] and summary["correction"] == "not_needed"
     note = ok(client.get(url(app_id)))["messages"][-1]["content"]
@@ -227,7 +227,7 @@ def test_a_failed_correction_keeps_the_candidate(client: TestClient, factory: Ca
                              reviews=[review()])
     work(factory, provider)
     draft = current(factory, app_id)
-    assert draft.prompt_version == "resume-draft-v12" and prep(factory, app_id).provider_calls == 3
+    assert draft.prompt_version == "resume-draft-v13" and prep(factory, app_id).provider_calls == 3
     assert draft.verification["review"]["correction"] == "failed" and draft.verification["retried"] is True
     assert "optimization couldn't be completed" in ok(client.get(url(app_id)))["messages"][-1]["content"]
 
@@ -399,7 +399,7 @@ def test_a_correction_losing_a_protected_accomplishment_is_rejected(
     app_id, provider = start(client, factory, model, reply(WRITTEN), reply(lost), reviews=[review(preserve=("X1.5",))])
     work(factory, provider)
     final = current(factory, app_id)
-    assert final.prompt_version == "resume-draft-v12" and "protected accomplishment" in final.verification["review"]["selection"]
+    assert final.prompt_version == "resume-draft-v13" and "protected accomplishment" in final.verification["review"]["selection"]
 
 
 # 8. A correction that undoes a requested change is rejected; the request is never lost.
@@ -515,7 +515,7 @@ def test_layout_selection(client: TestClient, factory: Callable[[], Session], mo
     final = current(factory, app_id)
     summary = final.verification["review"]
     assert summary["correction"] == ("accepted" if kept else "rejected") and why in summary["selection"]
-    assert final.prompt_version == ("resume-correct-v1" if kept else "resume-draft-v12")
+    assert final.prompt_version == ("resume-correct-v2" if kept else "resume-draft-v13")
     if kept and second["pages"] > 1:  # kept with a warning: still over one page
         assert summary["unresolved"][0].startswith("Still 2 pages")
     if first["pages"] > 1:
@@ -616,7 +616,7 @@ def test_interrupted_during_the_correction(client: TestClient, factory: Callable
     work(factory, provider)
     assert len(provider.calls) == 2 and len(provider.review_calls) == 1  # no second correction, no second review
     draft = current(factory, app_id)
-    assert draft.prompt_version == "resume-draft-v12" and draft.verification["review"]["correction"] == "failed"
+    assert draft.prompt_version == "resume-draft-v13" and draft.verification["review"]["correction"] == "failed"
     assert "generating" not in {d.status for d in all_drafts(factory, app_id)}
 
 
@@ -631,7 +631,7 @@ def test_interrupted_before_the_final_choice(client: TestClient, factory: Callab
     work(factory, provider)
     assert len(provider.calls) == 2 and len(provider.review_calls) == 1  # nothing dispatched again
     final = current(factory, app_id)
-    assert final.prompt_version == "resume-correct-v1" and prep(factory, app_id).provider_calls == 3
+    assert final.prompt_version == "resume-correct-v2" and prep(factory, app_id).provider_calls == 3
     assert sorted(d.status for d in all_drafts(factory, app_id)) == ["discarded", "ready"]
 
 
@@ -754,7 +754,7 @@ def test_substantial_overflow_allows_legitimate_prioritization(client: TestClien
     app_id, provider = start(client, factory, model, reply(WRITTEN), reply(focused), reviews=[review(preserve=("X1.5",))])
     work(factory, provider)
     final = current(factory, app_id)
-    assert final.prompt_version == "resume-correct-v1" and final.verification["review"]["correction"] == "accepted"
+    assert final.prompt_version == "resume-correct-v2" and final.verification["review"]["correction"] == "accepted"
 
 
 def test_quantified_results_stay_protected_on_a_minor_overflow(client: TestClient, factory: Callable[[], Session],
@@ -780,7 +780,7 @@ def test_the_applicants_request_outranks_protection(client: TestClient, factory:
     provider.reviews.append(review(material=False))
     work(factory, provider)
     final = current(factory, app_id)
-    assert final.prompt_version == "resume-correct-v1" and final.verification["review"]["correction"] == "accepted"
+    assert final.prompt_version == "resume-correct-v2" and final.verification["review"]["correction"] == "accepted"
     assert [r["status"] for r in final.verification["requests"]] == ["applied"]
 
 
@@ -799,7 +799,7 @@ def test_a_cited_fact_id_does_not_make_a_reviewer_suggestion_supported(
         statements = session.scalar(select(func.count()).select_from(ProfileStatement))
     work(factory, provider)
     final = current(factory, app_id)
-    assert final.prompt_version == "resume-draft-v12" and "Kubernetes" not in json.dumps(final.content)
+    assert final.prompt_version == "resume-draft-v13" and "Kubernetes" not in json.dumps(final.content)
     assert "more check findings" in final.verification["review"]["selection"]
     assert "Kubernetes" not in json.dumps(final.evidence)  # advice never becomes evidence
     with factory() as session:
@@ -868,7 +868,7 @@ def test_a_failed_correction_keeps_its_draft_id_for_diagnosis(client: TestClient
     assert correction["status"] == "failed" and correction["draft"]
     failed = [d for d in all_drafts(factory, app_id) if str(d.id) == correction["draft"]][0]
     assert failed.status == "failed" and failed.error_type == "invalid_response"
-    assert current(factory, app_id).prompt_version == "resume-draft-v12"  # the reviewed candidate stays
+    assert current(factory, app_id).prompt_version == "resume-draft-v13"  # the reviewed candidate stays
 
 
 # --- Migration 0037 -----------------------------------------------------------------------------------------------

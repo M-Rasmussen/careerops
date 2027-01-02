@@ -1,0 +1,34 @@
+# Secret scan rules (.githooks/pre-commit). Gitleaks' own rules plus three, minus four known test values that only look like secrets.
+# Allow exact values only, never files or folders, and never put a real secret or personal detail here.
+[extend]
+useDefault = true
+
+# Keys CareerOps uses that Gitleaks otherwise recognizes only next to a word like "key" or "secret".
+[[rules]]
+id = "openrouter-api-key"
+description = "OpenRouter API key"
+regex = '''\bsk-or-v1-[0-9a-f]{64}\b'''
+keywords = ["sk-or-v1-"]
+
+[[rules]]
+id = "google-oauth-client-secret"
+description = "Google OAuth client secret"
+regex = '''\bGOCSPX-[0-9A-Za-z_-]{28}'''
+keywords = ["gocspx-"]
+
+# A real value for one of the secret settings in .env, however random it looks.
+[[rules]]
+id = "careerops-setting"
+description = "Value of a secret CareerOps setting"
+regex = '''\b(?:POSTGRES_PASSWORD|OPENROUTER_API_KEY|AI_API_KEY|JSEARCH_API_KEY|GMAIL_CLIENT_SECRET|GMAIL_ENCRYPTION_KEY)["']?[ \t]*[:=][ \t]*["']?([0-9A-Za-z+/=_-]{16,})'''
+secretGroup = 1
+keywords = ["postgres_password", "openrouter_api_key", "ai_api_key", "jsearch_api_key", "gmail_client_secret", "gmail_encryption_key"]
+
+[[allowlists]]
+description = "Fictional test values"
+regexes = [
+  '''change-me-local-only''',  # the placeholder in .env.example
+  '''AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=''',  # the bytes 0 to 31, as a test encryption key
+  '''6f1d3c1e-7b55-4a52-8f7e-0d1b2c3d4e5f''',  # an idempotency key
+  '''MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkNJ8UGNR''',  # the public half of the prototype's throwaway key
+]

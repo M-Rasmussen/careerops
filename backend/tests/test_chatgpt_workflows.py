@@ -150,9 +150,9 @@ def test_a_revision_and_its_one_correction_use_the_plan_writer_within_the_ceilin
 
     row, final = prep(factory, app_id), current(factory, app_id)
     assert row.status == "ready" and row.provider_calls == 2 and row.requests == []
-    assert final.prompt_version == "resume-correct-v1" and final.model_id == WRITER.id
+    assert final.prompt_version == "resume-correct-v2" and final.model_id == WRITER.id
     with factory() as session:
-        candidate = session.scalars(select(DocumentDraft).where(DocumentDraft.prompt_version == "resume-revise-v6")).one()
+        candidate = session.scalars(select(DocumentDraft).where(DocumentDraft.prompt_version == "resume-revise-v7")).one()
     assert candidate.revision_of == first and candidate.model_id == WRITER.id
     assert [r["body"]["model"] for r in fake.requests] == ["gpt-6.2-sol"] * 3
     assert all(r["body"]["reasoning"] == {"effort": "medium"} for r in fake.requests)

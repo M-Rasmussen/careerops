@@ -8,9 +8,9 @@ from app.agent import resume_draft as v4
 from app.agent import resume_draft_v5 as v5
 from app.agent.resume_facts import ResumeEvidence
 
-PROMPT_VERSION = v5.PROMPT_VERSION_V12  # new generations; earlier drafts keep their own recorded version
-REVISE_PROMPT_VERSION = v5.PROMPT_VERSION_REVISE_V6  # new revisions (of any v5-family draft)
-CORRECT_PROMPT_VERSION = v5.PROMPT_VERSION_CORRECT  # Phase 5: the one combined correction after review
+PROMPT_VERSION = v5.PROMPT_VERSION_V13  # new generations; earlier drafts keep their own recorded version
+REVISE_PROMPT_VERSION = v5.PROMPT_VERSION_REVISE_V7  # new revisions (of any v5-family draft)
+CORRECT_PROMPT_VERSION = v5.PROMPT_VERSION_CORRECT_V2  # Phase 5: the one combined correction after review
 SYSTEM_PROMPTS = {**v4.SYSTEM_PROMPTS, **v5.SYSTEM_PROMPTS}
 Output = v4.ResumeDraftOutput | v5.ResumeDraftOutputV5
 Generated = v4.GeneratedResume | v5.GeneratedResumeV5

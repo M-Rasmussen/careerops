@@ -96,7 +96,7 @@ docs/                            features/, development/, design/, benchmarks/, 
 - Never commit without the user's explicit approval. Never push or merge without explicit approval; approval of one is not approval of the others.
 - Never force push or delete branches without explicit authorization.
 - Preserve unrelated uncommitted work.
-- Before committing, scan the changes for credentials, personal information and other sensitive data. The GitHub repository is public.
+- Before committing, scan the changes for credentials, personal information and other sensitive data. The GitHub repository is public. `.githooks/pre-commit` (README, "Secret check") does part of this; never bypass it with `--no-verify` without the user's approval.
 
 ## Testing
 Judge the actual impact of a change, not its size, and test to match:
@@ -116,6 +116,7 @@ Judge the actual impact of a change, not its size, and test to match:
 - Restored copies for real-model or migration checks use their own scratch databases (`careerops_bench_*`, `careerops_regress*`, `careerops_backupcheck_*`), never development data. Case files that name real applications stay outside the repository.
 - Frontend `testTimeout` is 20 s and `asyncUtilTimeout` 5 s because failures were time limits under CPU load, not wrong behavior.
 - Earlier prompts, schemas and renderers are pinned by hash or byte-identical output: change behavior through a new version, never by editing an old one.
+- Examples in prompts, and new fixtures, describe made-up people, employers and accomplishments, never the user's own career (`test_prompt_examples.py`).
 
 ## Current functionality
 
@@ -126,10 +127,10 @@ Since then: document library, AI résumé drafts, professional knowledge, Career
 
 | What | Version |
 |---|---|
-| Résumé generation / revision / correction | `resume-draft-v12` / `resume-revise-v6` / `resume-correct-v1` |
+| Résumé generation / revision / correction | `resume-draft-v13` / `resume-revise-v7` / `resume-correct-v2` (= v12 / revise-v6 / correct-v1 with made-up examples) |
 | Résumé renderer | `resume-render-v4` for v10+ and revise-v4+; v7-v9 and revise-v1..v3 use v3; v5/v6 use v2; v2-v4 use v1 |
 | Independent résumé review | `resume-review-v1`, off (`AUTOMATIC_REVIEW = False`) |
-| Career assistant chat | `assistant-chat-v8` |
+| Career assistant chat | `assistant-chat-v9` (v8 with made-up examples) |
 | Cover letter | `cover-letter-v1` / `cover-letter-revise-v1`, `cover-letter-render-v1` |
 | Matching | `job-match-v4`; roles `roles-v1`; requirements `requirements-v1`; Gmail `RULE_VERSION` 3 |
 

@@ -75,7 +75,7 @@ def test_fresh_generation_replaces_a_historical_resume_without_revising_it(
     rows = drafts(db_session, app_id)
     new = rows[done["draft_id"]]
     assert done["status"] == "ready" and done["draft_id"] != historical
-    assert new.prompt_version == resume_versions.PROMPT_VERSION == "resume-draft-v12" and new.revision_of is None
+    assert new.prompt_version == resume_versions.PROMPT_VERSION == "resume-draft-v13" and new.revision_of is None
     assert renderer_for(new.prompt_version).RENDERER_VERSION == "resume-render-v4"
     payload = sent(provider)
     assert "current_resume" not in payload and NEW_LINE in json.dumps(payload)  # the current My Profile, no baseline

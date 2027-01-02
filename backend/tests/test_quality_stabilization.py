@@ -28,9 +28,9 @@ def flat(text: str) -> str:
 
 # --- Writer guidance ------------------------------------------------------------------------------------------------
 
-def test_new_drafts_and_revisions_use_v12_and_revise_v6_with_render_v4() -> None:
-    assert versions.PROMPT_VERSION == "resume-draft-v12" and versions.REVISE_PROMPT_VERSION == "resume-revise-v6"
-    for version in ("resume-draft-v12", "resume-revise-v6"):
+def test_v12_and_revise_v6_and_what_replaced_them_use_render_v4() -> None:
+    assert versions.PROMPT_VERSION == "resume-draft-v13" and versions.REVISE_PROMPT_VERSION == "resume-revise-v7"  # other examples only
+    for version in ("resume-draft-v12", "resume-revise-v6", "resume-draft-v13", "resume-revise-v7"):
         assert version in v5.INTERVIEW_VERSIONS and version in v5.FAMILY and version in v5.BASELINE_VERSIONS
         assert version in v5.RENDER_V4_VERSIONS and version in v5.V8_VERSIONS
     assert "resume-revise-v6" in v5.REVISING and "resume-draft-v12" not in v5.REVISING
@@ -84,7 +84,8 @@ def test_the_stated_limits_match_the_validated_schema() -> None:
         assert phrase in text
 
 
-@pytest.mark.parametrize("version", ["resume-draft-v12", "resume-revise-v6", "resume-correct-v1"])
+@pytest.mark.parametrize("version", ["resume-draft-v12", "resume-revise-v6", "resume-correct-v1", "resume-draft-v13",
+                                     "resume-revise-v7", "resume-correct-v2"])
 def test_every_current_writer_is_told_the_limits(version: str) -> None:
     assert v5.OUTPUT_LIMITS in versions.SYSTEM_PROMPTS[version]
 
@@ -153,7 +154,7 @@ def test_the_correction_gets_the_lines_to_free_the_wrapping_and_material_recomme
     work(factory, provider)
     assert len(provider.review_calls) == int(reviewed) and len(provider.calls) == 2
     system, user = provider.calls[-1][0]["content"], json.loads(provider.calls[-1][1]["content"])
-    assert system == v5.SYSTEM_PROMPT_CORRECT and v5.OUTPUT_LIMITS in system
+    assert system == v5.SYSTEM_PROMPT_CORRECT_V2 and v5.OUTPUT_LIMITS in system
     assert user["layout"]["lines_to_free"] == 5 and user["layout"]["wrap"]["short_last_lines"] == ["A bullet"]
     assert user["layout"]["spill_text"] and "renderer" not in user["layout"]
     assert user["preserve"] and "validation_findings" in user and "applicant_evidence" in user

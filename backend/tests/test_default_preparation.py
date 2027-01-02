@@ -50,7 +50,7 @@ def test_an_overflow_gets_one_correction_without_a_review(client: TestClient, fa
     assert len(provider.calls) == 2 and provider.review_calls == [] and prep(factory, app_id).provider_calls == 2
     final = current(factory, app_id)
     summary = final.verification["review"]
-    assert final.prompt_version == "resume-correct-v1" and summary["correction"] == "accepted"
+    assert final.prompt_version == "resume-correct-v2" and summary["correction"] == "accepted"
     assert summary["correction_reasons"] == ["layout"] and final.verification["writer_calls"] == 2
     note = ok(client.get(url(app_id)))["messages"][-1]["content"]
     assert "One automatic optimization was applied (to fit one page)." in note and "review" not in note.lower()
@@ -103,7 +103,7 @@ def test_a_first_person_correction_is_rejected(client: TestClient, factory: Call
     app_id, provider = start(client, factory, model, reply(WRITTEN), reply(personal))
     work(factory, provider)
     final = current(factory, app_id)
-    assert final.prompt_version != "resume-correct-v1"
+    assert final.prompt_version != "resume-correct-v2"
     assert final.verification["review"]["selection"] == "the corrected version used first-person wording"
 
 

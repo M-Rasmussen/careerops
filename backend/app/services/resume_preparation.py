@@ -350,7 +350,7 @@ def _recent(session: Session, application_id: uuid.UUID, limit: int = 12) -> lis
 #   A. the writer (an answer cut off or unreadable is written once more: the existing correction, within the budget);
 #   B. deterministic checks and the rendered PDF's measurements (`_assess`);
 #   C. one independent hiring review (resume-review-v1);
-#   D. at most one combined correction (resume-correct-v1), only when the review found material, supported
+#   D. at most one combined correction (resume_versions.CORRECT_PROMPT_VERSION), only when the review found material, supported
 #      improvements, or the PDF/checks/requests show a correctable problem (`_correction_reasons`);
 #   E. final checks and a deterministic choice between the candidate and the correction (`_select`). Then it stops.
 # Every outbound request takes one of MAX_OPERATION_CALLS from resume_preparations.provider_calls, committed before it
